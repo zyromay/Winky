@@ -1,25 +1,43 @@
+# Winky
+
+![Winky for Windows. The compact palette and Compress photo panel, opened with Ctrl + Shift + Space.](docs/assets/winky/winky-readme-hero.png)
+
 <p align="center">
-  <img src="Assets/Brand/winky-gloss-icon-512.png" width="96" alt="Winky icon">
+  <a href="../../releases/latest"><b>Download for Windows</b></a> ·
+  <a href="#what-you-can-do">Tools</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#build-from-source">Build from source</a>
 </p>
 
-<h1 align="center">Winky</h1>
-<p align="center"><b>In a blink.</b> Photo and video tools for Windows, one shortcut away.</p>
+**Photo and video tools for Windows. Five tools. One keyboard shortcut.**
 
-Press **Ctrl + Shift + Space** anywhere and a small palette opens next to your pointer. Drop files on it, pick a tool, save. Everything runs on your PC: no account, no upload, no API.
+Press **Ctrl + Shift + Space** anywhere and a compact palette opens next to your pointer. Drop in a file, pick a tool, save, and keep working in the app you already have open. Photo and video processing runs on your PC: no account, no upload. Only Download from link needs internet.
+
+**Winky, in a blink.**
+
+## What you can do
 
 | Tool | What it does |
 |---|---|
 | **Compress** | Photos (JPG, PNG, WEBP, AVIF) and videos (MP4, MOV, WebM) with High / Medium / Low presets and a size estimate before you save. Keeps the file only if it got smaller. |
 | **Download from link** | Paste a link, get MP4 video or MP3 audio (via yt-dlp). |
-| **Remove background** | Transparent PNG with the BiRefNet-lite model, full image or subject only. Copy to Photoshop with an editable layer mask. |
+| **Remove background** | Transparent PNG with the BiRefNet-lite model, full image or subject only. Send it to Photoshop with an editable layer mask. |
 | **Upscale** | ×2 or ×4 with the WinkyUpscaler models (Fast / Detailed), on the GPU through DirectML or on the CPU. |
 | **Convert** | Photos to PNG, JPG, WEBP, AVIF, GIF, BMP, TIFF, ICO (SVG, HEIC, RAW, PSD and more as input); videos to MP4, MOV, WebM. |
 
 Several files at once, mixed photos and videos, styles and glass effects you can tune in Settings, and a quick tour on first launch.
 
+## Results
+
+![A red camera photographed on blue beside a transparent PNG of the same camera.](docs/assets/winky/winky-remove-background.png)
+
+![A butterfly-wing crop at 224 pixels wide beside the same crop upscaled by Winky to 896 pixels, both shown at the same zoom.](docs/assets/winky/winky-upscale.png)
+
+The examples use generated input images and actual Winky outputs. See [visual credits](docs/assets/winky/credits.md).
+
 ## Install
 
-1. Download `Winky-Setup-<version>.exe` from **Releases**.
+1. Download `Winky-Setup-<version>.exe` from **[Releases](../../releases/latest)**.
 2. Windows SmartScreen may warn you because the setup isn't code-signed yet: click **More info → Run anyway**.
 3. Pick your shortcut and options. The setup installs Winky for your user only (no admin rights) into `%LOCALAPPDATA%\Programs\Winky` and can download FFmpeg and yt-dlp from their official builds, verified by SHA-256.
 4. At the end Winky opens with a short interactive tour.
@@ -40,14 +58,14 @@ Uninstall from **Settings → Apps → Winky** or with `Winky-Uninstall.exe` in 
 
 ## Build from source
 
-Needs the [.NET 9 SDK](https://dotnet.microsoft.com/download).
+Needs Windows x64 and the [.NET 9 SDK](https://dotnet.microsoft.com/download). From the repository root:
 
 ```powershell
-dotnet build -c Release                                   # the app, in bin\Release\net9.0-windows
-powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup, in release\
+dotnet build -c Release                                        # the app, in bin\Release\net9.0-windows
+powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and its SHA-256, in release\
 ```
 
-`build-release.ps1` publishes a self-contained build, packs it into `Winky-Setup-<version>.exe` and checks the package.
+`build-release.ps1` publishes a self-contained build, packs it with the Photoshop plugin into `Winky-Setup-<version>.exe` and checks the package.
 
 | Folder | Contents |
 |---|---|
@@ -57,9 +75,10 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup, in r
 | `Models/` | ONNX models |
 | `PhotoshopPlugin/` | UXP plugin that receives the background-removal result with its mask |
 | `tools/` | Scripts used to export the BiRefNet model to ONNX |
+| `docs/` | README artwork |
 
 The internal project and executable are still called `LucaUtils`; the product name is Winky.
 
 ## License
 
-Winky is released under the [MIT License](LICENSE). Models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The source code is under the [MIT License](LICENSE). Models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
