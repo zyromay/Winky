@@ -1,0 +1,250 @@
+<Window x:Class="WinkySetup.SetupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Winky Setup" Width="800" Height="540" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        Background="#190D26" FontFamily="Segoe UI" FontSize="14" Foreground="#FCF2E6" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display" SnapsToDevicePixels="True">
+ <Window.Resources>
+  <SolidColorBrush x:Key="Night" Color="#190D26"/>
+  <SolidColorBrush x:Key="Side" Color="#12091C"/>
+  <SolidColorBrush x:Key="Card" Color="#24153A"/>
+  <SolidColorBrush x:Key="Line" Color="#3A2756"/>
+  <SolidColorBrush x:Key="Cream" Color="#FCF2E6"/>
+  <SolidColorBrush x:Key="Muted" Color="#BBA9CF"/>
+  <SolidColorBrush x:Key="Violet" Color="#C77BFF"/>
+  <SolidColorBrush x:Key="Good" Color="#8FE3A8"/>
+  <SolidColorBrush x:Key="Bad" Color="#FF9C8A"/>
+
+  <Style x:Key="Primary" TargetType="Button">
+   <Setter Property="Foreground" Value="#190D26"/>
+   <Setter Property="Background" Value="{StaticResource Violet}"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Padding" Value="22,9"/>
+   <Setter Property="MinWidth" Value="110"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+       <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Opacity" Value=".88"/></Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#FCF2E6"/><Setter TargetName="B" Property="BorderThickness" Value="2"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value=".35"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="Quiet" TargetType="Button" BasedOn="{StaticResource Primary}">
+   <Setter Property="Foreground" Value="{StaticResource Cream}"/>
+   <Setter Property="Background" Value="Transparent"/>
+   <Setter Property="FontWeight" Value="Normal"/>
+   <Setter Property="MinWidth" Value="0"/>
+   <Setter Property="Padding" Value="14,9"/>
+  </Style>
+  <Style TargetType="CheckBox">
+   <Setter Property="Foreground" Value="{StaticResource Cream}"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Margin" Value="0,0,0,14"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="CheckBox">
+      <Border x:Name="Row" Background="{StaticResource Card}" CornerRadius="12" Padding="16,13" BorderBrush="{StaticResource Line}" BorderThickness="1">
+       <DockPanel>
+        <Border x:Name="Box" DockPanel.Dock="Left" Width="22" Height="22" CornerRadius="7" Margin="0,1,14,0" VerticalAlignment="Top"
+                BorderBrush="{StaticResource Muted}" BorderThickness="1.5">
+         <Path x:Name="Tick" Data="M 1,5 L 5,9 L 12,1" Stroke="#190D26" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+               StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Hidden"/>
+        </Border>
+        <ContentPresenter/>
+       </DockPanel>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsChecked" Value="True">
+        <Setter TargetName="Box" Property="Background" Value="{StaticResource Violet}"/>
+        <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Violet}"/>
+        <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+       </Trigger>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource Violet}"/></Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource Cream}"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="H1" TargetType="TextBlock">
+   <Setter Property="FontSize" Value="30"/>
+   <Setter Property="FontWeight" Value="Bold"/>
+   <Setter Property="Margin" Value="0,0,0,10"/>
+   <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+  <Style x:Key="Lead" TargetType="TextBlock">
+   <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+   <Setter Property="FontSize" Value="15"/>
+   <Setter Property="LineHeight" Value="22"/>
+   <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+  <Style x:Key="Step" TargetType="TextBlock">
+   <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+   <Setter Property="Margin" Value="0,0,0,14"/>
+   <Setter Property="FontSize" Value="14"/>
+  </Style>
+  <Style x:Key="Key" TargetType="Border">
+   <Setter Property="Background" Value="{StaticResource Cream}"/>
+   <Setter Property="CornerRadius" Value="10"/>
+   <Setter Property="Padding" Value="16,8,16,9"/>
+   <Setter Property="Margin" Value="0,0,8,0"/>
+   <Setter Property="BorderBrush" Value="#7640F3"/>
+   <Setter Property="BorderThickness" Value="0,0,0,4"/>
+  </Style>
+ </Window.Resources>
+
+ <Grid>
+  <Grid.ColumnDefinitions><ColumnDefinition Width="230"/><ColumnDefinition/></Grid.ColumnDefinitions>
+
+  <!-- Sidebar: brand and steps -->
+  <Border Background="{StaticResource Side}">
+   <DockPanel Margin="28,30,24,26">
+    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,40">
+     <Image Source="Assets/icon.png" Width="38" Height="38" RenderOptions.BitmapScalingMode="HighQuality"/>
+     <TextBlock Text="Winky" FontSize="24" FontWeight="Bold" VerticalAlignment="Center" Margin="12,0,0,2"/>
+    </StackPanel>
+    <TextBlock DockPanel.Dock="Bottom" x:Name="VersionText" Foreground="{StaticResource Muted}" FontSize="12" Opacity=".8"/>
+    <StackPanel x:Name="Steps">
+     <TextBlock Style="{StaticResource Step}" Text="Welcome"/>
+     <TextBlock Style="{StaticResource Step}" Text="Shortcut"/>
+     <TextBlock Style="{StaticResource Step}" Text="Options"/>
+     <TextBlock Style="{StaticResource Step}" Text="Install"/>
+     <TextBlock Style="{StaticResource Step}" Text="Done"/>
+    </StackPanel>
+   </DockPanel>
+  </Border>
+
+  <DockPanel Grid.Column="1" Margin="40,34,36,26">
+   <!-- Bottom buttons -->
+   <DockPanel DockPanel.Dock="Bottom" Margin="0,18,0,0" LastChildFill="False">
+    <Button x:Name="CancelButton" Style="{StaticResource Quiet}" Content="Cancel" DockPanel.Dock="Left" Click="CancelClick" Opacity=".85"/>
+    <Button x:Name="NextButton" Style="{StaticResource Primary}" Content="Next" DockPanel.Dock="Right" IsDefault="True" Click="NextClick"/>
+    <Button x:Name="BackButton" Style="{StaticResource Quiet}" Content="Back" DockPanel.Dock="Right" Margin="0,0,8,0" Click="BackClick"/>
+   </DockPanel>
+
+   <Grid>
+    <!-- 1 · Welcome -->
+    <StackPanel x:Name="WelcomePage">
+     <TextBlock Style="{StaticResource H1}" Text="Install Winky"/>
+     <TextBlock Style="{StaticResource Lead}" Text="Photo and video tools for Windows, one shortcut away. Compress, convert, upscale, remove backgrounds and download from links, right next to your cursor."/>
+     <Border Background="{StaticResource Card}" CornerRadius="14" Padding="18,16" Margin="0,26,0,0" BorderBrush="{StaticResource Line}" BorderThickness="1">
+      <StackPanel>
+       <TextBlock Text="Everything runs on your PC" FontWeight="SemiBold" Margin="0,0,0,6"/>
+       <TextBlock Style="{StaticResource Lead}" FontSize="13.5" Text="No account, no uploads. The AI models work on your graphics card or processor."/>
+      </StackPanel>
+     </Border>
+     <TextBlock Foreground="{StaticResource Muted}" FontSize="12.5" Margin="0,22,0,0" TextWrapping="Wrap">
+      <Run Text="Installs for your account in"/>
+      <Run x:Name="FolderRun" Foreground="{StaticResource Cream}"/>
+      <LineBreak/>
+      <Run Text="No administrator rights needed. Open source under the MIT License."/>
+     </TextBlock>
+     <TextBlock x:Name="RunningNote" Foreground="{StaticResource Violet}" FontSize="12.5" Margin="0,10,0,0" TextWrapping="Wrap"
+                Visibility="Collapsed" Text="Winky is running. Setup will close it before installing."/>
+    </StackPanel>
+
+    <!-- 2 · Shortcut -->
+    <StackPanel x:Name="ShortcutPage" Visibility="Collapsed">
+     <TextBlock Style="{StaticResource H1}" Text="Choose your shortcut"/>
+     <TextBlock Style="{StaticResource Lead}" Text="Winky opens next to your cursor when you press it, on top of any app. Click the box and press the keys you want."/>
+     <Border x:Name="ShortcutBox" Focusable="True" Cursor="Hand" Background="{StaticResource Card}" CornerRadius="16" Margin="0,24,0,0"
+             Padding="20,22" BorderThickness="1.5" BorderBrush="{StaticResource Line}"
+             PreviewKeyDown="CaptureShortcut" MouseLeftButtonDown="FocusShortcut" GotKeyboardFocus="ShortcutFocusChanged" LostKeyboardFocus="ShortcutFocusChanged"
+             KeyboardNavigation.IsTabStop="True">
+      <StackPanel HorizontalAlignment="Center">
+       <StackPanel x:Name="KeyCaps" Orientation="Horizontal" HorizontalAlignment="Center" Height="48"/>
+       <TextBlock x:Name="CaptureHint" Text="Click here, then press your shortcut" HorizontalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12.5" Margin="0,14,0,0"/>
+      </StackPanel>
+     </Border>
+     <DockPanel Margin="2,14,0,0">
+      <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Padding="10,4" Content="Use default" Click="DefaultShortcut"/>
+      <TextBlock x:Name="ShortcutStatus" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="13.5"/>
+     </DockPanel>
+     <TextBlock Style="{StaticResource Lead}" FontSize="12.5" Margin="0,12,0,0"
+                Text="Use Ctrl, Shift or Alt with a letter, number, Space or function key. You can change it later in Settings."/>
+    </StackPanel>
+
+    <!-- 3 · Options -->
+    <StackPanel x:Name="OptionsPage" Visibility="Collapsed">
+     <TextBlock Style="{StaticResource H1}" Text="A few options"/>
+     <TextBlock Style="{StaticResource Lead}" Text="You can change these later." Margin="0,0,0,22"/>
+     <CheckBox x:Name="StartupOption" IsChecked="True">
+      <StackPanel><TextBlock Text="Start Winky when I sign in" FontWeight="SemiBold"/>
+       <TextBlock Style="{StaticResource Lead}" FontSize="12.5" Text="It waits quietly in the system tray, so the shortcut always works."/></StackPanel>
+     </CheckBox>
+     <CheckBox x:Name="ToolsOption" IsChecked="True">
+      <StackPanel><TextBlock Text="Install video tools (FFmpeg and yt-dlp)" FontWeight="SemiBold"/>
+       <TextBlock x:Name="ToolsNote" Style="{StaticResource Lead}" FontSize="12.5"
+                  Text="Needed for video, WebP and AVIF, and Download from link. About 120 MB from the official sources, checked before use."/></StackPanel>
+     </CheckBox>
+     <CheckBox x:Name="DesktopOption" IsChecked="False">
+      <StackPanel><TextBlock Text="Add a desktop icon" FontWeight="SemiBold"/>
+       <TextBlock Style="{StaticResource Lead}" FontSize="12.5" Text="Winky is always in the Start menu."/></StackPanel>
+     </CheckBox>
+    </StackPanel>
+
+    <!-- 4 · Install with a mini tour -->
+    <DockPanel x:Name="InstallPage" Visibility="Collapsed">
+     <StackPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
+      <DockPanel Margin="0,0,0,8">
+       <TextBlock x:Name="PercentText" DockPanel.Dock="Right" Foreground="{StaticResource Muted}" FontSize="12.5"/>
+       <TextBlock x:Name="InstallStatus" Text="Preparing…" FontSize="13" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis"/>
+      </DockPanel>
+      <Border Height="8" CornerRadius="4" Background="{StaticResource Card}" ClipToBounds="True">
+       <Border x:Name="ProgressFill" CornerRadius="4" Background="{StaticResource Violet}" RenderTransformOrigin="0,0.5">
+        <Border.RenderTransform><ScaleTransform x:Name="ProgressScale" ScaleX="0"/></Border.RenderTransform>
+       </Border>
+      </Border>
+     </StackPanel>
+     <Grid>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <TextBlock Text="While Winky installs, here's how it works" Foreground="{StaticResource Violet}" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,10"/>
+      <Border Grid.Row="1" CornerRadius="14" ClipToBounds="True" Background="{StaticResource Card}">
+       <Image x:Name="TourImage" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
+      </Border>
+      <DockPanel Grid.Row="2" Margin="0,12,0,0">
+       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,4,0,0">
+        <Button Style="{StaticResource Quiet}" Padding="10,2" Content="‹" FontSize="18" Click="TourBack" ToolTip="Previous"/>
+        <Button Style="{StaticResource Quiet}" Padding="10,2" Content="›" FontSize="18" Click="TourNext" ToolTip="Next"/>
+       </StackPanel>
+       <StackPanel>
+        <TextBlock x:Name="TourTitle" FontWeight="SemiBold" FontSize="16"/>
+        <TextBlock x:Name="TourText" Style="{StaticResource Lead}" FontSize="13.5" Margin="0,3,0,0"/>
+       </StackPanel>
+      </DockPanel>
+     </Grid>
+    </DockPanel>
+
+    <!-- 5 · Done -->
+    <StackPanel x:Name="DonePage" Visibility="Collapsed">
+     <TextBlock x:Name="DoneTitle" Style="{StaticResource H1}" Text="Winky is ready"/>
+     <TextBlock Style="{StaticResource Lead}" Text="Press your shortcut anywhere to open it:"/>
+     <StackPanel x:Name="DoneKeys" Orientation="Horizontal" Margin="0,16,0,0" Height="48"/>
+     <TextBlock x:Name="ToolsWarning" Style="{StaticResource Lead}" Foreground="{StaticResource Bad}" FontSize="13" Margin="0,18,0,0" Visibility="Collapsed"/>
+     <CheckBox x:Name="TourOption" IsChecked="True" Margin="0,26,0,0">
+      <StackPanel><TextBlock Text="Open Winky and take the quick tour" FontWeight="SemiBold"/>
+       <TextBlock Style="{StaticResource Lead}" FontSize="12.5" Text="30 seconds, right on the real palette. You can replay it from the tray icon."/></StackPanel>
+     </CheckBox>
+     <CheckBox x:Name="LaunchOption" IsChecked="True" Visibility="Collapsed">
+      <TextBlock Text="Open Winky now" FontWeight="SemiBold"/>
+     </CheckBox>
+    </StackPanel>
+
+    <!-- Error -->
+    <StackPanel x:Name="ErrorPage" Visibility="Collapsed">
+     <TextBlock Style="{StaticResource H1}" Text="Setup couldn't finish"/>
+     <TextBlock x:Name="ErrorText" Style="{StaticResource Lead}"/>
+     <TextBlock Style="{StaticResource Lead}" FontSize="12.5" Margin="0,16,0,0" Text="Details are in Winky-Setup.log in your Temp folder. Nothing else was changed."/>
+    </StackPanel>
+   </Grid>
+  </DockPanel>
+ </Grid>
+</Window>

@@ -1,0 +1,3292 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Linq;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Shapes;
+using Forms = System.Windows.Forms;
+
+namespace LucaUtils;
+
+public partial class Overlay : Window
+{
+    private const double WheelDisplayWidth = 536;
+    private const double WheelWithPanelWidth = 420;
+    private const double PaletteWidth = 218;
+    private const double PaletteRadius = 19;
+    private const double PanelRadius = 21;
+    private const double CompactPanelScale = .78;
+    private const double PopoverGap = 12;
+    private const double Center = 310;
+    private const double OuterRadius = 302;
+    private const double InnerRadius = 121;
+    private readonly List<Button> wheelButtons = new();
+    private readonly List<Button> paletteButtons = new();
+    private readonly TextBlock[,] toolLabels = new TextBlock[2, SectorCount];
+    private bool compact;
+    private bool sessionStarted;
+    private bool glassEnabled;
+    private Point? openingPointer;
+    private Point? draggedPalettePosition;
+    private Vector paletteDragOffset;
+    private List<Button> Buttons => compact ? paletteButtons : wheelButtons;
+    private static readonly (string Label, string Icon)[] tools =
+    {
+        ("Compress", "M 3,9 V 3 H 9 M 15,3 H 21 V 9 M 21,15 V 21 H 15 M 9,21 H 3 V 15 M 4,4 L 10,10 M 7,10 H 10 V 7 M 20,20 L 14,14 M 14,17 V 14 H 17"),
+        ("Download from link", "M 2,16 V 22 H 22 V 16 M 12,2 V 16 M 6,10 L 12,16 18,10"),
+        ("Remove background", "M 3,8 V 3 H 8 M 16,3 H 21 V 8 M 21,16 V 21 H 16 M 8,21 H 3 V 16 M 12,7 A 3,3 0 1 1 12,13 A 3,3 0 1 1 12,7 M 7,18 Q 7,14 12,14 Q 17,14 17,18"),
+        ("Upscaling", "M 2,2 H 22 V 22 H 2 Z M 6,18 L 18,6 M 11,6 H 18 V 13 M 6,11 V 18 H 13"),
+        ("Convert", "M 4,8 H 20 M 16,4 L 20,8 16,12 M 20,16 H 4 M 8,12 L 4,16 8,20")
+    };
+
+    private static readonly string ImagePatterns = string.Join(";", Converter.PhotoExtensions.Select(extension => "*." + extension));
+    private const string VideoPatterns = "*.mp4;*.m4v;*.wmv;*.avi;*.mov;*.webm;*.mkv";
+    private static readonly string MediaFilter = "Photos and videos|" + ImagePatterns + ";" + VideoPatterns +
+        "|Photos and images|" + ImagePatterns + "|Video|" + VideoPatterns;
+    private static readonly HashSet<string> ImageExtensions = Extensions(ImagePatterns);
+    private static readonly HashSet<string> VideoExtensions = Extensions(VideoPatterns);
+    private const string UnsupportedFile = "Choose a photo or video in a supported format.";
+
+    public static readonly DependencyProperty ShowKeyboardSelectionProperty =
+        DependencyProperty.Register(nameof(ShowKeyboardSelection), typeof(bool), typeof(Overlay),
+            new PropertyMetadata(false, (owner, _) => ((Overlay)owner).RefreshToolHighlight()));
+
+    public bool ShowKeyboardSelection
+    {
+        get => (bool)GetValue(ShowKeyboardSelectionProperty);
+        private set => SetValue(ShowKeyboardSelectionProperty, value);
+    }
+
+    private static HashSet<string> Extensions(string patterns)
+    {
+        var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string pattern in patterns.Split(';'))
+            extensions.Add(pattern[1..]);
+        return extensions;
+    }
+
+    private static bool IsSupportedFile(string path)
+    {
+        string extension = System.IO.Path.GetExtension(path);
+        return (ImageExtensions.Contains(extension) || VideoExtensions.Contains(extension)) && File.Exists(path);
+    }
+    private string DefaultHint => compact
+        ? string.Empty
+        : "Esc to close · Arrow keys to navigate";
+
+    private const int CompressTool = 0;
+    private const int DownloadTool = 1;
+    private const int BackgroundTool = 2;
+    private const int UpscaleTool = 3;
+    private const int ConvertTool = 4;
+    private bool quietHint;
+    private int activeTool = ConvertTool;
+    private int? toolWaitingForFile;
+    private Uri? previewSource;
+    private BitmapImage? pendingImage;
+    private string? currentFile;
+    private readonly List<string> mediaFiles = new();
+    private readonly HashSet<string> checkedFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ToggleButton> previewChecks = new(StringComparer.OrdinalIgnoreCase);
+    private string[] batchFiles = Array.Empty<string>();
+    private bool IsBatch => batchFiles.Length > 1;
+    private bool IsPhotoBatch => IsBatch && !SelectionHasVideo;
+    private bool SelectionHasVideo => currentFile is string file && Converter.IsVideo(file) || batchFiles.Any(Converter.IsVideo);
+    private bool IsMixedBatch => IsBatch && batchFiles.Any(Converter.IsVideo) && batchFiles.Any(Converter.IsImage);
+    private string? batchConvertTarget;
+    private (string Target, ImageQuality Quality, int LongSide)? batchCompressPreset;
+    private string? lastOutput;
+    private bool lastOutputIsTemporary;
+    private bool copyingOutput;
+    private sealed record RecentResult(string File, bool Temporary, string? Source, PhotoshopTransfer? Photoshop);
+    private RecentResult? recentResult;
+    private string? lastOutputSource;
+    private PhotoshopTransfer? lastPhotoshopTransfer;
+    private bool converting;
+    private CancellationTokenSource? jobCancellation;
+    private CancellationTokenSource? browserImport;
+    private CancellationTokenSource? backgroundWarmup;
+    private bool IsVideoPanel => (activeTool is CompressTool or ConvertTool) && SelectionHasVideo && !IsMixedBatch;
+    private PixelSize? sourceSize;
+    private int panelRevision;
+    private bool updatingSize;
+    private bool hubDragActive;
+    private bool previewPaused;
+    private Button? highlightedSector;
+    private double sectorTintOpacity = 0.22;
+    private const double RestingAuraOpacity = 0.76;
+    private bool estimateEnabled;
+    private VideoInfo? estimateVideoInfo;
+    private CancellationTokenSource? estimateCancellation;
+    private readonly SemaphoreSlim estimateSlot = new(1);
+    private readonly System.Windows.Threading.DispatcherTimer copyReset = new() { Interval = TimeSpan.FromSeconds(1.6) };
+    // The glass comes from a screen capture: with the palette open it refreshes now and then,
+    // otherwise it would show windows that are gone (colored smudges over a white window).
+    private readonly System.Windows.Threading.DispatcherTimer glassRefresh = new() { Interval = TimeSpan.FromMilliseconds(600) };
+    private long glassFingerprint;
+
+    internal void ApplyTheme(WheelTheme theme)
+    {
+        WheelTheme.TryColor(theme.Background, out var background);
+        WheelTheme.TryColor(theme.Accent, out var accent);
+        // The glass is always on (no option); only Windows high contrast turns it off.
+        glassEnabled = !SystemParameters.HighContrast;
+        // The layered window passes mouse input through pixels with zero alpha.
+        Background = compact ? Brushes.Transparent
+            : new SolidColorBrush(Color.FromArgb(glassEnabled ? (byte)45 : (byte)198, 18, 20, 24));
+        GlassScene.Visibility = glassEnabled ? Visibility.Visible : Visibility.Collapsed;
+        var ink = WheelTheme.Ink(background);
+        Resources["WheelInk"] = new SolidColorBrush(ink);
+        Resources["Accent"] = new SolidColorBrush(accent);
+        Resources["AccentInk"] = new SolidColorBrush(WheelTheme.Ink(accent));
+        Resources["WheelBorder"] = new SolidColorBrush(WithAlpha(ink, glassEnabled ? (byte)94 : (byte)84));
+        Resources["SectorFill"] = new SolidColorBrush(glassEnabled ? WithAlpha(background, 44) : background);
+        bool light = ink == Colors.Black;
+        glassBackground = background;
+        GlassScene.SetStrength(theme.GlassStrength);
+        GlassScene.SetPrism(theme.PrismStrength);
+        var edge = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
+        edge.GradientStops.Add(new GradientStop(WithAlpha(Colors.White, 224), 0));
+        edge.GradientStops.Add(new GradientStop(WithAlpha(Colors.White, 78), .42));
+        edge.GradientStops.Add(new GradientStop(WithAlpha(ink, 42), .66));
+        edge.GradientStops.Add(new GradientStop(WithAlpha(accent, 173), 1));
+        edge.Freeze();
+        Resources["GlassEdge"] = glassEnabled ? edge : Resources["WheelBorder"];
+        Resources["SourceSurface"] = new SolidColorBrush(WithAlpha(light ? Colors.White : Colors.Black, glassEnabled ? (byte)105 : (byte)34));
+        Resources["PanelSurface"] = new SolidColorBrush(background);
+        // Solid accent on the selected tool and chips, as in the website demo.
+        Resources["AccentSurface"] = new SolidColorBrush(accent);
+        // The Gloss icon follows the theme: the gradient comes from the accent color, the eyes from the background.
+        Resources["GlossIcon"] = GlossIcon.Create(accent, background);
+        Resources["HubBackground"] = new SolidColorBrush(Tone(background, ink, 0.07));
+        Resources["WheelEdge"] = new SolidColorBrush(glassEnabled ? WithAlpha(ink, 40) : Tone(background, Colors.Black, 0.30));
+        Resources["ChipBackground"] = new SolidColorBrush(glassEnabled ? WithAlpha(background, 225) : Tone(background, ink, 0.05));
+        sectorTintOpacity = WheelTheme.Ink(Tone(background, accent, 0.22)) == ink ? 0.22
+            : WheelTheme.Ink(Tone(background, accent, 0.08)) == ink ? 0.08 : 0;
+
+        var glow = new RadialGradientBrush();
+        glow.GradientStops.Add(new GradientStop(WithAlpha(accent, 0), 0.80));
+        glow.GradientStops.Add(new GradientStop(WithAlpha(accent, 88), 0.865));
+        glow.GradientStops.Add(new GradientStop(WithAlpha(accent, 39), 0.91));
+        glow.GradientStops.Add(new GradientStop(WithAlpha(accent, 0), 1));
+        glow.Freeze();
+        Resources["AuraFill"] = glow;
+
+        var rim = new LinearGradientBrush(WithAlpha(accent, 176), WithAlpha(accent, 20), 45);
+        rim.GradientStops.Insert(1, new GradientStop(WithAlpha(accent, 80), 0.56));
+        rim.Freeze();
+        Resources["AuraRim"] = glassEnabled
+            ? new LinearGradientBrush(WithAlpha(Colors.White, 164), WithAlpha(accent, 38), 145)
+            : rim;
+        SetAuraOpacity();
+        UpdateGlass();
+        AdaptTint();
+    }
+
+    private static Color WithAlpha(Color color, byte alpha) => Color.FromArgb(alpha, color.R, color.G, color.B);
+
+    private static Color Tone(Color from, Color toward, double amount) => Color.FromRgb(
+        Blend(from.R, toward.R, amount), Blend(from.G, toward.G, amount), Blend(from.B, toward.B, amount));
+    private static byte Blend(byte from, byte toward, double amount) => (byte)Math.Round(from + (toward - from) * amount);
+
+    private void ApplyLayout(bool usePalette)
+    {
+        if (compact == usePalette)
+            return;
+
+        bool showDefaultHint = Hint.Text == DefaultHint;
+        compact = usePalette;
+        if (showDefaultHint)
+            Hint.Text = DefaultHint;
+        Grid.SetRow(ToolPanel, compact ? 0 : 1);
+        ToolPanel.AllowDrop = compact;
+        ToolPanel.LayoutTransform = compact ? new ScaleTransform(CompactPanelScale, CompactPanelScale) : Transform.Identity;
+        OverlayView.Margin = compact ? new Thickness(12) : new Thickness(24, 36, 24, 18);
+        if (!compact)
+            OverlayPosition.X = OverlayPosition.Y = 0;
+        // in the palette the panel is as tall as the palette: aligned edges and buttons always in the same place
+        ToolPanel.VerticalAlignment = compact ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+        ToolPanel.Effect = compact ? new DropShadowEffect { BlurRadius = 20, ShadowDepth = 5, Opacity = 0.3 } : null;
+        WheelFace.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        PaletteFace.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        HubArea.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        HubArea.VerticalAlignment = compact ? VerticalAlignment.Top : VerticalAlignment.Center;
+        HubArea.Margin = compact ? new Thickness(18, 54, 0, 0) : new Thickness(0);
+        ToolPicker.VerticalAlignment = compact ? VerticalAlignment.Top : VerticalAlignment.Center;
+        Hub.IsTabStop = !compact;
+        Hub.Focusable = !compact;
+        Hub.Visibility = compact ? Visibility.Hidden : Visibility.Visible;
+        HubTitle.Visibility = HubHint.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        PreviewCaption.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        if (compact)
+        {
+            OpenOutputButton.Padding = new Thickness(12, 7, 12, 7);
+            SaveCopiedButton.Padding = OpenOutputButton.Padding;
+        }
+        else
+        {
+            OpenOutputButton.ClearValue(Control.PaddingProperty);
+            SaveCopiedButton.ClearValue(Control.PaddingProperty);
+        }
+        UpdateInputActions();
+        UpdateLayoutForPanel();
+        RefreshToolHighlight();
+    }
+
+    private void UpdateLayoutForPanel()
+    {
+        bool panelOpen = ToolPanel.Visibility == Visibility.Visible;
+        double wheelWidth = panelOpen ? WheelWithPanelWidth : WheelDisplayWidth;
+        ToolPicker.Width = compact ? PaletteWidth : wheelWidth;
+        var hubScale = compact ? 0.13 : wheelWidth / (2 * Center);
+        HubArea.LayoutTransform = new ScaleTransform(hubScale, hubScale);
+        // Panel to the right of the palette; if there's no room on the right it opens on the left (panelOnLeft),
+        // so the palette stays under the pointer instead of jumping away.
+        bool left = compact && panelOnLeft;
+        var panelColumn = new GridLength(ToolPanel.Width * CompactPanelScale + PopoverGap);
+        var columns = ((Grid)ToolPicker.Parent).ColumnDefinitions;
+        columns[0].Width = left ? panelColumn : GridLength.Auto;
+        SecondColumn.Width = compact && !left ? panelColumn : GridLength.Auto;
+        Grid.SetColumn(ToolPicker, left ? 1 : 0);
+        Grid.SetColumn(ToolPanel, compact ? (left ? 0 : 1) : 0);
+        ToolPanel.Margin = compact ? (left ? new Thickness(0, 0, PopoverGap, 0) : new Thickness(PopoverGap, 0, 0, 0)) : new Thickness(0, 14, 0, 0);
+        ToolPanel.HorizontalAlignment = left ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+        Grid.SetColumnSpan(OverlayStatus, compact && !panelOpen ? 1 : 2);
+        OverlayStatus.MaxWidth = compact && !panelOpen ? PaletteWidth : 900;
+        UpdateHintVisibility();
+    }
+
+    private void UpdateGlass()
+    {
+        if (!glassEnabled || !IsVisible || !Backdrop.IsArrangeValid || !GlassScene.IsArrangeValid)
+            return;
+
+        var picker = compact ? GlassSurface(PaletteFace, PaletteRadius) : GlassSurface(WheelGlass, double.PositiveInfinity);
+        GlassScene.Update(picker, GlassSurface(ToolPanel, PanelRadius));
+
+        OverlayGlass.Surface GlassSurface(FrameworkElement element, double radius)
+        {
+            if (!element.IsVisible || !element.IsArrangeValid || element.ActualWidth <= 0 || element.ActualHeight <= 0)
+                return new OverlayGlass.Surface(Rect.Empty, 0);
+            var bounds = element.TransformToAncestor(Backdrop).TransformBounds(new Rect(element.RenderSize));
+            double actualRadius = Math.Min(radius * bounds.Width / element.ActualWidth, Math.Min(bounds.Width, bounds.Height) / 2);
+            return new OverlayGlass.Surface(bounds, actualRadius);
+        }
+    }
+
+    private void RefreshGlass()
+    {
+        if (!glassEnabled || !IsVisible)
+        {
+            glassRefresh.Stop();
+            return;
+        }
+        if (paletteDragging)
+            return; // a new capture costs tens of ms: resume when the palette stops moving
+        var handle = new WindowInteropHelper(this).Handle;
+        var screen = Forms.Screen.FromHandle(handle).Bounds;
+        var snapshot = OverlayGlass.CaptureBehind(handle, screen, out long fingerprint);
+        if (snapshot is null)
+        {
+            glassRefresh.Stop(); // Windows without capture exclusion: keep the capture taken when opening
+            return;
+        }
+        if (fingerprint == glassFingerprint)
+            return;
+        glassFingerprint = fingerprint;
+        GlassScene.Refresh(snapshot);
+    }
+
+    private Color glassBackground;
+
+    private void AdaptTint()
+    {
+        Adapt(PaletteFace, GlassScene.PickerLight);
+        Adapt(ToolPanel, GlassScene.PanelLight);
+        if (!compact)
+        {
+            var color = glassEnabled ? WheelTheme.GlassTint(glassBackground, GlassScene.Strength, GlassScene.PickerLight)
+                : Tone(glassBackground, Colors.Black, .30);
+            if (WheelGlass.Fill is not SolidColorBrush existing || existing.Color != color)
+                WheelGlass.Fill = new SolidColorBrush(color);
+        }
+
+        void Adapt(Border surface, double? behind)
+        {
+            var color = WheelTheme.GlassTint(glassBackground, GlassScene.Strength, glassEnabled ? behind : null);
+            if (surface.Background is not SolidColorBrush existing || existing.Color != color)
+                surface.Background = new SolidColorBrush(color);
+        }
+    }
+
+    private bool panelOnLeft;
+
+    private void UpdatePalettePlacement()
+    {
+        if (!compact || openingPointer is not Point screenPoint || !IsVisible || !Backdrop.IsArrangeValid || !ToolPicker.IsArrangeValid)
+            return;
+
+        var pointer = Backdrop.PointFromScreen(screenPoint);
+        var picker = ToolPicker.TransformToAncestor(Backdrop).TransformBounds(new Rect(ToolPicker.RenderSize));
+        var visible = picker;
+        if (ToolPanel.IsVisible && ToolPanel.IsArrangeValid)
+            visible.Union(ToolPanel.TransformToAncestor(Backdrop).TransformBounds(new Rect(ToolPanel.RenderSize)));
+        if (OverlayStatus.ActualHeight > 0 && OverlayStatus.IsArrangeValid)
+            visible.Union(OverlayStatus.TransformToAncestor(Backdrop).TransformBounds(new Rect(OverlayStatus.RenderSize)));
+
+        double requestedX = pointer.X + 10;
+        double requestedY = pointer.Y + 12;
+        if (requestedY + picker.Height > Backdrop.ActualHeight - 8)
+            requestedY = pointer.Y - picker.Height - 10;
+
+        if (draggedPalettePosition is Point dragged)
+        {
+            requestedX = dragged.X;
+            requestedY = dragged.Y;
+        }
+
+        // The panel sits on the right; if it goes off screen there and there's room on the left, it opens on the left.
+        bool wantLeft = false;
+        if (ToolPanel.IsVisible && ToolPicker.ActualWidth > 0)
+        {
+            double factor = picker.Width / ToolPicker.ActualWidth;
+            double panelWidth = (ToolPanel.Width * CompactPanelScale + PopoverGap) * factor;
+            wantLeft = requestedX + picker.Width + panelWidth > Backdrop.ActualWidth - 8 && requestedX - panelWidth >= 8;
+        }
+        if (wantLeft != panelOnLeft)
+        {
+            panelOnLeft = wantLeft;
+            UpdateLayoutForPanel();
+            return; // the next LayoutUpdated recomputes the position with the new columns
+        }
+
+        double dx = Fit(requestedX - picker.Left, visible.Left, visible.Right, Backdrop.ActualWidth);
+        double dy = Fit(requestedY - picker.Top, visible.Top, visible.Bottom, Backdrop.ActualHeight);
+        if (Math.Abs(dx) > .25)
+            OverlayPosition.X += dx;
+        if (Math.Abs(dy) > .25)
+            OverlayPosition.Y += dy;
+
+        static double Fit(double shift, double start, double end, double extent) =>
+            Math.Clamp(shift, 8 - start, Math.Max(8 - start, extent - end - 8));
+    }
+
+    private void StartPaletteDrag(object sender, System.Windows.Controls.Primitives.DragStartedEventArgs e)
+    {
+        paletteDragOffset = Mouse.GetPosition(Backdrop) - ToolPicker.TranslatePoint(new Point(), Backdrop);
+        paletteDragging = true;
+    }
+
+    private void MovePaletteDrag(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
+    {
+        draggedPalettePosition = Mouse.GetPosition(Backdrop) - paletteDragOffset;
+        UpdatePalettePlacement();
+        RequestGlass();
+    }
+
+    private void EndPaletteDrag(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        paletteDragging = false;
+        RequestGlass();
+    }
+
+    // The mouse sends far more moves than frames: the glass is recomputed only once per frame,
+    // right before rendering, so it stays aligned with the palette without piling up work.
+    private bool glassQueued, paletteDragging;
+
+    private void RequestGlass()
+    {
+        if (glassQueued)
+            return;
+        glassQueued = true;
+        CompositionTarget.Rendering += GlassFrame;
+    }
+
+    private void GlassFrame(object? sender, EventArgs e)
+    {
+        CompositionTarget.Rendering -= GlassFrame;
+        glassQueued = false;
+        UpdateGlass();
+    }
+
+    internal event Action? SettingsRequested;
+
+    // First-run tour (Tutorial.cs): only the signals and anchor points live here.
+    internal event Action<TutorialMoment>? TutorialMoment;
+    internal Canvas CoachHost => CoachLayer;
+    internal Rect? PaletteBounds()
+    {
+        if (!IsVisible || !ToolPicker.IsArrangeValid || ToolPicker.ActualWidth == 0)
+            return null;
+        var bounds = ToolPicker.TransformToAncestor(Backdrop).TransformBounds(new Rect(ToolPicker.RenderSize));
+        if (ToolPanel.IsVisible && ToolPanel.IsArrangeValid)
+            bounds.Union(ToolPanel.TransformToAncestor(Backdrop).TransformBounds(new Rect(ToolPanel.RenderSize)));
+        return bounds;
+    }
+    internal Size BackdropSize => new(Backdrop.ActualWidth, Backdrop.ActualHeight);
+    internal bool HasFiles => mediaFiles.Count > 0;
+    internal void AddFiles(string[] files) => SetFiles(files);
+
+    private void OpenPaletteSettings(object sender, RoutedEventArgs e) => SettingsRequested?.Invoke();
+
+    private void ClosePalette(object sender, RoutedEventArgs e) => Hide();
+
+    private void UpdateHintVisibility() =>
+        Hint.Visibility = compact && Hint.Text == DefaultHint ? Visibility.Collapsed : Visibility.Visible;
+
+    public Overlay()
+    {
+        InitializeComponent();
+        GlassScene.Refracted += AdaptTint;
+        LayoutUpdated += (_, _) =>
+        {
+            UpdatePalettePlacement();
+            UpdateGlass();
+        };
+        UpdateLayoutForPanel();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible && !sessionStarted)
+            {
+                sessionStarted = true;
+                ResetWheel();
+            }
+            if (!IsVisible)
+            {
+                browserImport?.Cancel();
+                glassRefresh.Stop();
+                GlassScene.SetDesktop(null);
+                openingPointer = null;
+                draggedPalettePosition = null;
+                paletteDragging = false;
+                StopSizeEstimate();
+                if (!converting)
+                    backgroundWarmup?.Cancel();
+                ResetAura();
+                RefreshToolHighlight();
+            }
+            TutorialMoment?.Invoke(IsVisible ? LucaUtils.TutorialMoment.Shown : LucaUtils.TutorialMoment.Hidden);
+            if (VideoPreview.Source is null)
+                return;
+            if (IsVisible && !previewPaused)
+                VideoPreview.Play();
+            else
+                VideoPreview.Pause();
+        };
+        ToolPanel.IsVisibleChanged += (_, _) =>
+        {
+            SetAuraOpacity();
+            RefreshImageSetup();
+            if (ToolPanel.IsVisible)
+                UpdateSizeEstimate();
+            UpdateLayoutForPanel();
+            RefreshToolHighlight();
+        };
+        for (int index = 0; index < tools.Length; index++)
+        {
+            AddTool(index, isPalette: false);
+            AddTool(index, isPalette: true);
+        }
+        ApplyLayout(usePalette: true);
+        glassRefresh.Tick += (_, _) => RefreshGlass();
+        copyReset.Tick += (_, _) =>
+        {
+            copyReset.Stop();
+            CopyButton.Content = "Copy";
+        };
+        // Each new message under the palette fades in briefly, so you notice it changed.
+        System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock))
+            .AddValueChanged(Hint, (_, _) =>
+            {
+                UpdateHintVisibility();
+                if (Animated && IsVisible && !quietHint)
+                    Hint.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(180)));
+            });
+    }
+
+    public void OpenOnPointerMonitor()
+    {
+        var cursor = Forms.Cursor.Position;
+        var bounds = Forms.Screen.FromPoint(cursor).Bounds;
+        if (!IsVisible)
+        {
+            openingPointer = new Point(cursor.X, cursor.Y);
+            UpdateLayoutForPanel();
+            GlassScene.SetDesktop(glassEnabled ? OverlayGlass.CaptureDesktop(bounds) : null);
+            glassFingerprint = 0;
+            if (glassEnabled)
+                glassRefresh.Start();
+        }
+        var handle = new WindowInteropHelper(this).EnsureHandle();
+        SetWindowPos(handle, new IntPtr(-1), bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x0010);
+        if (!IsVisible)
+        {
+            Show();
+            AnimateOpening();
+        }
+        SetWindowPos(handle, new IntPtr(-1), bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x0010);
+        UpdatePalettePlacement();
+        UpdateGlass();
+        Activate();
+        if (FocusManager.GetFocusedElement(this) is UIElement { IsVisible: true, IsEnabled: true } previous)
+            previous.Focus();
+        else
+            (compact ? CompactSource : Hub).Focus();
+    }
+
+    private void AnimateOpening()
+    {
+        if (!Animated)
+            return;
+        if (compact)
+        {
+            FadeIn(Backdrop, 0.3, 170);
+            if (glassEnabled)
+            {
+                var glint = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+                glint.KeyFrames.Add(new LinearDoubleKeyFrame(0.65, TimeSpan.FromMilliseconds(65)));
+                glint.KeyFrames.Add(new EasingDoubleKeyFrame(0, TimeSpan.FromMilliseconds(260), SoftEase));
+                PaletteGlint.BeginAnimation(OpacityProperty, glint);
+                PaletteGlintScale.BeginAnimation(ScaleTransform.ScaleXProperty,
+                    new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(260)) { EasingFunction = SoftEase, FillBehavior = FillBehavior.Stop });
+            }
+            return;
+        }
+        var duration = TimeSpan.FromMilliseconds(185);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        Wheel.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, duration) { EasingFunction = ease });
+        if (!glassEnabled)
+        {
+            WheelScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.91, 1, duration) { EasingFunction = ease });
+            WheelScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.91, 1, duration) { EasingFunction = ease });
+        }
+        PlayAuraRipple(glassEnabled ? 0.18 : 0.36);
+    }
+
+    private static Point Polar(double radius, double angle)
+    {
+        double radians = angle * Math.PI / 180;
+        return new Point(Center + radius * Math.Cos(radians), Center + radius * Math.Sin(radians));
+    }
+
+    internal static int SectorCount => tools.Length;
+    private static double SectorAngle => 360.0 / SectorCount;
+
+    internal static Geometry Slice(int index)
+    {
+        double start = -90 + index * SectorAngle;
+        double end = start + SectorAngle;
+        var shape = new StreamGeometry();
+        using (var drawing = shape.Open())
+        {
+            drawing.BeginFigure(Polar(OuterRadius, start), true, true);
+            drawing.ArcTo(Polar(OuterRadius, end), new Size(OuterRadius, OuterRadius), 0, false, SweepDirection.Clockwise, true, false);
+            drawing.LineTo(Polar(InnerRadius, end), true, false);
+            drawing.ArcTo(Polar(InnerRadius, start), new Size(InnerRadius, InnerRadius), 0, false, SweepDirection.Counterclockwise, true, false);
+        }
+        shape.Freeze();
+        return shape;
+    }
+
+    private void AddTool(int index, bool isPalette)
+    {
+        var tool = tools[index];
+        var button = new Button
+        {
+            Style = (Style)FindResource(isPalette ? "PaletteCommand" : "Sector"),
+            Tag = isPalette ? null : Slice(index)
+        };
+        AutomationProperties.SetName(button, tool.Label);
+        button.Cursor = Cursors.Hand;
+        var icon = new System.Windows.Shapes.Path
+        {
+            Width = isPalette ? 15 : 35, Height = isPalette ? 15 : 35, Stretch = Stretch.Uniform,
+            Data = Geometry.Parse(tool.Icon), StrokeThickness = 1.8
+        };
+        icon.SetBinding(Shape.StrokeProperty, new System.Windows.Data.Binding(nameof(Button.Foreground)) { Source = button });
+        var label = new TextBlock { Text = tool.Label, VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = isPalette ? TextTrimming.CharacterEllipsis : TextTrimming.None };
+        toolLabels[isPalette ? 1 : 0, index] = label;
+
+        if (isPalette)
+        {
+            var row = new DockPanel();
+            var key = new Border
+            {
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1, 5, 1), Margin = new Thickness(8, 0, 0, 0),
+                Child = new TextBlock { Text = (index + 1).ToString(), FontSize = 10 }
+            };
+            key.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding(nameof(Button.Foreground)) { Source = button });
+            DockPanel.SetDock(key, Dock.Right);
+            row.Children.Add(key);
+            icon.Margin = new Thickness(0, 0, 10, 0);
+            row.Children.Add(icon);
+            row.Children.Add(label);
+            var nudge = new TranslateTransform();
+            icon.RenderTransform = nudge;
+            button.MouseEnter += (_, _) => SetIconPosition(3, 110);
+            button.MouseLeave += (_, _) => SetIconPosition(0, 145);
+
+            void SetIconPosition(double target, int milliseconds)
+            {
+                double current = nudge.X;
+                nudge.X = target;
+                nudge.BeginAnimation(TranslateTransform.XProperty, Animated
+                    ? new DoubleAnimation(current, target, TimeSpan.FromMilliseconds(milliseconds))
+                        { EasingFunction = SoftEase, FillBehavior = FillBehavior.Stop }
+                    : null);
+            }
+            button.Content = row;
+            PaletteTools.Children.Add(button);
+            paletteButtons.Add(button);
+        }
+        else
+        {
+            label.Margin = new Thickness(0, 10, 0, 0);
+            label.FontSize = 18;
+            label.FontWeight = FontWeights.SemiBold;
+            label.TextAlignment = TextAlignment.Center;
+            label.TextWrapping = TextWrapping.Wrap;
+            var group = new StackPanel { Width = 158 };
+            group.Children.Add(icon);
+            group.Children.Add(label);
+            var location = Polar(213, -90 + (index + 0.5) * SectorAngle);
+            Canvas.SetLeft(group, location.X - group.Width / 2);
+            Canvas.SetTop(group, location.Y - 35);
+            var content = new Canvas();
+            content.Children.Add(group);
+            button.Content = content;
+            Sectors.Children.Add(button);
+            wheelButtons.Add(button);
+            button.MouseEnter += (_, _) => RefreshToolHighlight();
+            button.MouseLeave += (_, _) => RefreshToolHighlight();
+            button.IsKeyboardFocusedChanged += (_, _) => RefreshToolHighlight();
+        }
+        button.Click += (_, _) => OpenTool(index);
+    }
+
+    private void OpenTool(int index)
+    {
+        if (index != DownloadTool && !converting && mediaFiles.Count > 0)
+        {
+            if (checkedFiles.Count == 0)
+            {
+                ClosePanel();
+                Hint.Text = "Select at least one file.";
+                if (mediaFiles.Count == 1)
+                    InputReadyBadge.Focus();
+                else
+                    previewChecks[mediaFiles[0]].Focus();
+                return;
+            }
+            if (checkedFiles.Any(file => !IsSupportedFile(file)))
+            {
+                ClosePanel();
+                Hint.Text = "A selected file is missing. Deselect it or add it again.";
+                return;
+            }
+            if (currentFile is null)
+                ApplyMediaSelection();
+            if (UnavailableToolReason(index) is string reason)
+            {
+                ClosePanel();
+                toolWaitingForFile = null;
+                UpdateDropCue();
+                Hint.Text = reason;
+                return;
+            }
+        }
+        if (index != DownloadTool && currentFile is null && !converting)
+        {
+            ClosePanel();
+            toolWaitingForFile = index;
+            bool photoOnly = index is BackgroundTool or UpscaleTool;
+            Hint.Text = compact ? DefaultHint : photoOnly
+                ? $"{tools[index].Label} · Add a photo"
+                : $"{tools[index].Label} · Add a photo or video";
+            UpdateDropCue();
+            var target = compact ? CompactSource : Hub;
+            ShowKeyboardSelection = true;
+            target.Focus();
+            Pulse(target);
+            return;
+        }
+
+        toolWaitingForFile = null;
+        UpdateDropCue();
+        if (compact && ToolPanel.IsVisible && activeTool == index)
+        {
+            ReturnToWheel(this, new RoutedEventArgs());
+            return;
+        }
+
+        switch (index)
+        {
+            case CompressTool: ShowCompressPanel(); break;
+            case DownloadTool: ShowDownloadPanel(); break;
+            case BackgroundTool: ShowBackgroundPanel(); break;
+            case UpscaleTool: ShowUpscalePanel(); break;
+            case ConvertTool: ShowConvertPanel(); break;
+        }
+    }
+
+    private void RefreshToolHighlight()
+    {
+        for (int index = 0; index < paletteButtons.Count; index++)
+            paletteButtons[index].Tag = (ToolPanel.IsVisible && activeTool == index) || toolWaitingForFile == index ? "Active" : null;
+
+        Button? next = null;
+        if (IsVisible && !compact)
+        {
+            next = wheelButtons.Find(button => ShowKeyboardSelection ? button.IsKeyboardFocused : button.IsMouseOver);
+            if (next is null && ToolPanel.IsVisible)
+                next = wheelButtons[activeTool];
+        }
+        if (highlightedSector == next)
+            return;
+
+        if (highlightedSector is Button previous)
+            SetSectorHighlight(previous, false, Animated && IsVisible);
+        highlightedSector = next;
+        if (next is not null)
+            SetSectorHighlight(next, true, Animated);
+    }
+
+    private void SetSectorHighlight(Button button, bool selected, bool animate)
+    {
+        if (button.Template.FindName("SectorTint", button) is not UIElement tint ||
+            button.Template.FindName("SectorOutline", button) is not UIElement outline ||
+            button.Template.FindName("SectorContent", button) is not ContentPresenter { RenderTransform: TranslateTransform lift } content)
+            return;
+
+        if (lift.IsFrozen)
+        {
+            lift = lift.Clone();
+            content.RenderTransform = lift;
+        }
+
+        SetOpacity(tint, selected ? sectorTintOpacity : 0);
+        SetOpacity(outline, selected ? 0.92 : 0);
+        double previousY = lift.Y;
+        double targetY = selected && animate ? -3 : 0;
+        lift.Y = targetY;
+        lift.BeginAnimation(TranslateTransform.YProperty, Transition(previousY, targetY));
+
+        void SetOpacity(UIElement part, double value)
+        {
+            double previous = part.Opacity;
+            part.Opacity = value;
+            part.BeginAnimation(OpacityProperty, Transition(previous, value));
+        }
+
+        DoubleAnimation? Transition(double from, double to) => animate && from != to
+            ? new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(selected ? 135 : 165))
+            {
+                EasingFunction = SoftEase,
+                FillBehavior = FillBehavior.Stop
+            }
+            : null;
+    }
+
+    private void UsePointer(object sender, MouseEventArgs e) => ShowKeyboardSelection = false;
+
+    private void HandleKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && browserImport is { IsCancellationRequested: false })
+        {
+            browserImport.Cancel();
+            Hint.Text = "Import canceled";
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && jobCancellation is not null)
+        {
+            CancelJob(sender, e);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control &&
+            Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase)
+        {
+            if (ToolPanel.IsVisible)
+                RunPanelAction(CopyActionButton, e);
+            else
+                CopyOutput(CopyButton, e);
+            e.Handled = true;
+            return;
+        }
+        if (DownloadAddress.IsKeyboardFocused && e.Key == Key.Enter)
+        {
+            UseDownloadAddress(this, e);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control &&
+            Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase)
+        {
+            PasteLink();
+            e.Handled = true;
+            return;
+        }
+        if (compact && Keyboard.Modifiers == ModifierKeys.None &&
+            e.Key is >= Key.D1 and <= Key.D5 &&
+            Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase)
+        {
+            OpenTool(e.Key - Key.D1);
+            e.Handled = true;
+            return;
+        }
+        if (ToolPanel.IsVisible && ToolPanel.IsKeyboardFocusWithin)
+        {
+            ShowKeyboardSelection = true;
+            if (e.Key == Key.Escape)
+            {
+                ReturnToWheel(sender, e);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Enter &&
+                (Keyboard.FocusedElement is TextBox || ActionButton.IsKeyboardFocused || CopyActionButton.IsKeyboardFocused))
+            {
+                RunPanelAction(CopyActionButton.IsKeyboardFocused ? CopyActionButton : ActionButton, e);
+                e.Handled = true;
+            }
+            return;
+        }
+        if (e.Key == Key.Escape && ToolPanel.IsVisible)
+        {
+            ReturnToWheel(sender, e);
+            e.Handled = true;
+            return;
+        }
+        switch (e.Key)
+        {
+            case Key.Tab:
+                ShowKeyboardSelection = true;
+                return;
+            case Key.Escape:
+                if (toolWaitingForFile is int waiting)
+                {
+                    toolWaitingForFile = null;
+                    Hint.Text = DefaultHint;
+                    UpdateDropCue();
+                    Buttons[waiting].Focus();
+                }
+                else
+                    Hide();
+                break;
+            case Key.Left:
+            case Key.Up:
+                MoveSelection(-1);
+                break;
+            case Key.Right:
+            case Key.Down:
+                MoveSelection(1);
+                break;
+            case Key.O when Keyboard.Modifiers == ModifierKeys.Control && lastOutput is not null && !lastOutputIsTemporary:
+                Hide();
+                RevealOutput(lastOutput);
+                break;
+            default:
+                return;
+        }
+        e.Handled = true;
+    }
+
+    private void MoveSelection(int direction)
+    {
+        var available = Buttons.Where(button => button.IsEnabled).ToList();
+        if (available.Count == 0)
+            return;
+        int selected = ShowKeyboardSelection && Keyboard.FocusedElement is Button focused
+            ? available.IndexOf(focused) : -1;
+        ShowKeyboardSelection = true;
+        int initial = direction > 0 ? 0 : available.Count - 1;
+        int index = selected < 0 ? initial : (selected + direction + available.Count) % available.Count;
+        available[index].Focus();
+    }
+
+    private void DismissOutside(object sender, MouseButtonEventArgs e)
+    {
+        if (!compact && (e.OriginalSource == this || e.OriginalSource == Backdrop))
+            Hide();
+    }
+
+    private void ChooseFile(object sender, RoutedEventArgs e)
+    {
+        var picker = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Choose photos or videos",
+            Filter = MediaFilter,
+            CheckFileExists = true,
+            Multiselect = true
+        };
+        if (picker.ShowDialog(this) == true)
+            SetFiles(picker.FileNames);
+    }
+
+    private void HandleDragOver(object sender, DragEventArgs e)
+    {
+        bool accepted = (e.Data.GetData(DataFormats.FileDrop) is string[] files && CanSelectFiles(files))
+            || BrowserPhotoImport.MayContainPhoto(e.Data);
+        var allowed = e.AllowedEffects & (DragDropEffects.Copy | DragDropEffects.Link);
+        e.Effects = !converting && accepted
+            ? allowed.HasFlag(DragDropEffects.Copy) ? DragDropEffects.Copy : allowed
+            : DragDropEffects.None;
+        ScaleHub(e.Effects != DragDropEffects.None ? 1.04 : 1);
+        e.Handled = true;
+    }
+
+    private void HandleDragLeave(object sender, DragEventArgs e) => ScaleHub(1);
+
+    private void HandleDrop(object sender, DragEventArgs e)
+    {
+        ScaleHub(1);
+        var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+        if (files is { Length: > 0 } && CanSelectFiles(files))
+            SetFiles(files);
+        else if (!TryImportBrowserPhoto(e.Data, allowBareUrl: true))
+        {
+            if (files is { Length: > 0 })
+                SetFiles(files);
+            else
+                Hint.Text = "Drag the image here, or copy it and press Ctrl + V.";
+        }
+        e.Handled = true;
+    }
+
+    private bool TryImportBrowserPhoto(IDataObject? data, bool allowBareUrl = false)
+    {
+        if (data is null)
+            return false;
+        try
+        {
+            if (BrowserPhotoImport.Read(data, allowBareUrl) is not { } photo)
+                return false;
+
+            if (converting)
+                Hint.Text = BusyWait;
+            else
+                ImportBrowserPhoto(photo);
+        }
+        catch (Exception error) when (error is InvalidDataException or COMException or UnauthorizedAccessException)
+        {
+            Hint.Text = error is InvalidDataException ? error.Message : "Could not read the image from the browser.";
+        }
+        return true;
+    }
+
+    private async void ImportBrowserPhoto(BrowserPhotoImport photo)
+    {
+        browserImport?.Cancel();
+        using var request = new CancellationTokenSource();
+        browserImport = request;
+        Hint.Text = "Importing image…";
+        try
+        {
+            string file = await photo.SaveAsync(request.Token);
+            if (request.IsCancellationRequested)
+                return;
+
+            browserImport = null;
+            SetFiles(new[] { file });
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException
+            or System.Net.Http.HttpRequestException or OperationCanceledException)
+        {
+            if (!request.IsCancellationRequested)
+                Hint.Text = error is InvalidDataException ? error.Message
+                    : "Image unavailable. Copy the image in your browser and press Ctrl + V.";
+        }
+        finally
+        {
+            if (browserImport == request)
+                browserImport = null;
+        }
+    }
+
+    private static bool CanSelectFiles(string[] files) => files.Any(IsSupportedFile);
+
+    private void SetFiles(string[] files)
+    {
+        if (converting || copyingOutput)
+        {
+            Hint.Text = BusyWait;
+            return;
+        }
+        var supported = files.Where(IsSupportedFile).Select(System.IO.Path.GetFullPath).ToArray();
+        if (supported.Length == 0)
+        {
+            Hint.Text = UnsupportedFile;
+            Shake(Hint);
+            return;
+        }
+        browserImport?.Cancel();
+        foreach (string file in supported)
+        {
+            if (!mediaFiles.Contains(file, StringComparer.OrdinalIgnoreCase))
+                mediaFiles.Add(file);
+            checkedFiles.Add(file);
+        }
+        RenderMediaPreviews();
+        ApplyMediaSelection();
+
+        if (compact)
+        {
+            foreach (string file in supported.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var check = mediaFiles.Count == 1 ? InputReadyBadge : previewChecks[file];
+                check.ApplyTemplate();
+                if (check.Template.FindName("Tick", check) is Shape tick)
+                    PlayConfirmation(check, tick);
+            }
+            if (Animated)
+                CompactDropFill.BeginAnimation(OpacityProperty,
+                    new DoubleAnimation(0.26, 0, TimeSpan.FromMilliseconds(270))
+                        { EasingFunction = SoftEase, FillBehavior = FillBehavior.Stop });
+        }
+        if (toolWaitingForFile is int waiting)
+            OpenTool(waiting);
+        else if (!compact)
+            Pulse(Hub);
+        if (supported.Length < files.Length)
+            Hint.Text = "Files added · Unsupported formats were skipped";
+        TutorialMoment?.Invoke(LucaUtils.TutorialMoment.FilesAdded);
+    }
+
+    private void RenderMediaPreviews()
+    {
+        previewChecks.Clear();
+        MediaTiles.Children.Clear();
+        bool multiple = mediaFiles.Count > 1;
+        MediaPreviews.Visibility = multiple ? Visibility.Visible : Visibility.Collapsed;
+        HubArea.Visibility = compact && multiple ? Visibility.Collapsed : Visibility.Visible;
+        if (!multiple)
+            return;
+
+        foreach (string file in mediaFiles)
+        {
+            string name = System.IO.Path.GetFileName(file);
+            var check = new ToggleButton
+            {
+                Style = (Style)FindResource("PreviewCheck"),
+                IsChecked = checkedFiles.Contains(file)
+            };
+            SetPreviewCheckLabel(check, file);
+            check.Checked += (_, _) => ChangePreviewCheck(check, file);
+            check.Unchecked += (_, _) => ChangePreviewCheck(check, file);
+            previewChecks.Add(file, check);
+
+            var thumbnail = new Grid { Width = 32, Height = 32, Margin = new Thickness(0, 0, 8, 0) };
+            thumbnail.Children.Add(PreviewArtwork(file));
+            DockPanel.SetDock(thumbnail, Dock.Left);
+            DockPanel.SetDock(check, Dock.Right);
+            var row = new DockPanel();
+            row.Children.Add(thumbnail);
+            row.Children.Add(check);
+            var label = new TextBlock
+            {
+                Text = name, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12,
+                FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, ToolTip = file
+            };
+            label.SetResourceReference(TextBlock.ForegroundProperty, "WheelInk");
+            row.Children.Add(label);
+            var tile = new Border
+            {
+                Padding = new Thickness(5, 4, 4, 4), Margin = new Thickness(0, 0, 0, 4),
+                CornerRadius = new CornerRadius(10), Child = row
+            };
+            tile.SetResourceReference(Border.BackgroundProperty, "SourceSurface");
+            MediaTiles.Children.Add(tile);
+        }
+    }
+
+    private FrameworkElement PreviewArtwork(string file)
+    {
+        var artwork = new Grid();
+        var circle = new Ellipse();
+        circle.SetResourceReference(Shape.FillProperty, "HubBackground");
+        artwork.Children.Add(circle);
+        bool video = Converter.IsVideo(file);
+        if (!video)
+        {
+            try
+            {
+                BitmapSource image;
+                if (Converter.KindOf(file) == "svg")
+                    image = Converter.RenderSvg(file, null, 64);
+                else
+                {
+                    var thumbnail = new BitmapImage();
+                    thumbnail.BeginInit();
+                    thumbnail.UriSource = new Uri(file);
+                    thumbnail.DecodePixelWidth = 64;
+                    thumbnail.CacheOption = BitmapCacheOption.OnLoad;
+                    thumbnail.EndInit();
+                    image = thumbnail;
+                }
+                circle.Fill = new ImageBrush(image) { Stretch = Stretch.UniformToFill };
+                return artwork;
+            }
+            catch (Exception error) when (error is IOException or NotSupportedException or ArgumentException or
+                COMException or UnauthorizedAccessException or ConversionException or System.Xml.XmlException) { }
+        }
+        var icon = new System.Windows.Shapes.Path
+        {
+            Width = 14, Height = 14, Stretch = Stretch.Uniform, StrokeThickness = 1.4,
+            Data = Geometry.Parse(video ? "M 3,2 L 13,8 3,14 Z" : "M 1,2 H 15 V 13 H 1 Z M 1,11 L 5,7 9,11 12,8 15,10")
+        };
+        icon.SetResourceReference(Shape.StrokeProperty, "WheelInk");
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        artwork.Children.Add(icon);
+        return artwork;
+    }
+
+    private static void SetPreviewCheckLabel(ToggleButton check, string file)
+    {
+        string label = $"Select {System.IO.Path.GetFileName(file)}";
+        AutomationProperties.SetName(check, label);
+        check.ToolTip = check.IsChecked == true ? "Deselect" : "Select for processing";
+    }
+
+    private void ToggleSinglePreview(object sender, RoutedEventArgs e)
+    {
+        if (mediaFiles.Count == 1)
+            ChangePreviewCheck(InputReadyBadge, mediaFiles[0]);
+    }
+
+    private void ChangePreviewCheck(ToggleButton check, string file)
+    {
+        bool changed = check.IsChecked == true ? checkedFiles.Add(file) : checkedFiles.Remove(file);
+        SetPreviewCheckLabel(check, file);
+        if (changed)
+            ApplyMediaSelection();
+    }
+
+    private void ApplyMediaSelection()
+    {
+        var selection = mediaFiles.Where(checkedFiles.Contains).ToArray();
+        if (selection.Length == 0 || !IsSupportedFile(selection[0]))
+        {
+            ClosePanel();
+            currentFile = null;
+            batchFiles = Array.Empty<string>();
+            if (mediaFiles.Count != 1)
+                ClearPreview();
+            UpdateMediaSectors();
+            Hint.Text = selection.Length == 0 ? "Select the file you want to process." : "The selected file is missing.";
+        }
+        else
+        {
+            SetFile(selection[0]);
+            batchFiles = selection.Length > 1 ? selection : Array.Empty<string>();
+            UpdateMediaSectors();
+        }
+        UpdateDropCue();
+        UpdateInputActions();
+    }
+
+    private void SetFile(string file)
+    {
+        if (converting)
+        {
+            Hint.Text = BusyWait;
+            return;
+        }
+        if (!IsSupportedFile(file))
+        {
+            Hint.Text = UnsupportedFile;
+            Shake(Hint);
+            return;
+        }
+
+        ClosePanel();
+        ResultActions.Visibility = Visibility.Collapsed;
+        currentFile = file;
+        batchFiles = Array.Empty<string>();
+        UpdateMediaSectors();
+        lastOutput = null;
+        lastOutputIsTemporary = false;
+        lastPhotoshopTransfer = null;
+        sourceSize = null;
+        Hint.Text = DefaultHint;
+        HubTitle.Text = System.IO.Path.GetFileName(file);
+        if (compact && mediaFiles.Count > 1)
+        {
+            string title = HubTitle.Text;
+            ClearPreview();
+            previewSource = new Uri(file);
+            HubTitle.Text = title;
+        }
+        else
+            ShowMedia(new Uri(file), HubTitle.Text);
+        // Under the name: file type and size (it used to say "Add files", which looked like a second file's name).
+        // More files are added by dragging them or by clicking the row.
+        long? weight = Converter.Weight(file);
+        string extension = System.IO.Path.GetExtension(file).TrimStart('.').ToUpperInvariant();
+        HubHint.Text = weight is long bytes ? $"{extension} · {Converter.FormatBytes(bytes)}" : extension;
+        UpdateDropCue();
+        UpdateInputActions();
+        if (string.Equals(System.IO.Path.GetExtension(file), ".svg", StringComparison.OrdinalIgnoreCase))
+            Buttons[ConvertTool].Focus();
+    }
+
+    internal bool HasRecentResult => recentResult is { } result && (File.Exists(result.File) || Directory.Exists(result.File));
+
+    internal void ShowRecentResult()
+    {
+        if (recentResult is not { } result || !HasRecentResult || converting || copyingOutput)
+            return;
+        ClosePanel();
+        toolWaitingForFile = null;
+        UpdateDropCue();
+        lastOutput = result.File;
+        lastOutputIsTemporary = result.Temporary;
+        lastOutputSource = result.Source;
+        lastPhotoshopTransfer = result.Photoshop;
+        CopyButton.Content = "Copy";
+        ShowResultActions();
+        Hint.Text = result.Temporary ? $"Last result · {System.IO.Path.GetFileName(result.File)}"
+            : Directory.Exists(result.File) ? "Last batch export"
+                : $"Saved · {System.IO.Path.GetFileName(result.File)}";
+    }
+
+    private void ShowResultActions(bool previous = false, bool celebrate = false)
+    {
+        bool file = File.Exists(lastOutput);
+        string? name = System.IO.Path.GetFileName(lastOutput);
+        ResultLabel.Text = previous ? $"Previous: {name}" : name;
+        ResultCheckBadge.Visibility = previous ? Visibility.Collapsed : Visibility.Visible;
+        CopyButton.Visibility = file ? Visibility.Visible : Visibility.Collapsed;
+        PhotoshopCopyButton.Visibility = lastPhotoshopTransfer is null ? Visibility.Collapsed : Visibility.Visible;
+        CompareResultButton.Visibility = file && lastPhotoshopTransfer is not null && File.Exists(lastOutputSource)
+            ? Visibility.Visible : Visibility.Collapsed;
+        SaveCopiedButton.Visibility = lastOutputIsTemporary ? Visibility.Visible : Visibility.Collapsed;
+        OpenOutputButton.Visibility = lastOutputIsTemporary ? Visibility.Collapsed : Visibility.Visible;
+        ResultActions.Visibility = Visibility.Visible;
+        if (celebrate && IsVisible)
+        {
+            RevealResult();
+            PlayConfirmation(ResultCheckBadge, ResultCheckTick);
+        }
+        if (IsActive)
+            (lastOutputIsTemporary ? SaveCopiedButton : OpenOutputButton).Focus();
+        if (!previous)
+            TutorialMoment?.Invoke(LucaUtils.TutorialMoment.ResultReady);
+    }
+
+    private void ResetWheel()
+    {
+        browserImport?.Cancel();
+        ClosePanel();
+        mediaFiles.Clear();
+        checkedFiles.Clear();
+        RenderMediaPreviews();
+        ClearPreview();
+        currentFile = null;
+        batchFiles = Array.Empty<string>();
+        sourceSize = null;
+        lastOutput = null;
+        lastOutputIsTemporary = false;
+        lastPhotoshopTransfer = null;
+        copyReset.Stop();
+        ResultActions.Visibility = Visibility.Collapsed;
+        ShowKeyboardSelection = false;
+        toolWaitingForFile = null;
+        HubTitle.Text = "Drop a file here";
+        HubHint.Text = "or click to browse";
+        UpdateDropCue();
+        UpdateInputActions();
+        InputActions.Visibility = Visibility.Visible;
+        Hint.Text = DefaultHint;
+        UpdateMediaSectors();
+    }
+
+    private string BusyWait => jobCancellation is null ? "Processing…" : Hint.Text;
+
+    private void UpdateMediaSectors()
+    {
+        string suffix = IsMixedBatch ? "" : currentFile is null ? "" : SelectionHasVideo ? " video" : " photo";
+        SetLabel(CompressTool);
+        SetLabel(ConvertTool);
+        foreach (int index in new[] { CompressTool, ConvertTool, BackgroundTool, UpscaleTool })
+        {
+            string? reason = UnavailableToolReason(index);
+            foreach (var button in new[] { paletteButtons[index], wheelButtons[index] })
+            {
+                button.IsEnabled = reason is null;
+                button.ToolTip = reason;
+                ToolTipService.SetShowOnDisabled(button, true);
+                AutomationProperties.SetHelpText(button, reason ?? "");
+            }
+        }
+
+        void SetLabel(int index)
+        {
+            string label = tools[index].Label + suffix;
+            toolLabels[0, index].Text = toolLabels[1, index].Text = label;
+            AutomationProperties.SetName(wheelButtons[index], label);
+            AutomationProperties.SetName(paletteButtons[index], label);
+        }
+    }
+
+    private string? UnavailableToolReason(int index) => index switch
+    {
+        BackgroundTool when SelectionHasVideo => "Remove background is available for photos only.",
+        UpscaleTool when SelectionHasVideo => "Upscaling is available for photos only.",
+        ConvertTool when IsMixedBatch => "Select only photos or only videos to convert.",
+        // A single file the tool can't handle: the tool is disabled (as for videos) instead of
+        // turning on and then answering with an error.
+        CompressTool when SingleKind is "svg" or "gif" or "ico" => "Use Convert for SVG, GIF, or ICO files.",
+        BackgroundTool when SingleKind is "svg" => "Background removal does not support SVG files. Use Convert first.",
+        UpscaleTool when SingleKind is "svg" => "SVGs scale without losing quality. Use Convert to export at a larger size.",
+        _ => null
+    };
+
+    // File kind when there's only one in the selection (null with groups, links or nothing).
+    private string? SingleKind => !IsBatch && currentFile is not null && Converter.IsImage(currentFile) ? Converter.KindOf(currentFile) : null;
+
+    // The panel is shared: each tool shows only its own rows.
+    private void UsePanelFor(int tool)
+    {
+        backgroundWarmup?.Cancel();
+        StopSizeEstimate();
+        panelRevision++;
+        activeTool = tool;
+        Hint.Text = DefaultHint;
+        RefreshToolHighlight();
+        bool download = tool == DownloadTool;
+        bool video = IsVideoPanel;
+        bool compress = tool == CompressTool && !video, upscale = tool == UpscaleTool, background = tool == BackgroundTool;
+        bool convert = tool == ConvertTool && !video;
+        PanelTitle.Text = download ? "Download from link" : video ? (tool == CompressTool ? "Compress video" : "Convert video")
+            : compress ? "Compress photo" : upscale ? "Upscaling" : background ? "Remove background" : "Convert photo";
+        PanelInfo.Visibility = convert ? Visibility.Collapsed : Visibility.Visible;
+        CompressRows.Visibility = compress || video ? Visibility.Visible : Visibility.Collapsed;
+        LongSideLabel.Visibility = LongSideChoices.Visibility = compress ? Visibility.Visible : Visibility.Collapsed;
+        MixedPhotoHeading.Visibility = MixedVideoOptions.Visibility = compress && IsMixedBatch
+            ? Visibility.Visible : Visibility.Collapsed;
+        UpscaleRows.Visibility = upscale ? Visibility.Visible : Visibility.Collapsed;
+        BackgroundRows.Visibility = background ? Visibility.Visible : Visibility.Collapsed;
+        DownloadRows.Visibility = download ? Visibility.Visible : Visibility.Collapsed;
+        FormatChoices.Visibility = convert ? Visibility.Visible : Visibility.Collapsed;
+        SizeRow.Visibility = FormatChoices.Visibility;
+        SizeEstimate.Visibility = !IsBatch && (tool is CompressTool or ConvertTool) ? Visibility.Visible : Visibility.Collapsed;
+        SizeEstimate.Text = "Estimating file size…";
+        SizeEstimate.ToolTip = null;
+        ShowSetupNotice(null);
+        bool batchAction = tool != DownloadTool && IsBatch;
+        CopyActionButton.Visibility = batchAction ? Visibility.Collapsed : Visibility.Visible;
+        ActionButton.Content = batchAction ? "Choose folder…" : "Save to disk";
+        PanelKeysHint.Text = batchAction ? "Enter to choose a folder" : "Enter to save · Ctrl + C to copy";
+        ActionButton.IsEnabled = true;
+        TutorialMoment?.Invoke(LucaUtils.TutorialMoment.ToolOpened);
+    }
+
+    private void ShowSetupNotice(string? message)
+    {
+        SetupNotice.Text = message;
+        SetupNotice.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private RadioButton Chip(string label, object tag, string group, Panel parent)
+    {
+        var chip = new RadioButton { Style = (Style)FindResource("FormatChip"), Content = label, Tag = tag, GroupName = group };
+        if (parent == FormatChoices || parent == QualityChoices || parent == CompressFormats || parent == LongSideChoices || parent == UpscaleFormats)
+            chip.Checked += (_, _) =>
+            {
+                RefreshImageSetup();
+                if (!ActionButton.IsEnabled && estimateEnabled)
+                {
+                    estimateCancellation?.Cancel();
+                    SizeEstimate.Text = "No size estimate";
+                    SizeEstimate.ToolTip = null;
+                }
+                else
+                    UpdateSizeEstimate();
+            };
+        parent.Children.Add(chip);
+        return chip;
+    }
+
+    private void RefreshImageSetup()
+    {
+        if (!ToolPanel.IsVisible || activeTool is not (CompressTool or ConvertTool or UpscaleTool) || IsVideoPanel)
+            return;
+        bool compress = activeTool == CompressTool;
+        Panel choices = compress ? CompressFormats : activeTool == UpscaleTool ? UpscaleFormats : FormatChoices;
+        string? target = Selected<string>(choices);
+        bool needsFfmpeg = (target is "webp" or "avif" || target == "png" && compress) && !Converter.HasFfmpeg;
+        string? setup = IsMixedBatch && compress ? Converter.VideoSetupMessage : null;
+        ShowSetupNotice(setup ?? (needsFfmpeg ? Converter.FfmpegSetup : null));
+        if (needsFfmpeg && SizeEstimate.IsVisible)
+            SizeEstimate.Text = "No size estimate";
+        bool validFactor = activeTool != UpscaleTool || FactorChoices.Children.OfType<RadioButton>().Any(chip => chip.IsEnabled);
+        ActionButton.IsEnabled = setup is null && !needsFfmpeg && validFactor;
+    }
+
+    private static T? Selected<T>(Panel choices) where T : class =>
+        choices.Children.OfType<RadioButton>().FirstOrDefault(choice => choice.IsChecked == true)?.Tag as T;
+
+    private async void ShowConvertPanel()
+    {
+        if (converting)
+        {
+            Hint.Text = BusyWait;
+            return;
+        }
+        if (currentFile is null)
+        {
+            Hint.Text = previewSource is null ? "Add a file to convert." : "Add a photo or video to convert instead of a link.";
+            return;
+        }
+        if (Converter.IsVideo(currentFile))
+        {
+            ShowVideoPanel(ConvertTool);
+            return;
+        }
+        var targets = IsPhotoBatch ? Converter.ImageTargets : Converter.TargetsFor(currentFile);
+
+        string file = currentFile;
+        UsePanelFor(ConvertTool);
+        int revision = panelRevision;
+        FormatChoices.Children.Clear();
+        foreach (string target in targets)
+            Chip(target.ToUpperInvariant(), target, "ConvertFormat", FormatChoices);
+        var initial = FormatChoices.Children.OfType<RadioButton>().FirstOrDefault(chip => IsPhotoBatch && Equals(chip.Tag, batchConvertTarget))
+            ?? (RadioButton)FormatChoices.Children[0];
+        initial.IsChecked = true;
+        SetSizeFields(null);
+        ResultActions.Visibility = Visibility.Collapsed;
+        InputActions.Visibility = Visibility.Collapsed;
+        ShowOptionsPanel();
+        initial.Focus();
+        if (IsPhotoBatch)
+        {
+            PanelInfo.Text = $"{batchFiles.Length} photos · Original dimensions";
+            PanelInfo.Visibility = Visibility.Visible;
+            SizeRow.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        PixelSize? measured = await MeasurePanelAsync(file);
+        if (measured is PixelSize size && OutputWidth.Text.Length == 0 && OutputHeight.Text.Length == 0)
+            SetSizeFields(size);
+        if (measured is not null && revision == panelRevision && ToolPanel.IsVisible)
+            EnableSizeEstimate();
+        else if (revision == panelRevision && ToolPanel.IsVisible)
+        {
+            StopSizeEstimate();
+            SizeEstimate.Text = "No size estimate";
+        }
+    }
+
+    // ---- Compress photo ----
+
+    private static readonly (string Label, ImageQuality Quality, string Note)[] Qualities =
+    {
+        ("High", ImageQuality.High, "High · Minimal quality loss (lossless PNG)"),
+        ("Medium", ImageQuality.Medium, "Medium · Balanced quality and file size (256-color PNG)"),
+        ("Low", ImageQuality.Low, "Low · Smallest file, with visible quality loss (64-color PNG)")
+    };
+    private static readonly int[] LongSides = { 3840, 2560, 1920, 1280 };
+
+    // Suggested format: the original's if it compresses well, otherwise JPG for photos
+    // (HEIC, RAW, BMP…) and WebP for what may have transparency (TIFF, PSD, TGA…).
+    private static string DefaultCompressTarget(string kind) => kind switch
+    {
+        "jpg" or "png" or "webp" or "avif" => kind,
+        "heic" or "bmp" or "dib" or "jxr" or "wdp" or "hdp" or "jp2" or "j2k" or "ppm" or "pgm" or "pbm" or "pnm" or "pcx" => "jpg",
+        _ when Converter.IsRaw(kind) => "jpg",
+        _ => "webp"
+    };
+
+    private async void ShowCompressPanel()
+    {
+        if (converting)
+        {
+            Hint.Text = BusyWait;
+            return;
+        }
+        if (currentFile is null)
+        {
+            Hint.Text = previewSource is null ? "Add a file to compress." : "Add a photo or video to compress instead of a link.";
+            return;
+        }
+        string file = IsMixedBatch ? batchFiles.First(Converter.IsImage) : currentFile;
+        if (Converter.IsVideo(file))
+        {
+            ShowVideoPanel(CompressTool);
+            return;
+        }
+        string kind = Converter.KindOf(file);
+        if (!IsBatch && (!Converter.IsImage(file) || kind is "svg" or "gif" or "ico"))
+        {
+            Hint.Text = Converter.IsImage(file) ? "Use Convert for SVG, GIF, or ICO files." : "Add a photo to compress.";
+            Shake(Hint);
+            return;
+        }
+
+        UsePanelFor(CompressTool);
+        QualityChoices.Children.Clear();
+        foreach (var (label, quality, note) in Qualities)
+        {
+            var chip = Chip(label, quality, "Quality", QualityChoices);
+            chip.ToolTip = note;
+        }
+        CompressFormats.Children.Clear();
+        string preferred = IsBatch && batchCompressPreset is { } preset ? preset.Target : DefaultCompressTarget(kind);
+        bool mayBeTransparent = kind is not ("jpg" or "heic") && !Converter.IsRaw(kind);
+        foreach (string target in Converter.CompressTargets)
+        {
+            var chip = Chip(target.ToUpperInvariant(), target, "CompressFormat", CompressFormats);
+            if (target is "jpg" or "avif" && mayBeTransparent)
+                chip.ToolTip = $"{target.ToUpperInvariant()} replaces transparency with white.";
+            chip.IsChecked = target == preferred;
+        }
+        LongSideChoices.Children.Clear();
+        Chip("Original", "0", "LongSide", LongSideChoices).IsChecked = true;
+        foreach (int side in LongSides)
+            Chip(side.ToString(), side.ToString(), "LongSide", LongSideChoices).Visibility = Visibility.Collapsed;
+        ((RadioButton)QualityChoices.Children[1]).IsChecked = true;
+
+        if (Converter.Weight(file) is not long weight)
+        {
+            ClosePanel();
+            Hint.Text = "Photo missing. Add it again.";
+            Shake(Hint);
+            return;
+        }
+        PanelInfo.Text = $"{kind.ToUpperInvariant()} · {Converter.FormatBytes(weight)}";
+        ResultActions.Visibility = Visibility.Collapsed;
+        InputActions.Visibility = Visibility.Collapsed;
+        ShowOptionsPanel();
+        QualityChoices.Children[1].Focus();
+        if (IsBatch)
+        {
+            int photoCount = batchFiles.Count(Converter.IsImage);
+            PanelInfo.Text = $"{photoCount} photos · Skips SVG, GIF, and ICO";
+            foreach (var chip in LongSideChoices.Children.OfType<RadioButton>())
+            {
+                chip.IsEnabled = true;
+                chip.Visibility = Visibility.Visible;
+                if (Equals(chip.Tag, batchCompressPreset?.LongSide.ToString()))
+                    chip.IsChecked = true;
+            }
+            if (batchCompressPreset is { } previous)
+                QualityChoices.Children.OfType<RadioButton>().First(chip => Equals(chip.Tag, previous.Quality)).IsChecked = true;
+            if (IsMixedBatch)
+            {
+                PanelTitle.Text = "Compress photos and videos";
+                int videoCount = batchFiles.Length - photoCount;
+                PanelInfo.Text = $"{photoCount} {(photoCount == 1 ? "photo" : "photos")} and " +
+                    $"{videoCount} {(videoCount == 1 ? "video" : "videos")} · One output folder";
+                MixedVideoQualities.Children.Clear();
+                Chip("High", VideoQuality.High, "MixedVideoQuality", MixedVideoQualities);
+                Chip("Medium", VideoQuality.Medium, "MixedVideoQuality", MixedVideoQualities).IsChecked = true;
+                Chip("Low", VideoQuality.Low, "MixedVideoQuality", MixedVideoQualities);
+                MixedVideoFormats.Children.Clear();
+                foreach (string target in Converter.VideoTargets)
+                    Chip(target.ToUpperInvariant(), target, "MixedVideoFormat", MixedVideoFormats).IsChecked = target == "mp4";
+                RefreshImageSetup();
+            }
+            return;
+        }
+        EnableSizeEstimate();
+
+        if (await MeasurePanelAsync(file) is not PixelSize size)
+            return;
+        // Only shrinking is possible: only sides smaller than the original are shown (as in the website demo).
+        int longSide = Math.Max(size.Width, size.Height);
+        foreach (var chip in LongSideChoices.Children.OfType<RadioButton>().Skip(1))
+        {
+            bool smaller = int.Parse((string)chip.Tag) < longSide;
+            chip.IsEnabled = smaller;
+            chip.Visibility = smaller ? Visibility.Visible : Visibility.Collapsed;
+        }
+        PanelInfo.Text = $"{kind.ToUpperInvariant()} · {Converter.FormatBytes(weight)} · {size.Width} × {size.Height} px";
+    }
+
+    private void StartCompression(bool copy)
+    {
+        if (currentFile is not string source || Selected<ImageQuality>(QualityChoices) is not ImageQuality quality
+            || Selected<string>(CompressFormats) is not string target)
+            return;
+        PixelSize? size = CompressionSize();
+        string? destination = ChooseOutput(copy, source, target, "-min", "Save compressed photo");
+        if (destination is null)
+            return;
+        ClosePanel();
+        Buttons[CompressTool].Focus();
+        var cancellation = new CancellationTokenSource();
+        RunJob(copy, size is PixelSize wanted ? $"Compressing to {target.ToUpperInvariant()} at {wanted.Width} × {wanted.Height} px…"
+            : $"Compressing to {target.ToUpperInvariant()}…", async () =>
+        {
+            var result = await Converter.CompressAsync(source, target, quality, size, destination, cancellation.Token);
+            int saved = (int)Math.Round(100 * (1 - (double)result.After / result.Before));
+            return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {Converter.FormatBytes(result.Before)} → " +
+                $"{Converter.FormatBytes(result.After)} (−{Math.Max(1, saved)}%)");
+        }, cancellation);
+    }
+
+    private PixelSize? CompressionSize()
+    {
+        if (sourceSize is not PixelSize original || !int.TryParse(Selected<string>(LongSideChoices), out int side))
+            return null;
+        return ResizeForCompression(original, side);
+    }
+
+    private static PixelSize? ResizeForCompression(PixelSize original, int side)
+    {
+        int longSide = Math.Max(original.Width, original.Height);
+        if (side <= 0 || side >= longSide)
+            return null;
+        double scale = (double)side / longSide;
+        return new PixelSize(Math.Max(1, (int)Math.Round(original.Width * scale)), Math.Max(1, (int)Math.Round(original.Height * scale)));
+    }
+
+    private void RunPanelAction(object sender, RoutedEventArgs e)
+    {
+        if (!ActionButton.IsEnabled || converting || copyingOutput)
+            return;
+        bool copy = sender == CopyActionButton;
+        if (IsBatch && activeTool != DownloadTool)
+        {
+            if (!copy)
+                StartBatch();
+            return;
+        }
+        if (activeTool == DownloadTool)
+            StartDownload(copy);
+        else if (IsVideoPanel)
+            StartVideoExport(copy);
+        else if (activeTool == CompressTool)
+            StartCompression(copy);
+        else if (activeTool == UpscaleTool)
+            StartUpscale(copy);
+        else if (activeTool == BackgroundTool)
+            StartBackgroundRemoval(copy);
+        else
+            StartConversion(copy);
+    }
+
+    private void StartBatch()
+    {
+        if (IsMixedBatch)
+        {
+            if (activeTool != CompressTool ||
+                Selected<string>(CompressFormats) is not string photoTarget ||
+                Selected<ImageQuality>(QualityChoices) is not ImageQuality photoQuality ||
+                Selected<string>(MixedVideoFormats) is not string videoTarget ||
+                Selected<VideoQuality>(MixedVideoQualities) is not VideoQuality videoQuality)
+                return;
+            int.TryParse(Selected<string>(LongSideChoices), out int longSide);
+            batchCompressPreset = (photoTarget, photoQuality, longSide);
+            StartBatchExport(photoTarget, "-min", "File", (source, destination, token) =>
+                Converter.IsVideo(source)
+                    ? Converter.ExportVideoAsync(source, videoTarget, videoQuality, true, destination, null, token, overwrite: false)
+                    : CompressBatchPhoto(source, destination, photoTarget, photoQuality, longSide, token),
+                SkipPhotoCompression, targetForSource: source => Converter.IsVideo(source) ? videoTarget : photoTarget);
+        }
+        else if (IsVideoPanel)
+        {
+            if (Selected<VideoQuality>(QualityChoices) is not VideoQuality quality ||
+                Selected<string>(CompressFormats) is not string target)
+                return;
+            bool compress = activeTool == CompressTool;
+            StartBatchExport(target, compress ? "-min" : "", "Video",
+                async (source, destination, token) =>
+                    await Converter.ExportVideoAsync(source, target, quality, compress, destination, null, token, overwrite: false));
+        }
+        else if (activeTool == BackgroundTool)
+        {
+            bool crop = cropToSubject;
+            StartBatchExport("png", "-no-background", "Photo",
+                async (source, destination, token) =>
+                    await BackgroundRemover.RemoveAsync(source, crop, destination, null, token, overwrite: false));
+        }
+        else if (activeTool == UpscaleTool)
+        {
+            if (Selected<string>(FactorChoices) is not string factorTag || Selected<string>(UpscaleFormats) is not string target)
+                return;
+            int factor = int.Parse(factorTag);
+            var model = upscaleModel;
+            StartBatchExport(target, $"-x{factor}", "Photo",
+                async (source, destination, token) =>
+                    await Upscaler.UpscaleAsync(source, factor, target, destination, model, null, token, overwrite: false));
+        }
+        else
+            StartPhotoBatch();
+    }
+
+    private void StartPhotoBatch()
+    {
+        bool compress = activeTool == CompressTool;
+        string? target = Selected<string>(compress ? CompressFormats : FormatChoices);
+        if (target is null)
+            return;
+        var quality = Selected<ImageQuality>(QualityChoices) ?? ImageQuality.Medium;
+        int.TryParse(Selected<string>(LongSideChoices), out int longSide);
+        if (compress)
+            batchCompressPreset = (target, quality, longSide);
+        else
+            batchConvertTarget = target;
+        StartBatchExport(target, compress ? "-min" : "", "Photo", async (source, destination, token) =>
+        {
+            if (!compress)
+            {
+                await Converter.ConvertAsync(source, target, destination: destination, cancellationToken: token, overwrite: false);
+                return;
+            }
+            await CompressBatchPhoto(source, destination, target, quality, longSide, token);
+        }, source => compress ? SkipPhotoCompression(source) : Converter.KindOf(source) == target);
+    }
+
+    private static bool SkipPhotoCompression(string source) => Converter.KindOf(source) is "svg" or "gif" or "ico";
+
+    private static async Task CompressBatchPhoto(string source, string destination, string target,
+        ImageQuality quality, int longSide, CancellationToken token)
+    {
+        PixelSize? size = null;
+        if (longSide > 0)
+        {
+            if (await Converter.MeasureAsync(source) is not PixelSize original)
+                throw new ConversionException("Original dimensions are unavailable.");
+            size = ResizeForCompression(original, longSide);
+        }
+        await Converter.CompressAsync(source, target, quality, size, destination, token, overwrite: false);
+    }
+
+    private void StartBatchExport(string target, string suffix, string mediaLabel,
+        Func<string, string, CancellationToken, Task> export, Predicate<string>? skip = null, Func<string, string>? targetForSource = null)
+    {
+        string[] sources = batchFiles;
+        var picker = new Microsoft.Win32.OpenFolderDialog { Title = "Choose an output folder" };
+        if (picker.ShowDialog(this) != true)
+            return;
+
+        ClosePanel();
+        var cancellation = new CancellationTokenSource();
+        RunJob(false, "Preparing files…", () => ExportBatch(sources, picker.FolderName, target,
+            suffix, mediaLabel, export, skip, cancellation.Token, targetForSource), cancellation);
+    }
+
+    private async Task<(string Output, string Summary)> ExportBatch(string[] sources, string folder, string target,
+        string suffix, string mediaLabel, Func<string, string, CancellationToken, Task> export,
+        Predicate<string>? skip, CancellationToken cancellationToken, Func<string, string>? targetForSource = null)
+    {
+        int saved = 0, skipped = 0, failed = 0;
+        string? firstError = null;
+        for (int i = 0; i < sources.Length && !cancellationToken.IsCancellationRequested; i++)
+        {
+            string source = sources[i];
+            string name = System.IO.Path.GetFileName(source);
+            if (skip?.Invoke(source) == true)
+            {
+                skipped++;
+                continue;
+            }
+            Hint.Text = $"{mediaLabel} {i + 1}/{sources.Length} · {name}";
+            string candidate = System.IO.Path.Combine(folder, name);
+            try
+            {
+                string destination = Converter.FreeName(candidate, targetForSource?.Invoke(source) ?? target, suffix);
+                await export(source, destination, cancellationToken);
+                saved++;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
+            catch (Exception error) when (error is ConversionException or IOException or UnauthorizedAccessException)
+            {
+                failed++;
+                firstError ??= $"{name}: {error.Message}";
+            }
+        }
+        if (saved == 0 && cancellationToken.IsCancellationRequested)
+            cancellationToken.ThrowIfCancellationRequested();
+        string status = cancellationToken.IsCancellationRequested ? "Canceled · " : "";
+        string detail = firstError is null ? "" : $" · {firstError}";
+        string summary = $"{status}Saved: {saved} · Skipped: {skipped} · Failed: {failed}{detail}";
+        if (saved == 0)
+            throw new ConversionException(summary);
+        return (folder, summary);
+    }
+
+    private void ShowDownloadPanel()
+    {
+        if (converting)
+        {
+            Hint.Text = BusyWait;
+            return;
+        }
+
+        string? selectedFormat = activeTool == DownloadTool ? Selected<string>(DownloadFormats) : null;
+        UsePanelFor(DownloadTool);
+        var link = previewSource;
+        bool hasLink = LinkDownloader.IsWebLink(link);
+        PanelInfo.Text = hasLink ? $"Source: {link!.IdnHost}" : "Enter or paste a link";
+        DownloadAddress.Text = hasLink ? link!.AbsoluteUri : "";
+        DownloadFormats.Children.Clear();
+        var video = Chip("MP4 · Video", "mp4", "DownloadFormat", DownloadFormats);
+        var audio = Chip("MP3 · Audio only", "mp3", "DownloadFormat", DownloadFormats);
+        (selectedFormat == "mp3" ? audio : video).IsChecked = true;
+        DownloadFormats.Visibility = hasLink ? Visibility.Visible : Visibility.Collapsed;
+        string? setup = LinkDownloader.SetupMessage;
+        ShowSetupNotice(setup);
+        ActionButton.IsEnabled = hasLink && setup is null;
+        ResultActions.Visibility = Visibility.Collapsed;
+        InputActions.Visibility = Visibility.Collapsed;
+        ShowOptionsPanel();
+        if (hasLink)
+            (selectedFormat == "mp3" ? audio : video).Focus();
+        else
+            DownloadAddress.Focus();
+    }
+
+    private void DownloadAddressChanged(object sender, TextChangedEventArgs e)
+    {
+        if (activeTool != DownloadTool || !ToolPanel.IsVisible)
+            return;
+
+        if (LinkDownloader.IsWebLink(previewSource) && DownloadAddress.Text.Trim() == previewSource!.AbsoluteUri)
+            ActionButton.IsEnabled = SetupNotice.Visibility != Visibility.Visible;
+        else
+        {
+            ActionButton.IsEnabled = false;
+        }
+    }
+
+    private void UseDownloadAddress(object sender, RoutedEventArgs e) => SetDownloadLink(DownloadAddress.Text);
+
+    private void StartDownload(bool copy)
+    {
+        if (previewSource is not Uri link || !LinkDownloader.IsWebLink(link) ||
+            Selected<string>(DownloadFormats) is not string format)
+            return;
+        string? destination = ChooseOutput(copy, LinkDownloader.SuggestedSource(link), format, "", "Save download");
+        if (destination is null)
+            return;
+
+        ClosePanel();
+        var cancellation = new CancellationTokenSource();
+        var progress = new Progress<int>(percent =>
+        {
+            if (jobCancellation == cancellation && !cancellation.IsCancellationRequested)
+            {
+                quietHint = true;
+                Hint.Text = percent == 100 ? "Preparing file…" : $"Downloading track · {percent}%";
+                quietHint = false;
+            }
+        });
+        RunJob(copy, $"Downloading as {format.ToUpperInvariant()}…", async () =>
+        {
+            string output = await LinkDownloader.DownloadAsync(link, format, destination, progress, cancellation.Token);
+            return (output, System.IO.Path.GetFileName(output));
+        }, cancellation);
+    }
+
+    // ---- Compress video and Convert video ----
+
+    private async void ShowVideoPanel(int tool)
+    {
+        if (converting)
+        {
+            Hint.Text = BusyWait;
+            return;
+        }
+        if (currentFile is not string file || !Converter.IsVideo(file))
+        {
+            Hint.Text = "Add a video.";
+            Shake(Hint);
+            return;
+        }
+
+        bool compress = tool == CompressTool;
+        string kind = Converter.KindOf(file);
+        UsePanelFor(tool);
+        QualityChoices.Children.Clear();
+        Chip("High", VideoQuality.High, "Quality", QualityChoices);
+        var medium = Chip("Medium", VideoQuality.Medium, "Quality", QualityChoices);
+        Chip("Low", VideoQuality.Low, "Quality", QualityChoices);
+        medium.IsChecked = true;
+
+        CompressFormats.Children.Clear();
+        var targets = compress || IsBatch ? Converter.VideoTargets : Converter.TargetsFor(file);
+        string preferred = compress && targets.Contains(kind) ? kind : targets[0];
+        foreach (string target in targets)
+            Chip(target.ToUpperInvariant(), target, "CompressFormat", CompressFormats).IsChecked = target == preferred;
+
+        string details = kind.ToUpperInvariant();
+        if (Converter.Weight(file) is long weight)
+            details += $" · {Converter.FormatBytes(weight)}";
+        PanelInfo.Text = details;
+        ResultActions.Visibility = Visibility.Collapsed;
+        ActionButton.IsEnabled = false;
+        InputActions.Visibility = Visibility.Collapsed;
+        ShowOptionsPanel();
+        medium.Focus();
+        if (Converter.VideoSetupMessage is string setup)
+        {
+            ShowSetupNotice(setup);
+            SizeEstimate.Text = "No size estimate";
+            return;
+        }
+        if (IsBatch)
+        {
+            PanelInfo.Text = $"{batchFiles.Length} videos · Shared settings";
+            ActionButton.IsEnabled = true;
+            return;
+        }
+        Hint.Text = "Reading video…";
+
+        try
+        {
+            var info = await Converter.ProbeVideoAsync(file);
+            if (!PanelStillOpen())
+                return;
+            PanelInfo.Text = $"{details} · {info.Size.Width} × {info.Size.Height} px";
+            ActionButton.IsEnabled = true;
+            Hint.Text = DefaultHint;
+            EnableSizeEstimate(info);
+        }
+        catch (ConversionException error)
+        {
+            if (!PanelStillOpen())
+                return;
+            SizeEstimate.Text = "No size estimate";
+            Hint.Text = error.Message;
+            Shake(Hint);
+        }
+
+        bool PanelStillOpen() => ToolPanel.IsVisible && QualityChoices.Children.Contains(medium)
+            && activeTool == tool && currentFile == file;
+    }
+
+    private void EnableSizeEstimate(VideoInfo? videoInfo = null)
+    {
+        estimateVideoInfo = videoInfo;
+        estimateEnabled = true;
+        UpdateSizeEstimate();
+    }
+
+    private void StopSizeEstimate()
+    {
+        estimateEnabled = false;
+        estimateVideoInfo = null;
+        var previous = estimateCancellation;
+        estimateCancellation = null;
+        previous?.Cancel();
+    }
+
+    private async void UpdateSizeEstimate()
+    {
+        if (!estimateEnabled || !ActionButton.IsEnabled || currentFile is not string source)
+            return;
+
+        estimateCancellation?.Cancel();
+        var cancellation = new CancellationTokenSource();
+        estimateCancellation = cancellation;
+        SizeEstimate.Text = "Estimating file size…";
+        SizeEstimate.ToolTip = null;
+        const string unavailable = "No size estimate";
+
+        try
+        {
+            await Task.Delay(250, cancellation.Token);
+            bool compress = activeTool == CompressTool;
+            var video = estimateVideoInfo;
+            string? target = Selected<string>(video is not null || compress ? CompressFormats : FormatChoices);
+            var videoQuality = Selected<VideoQuality>(QualityChoices);
+            var imageQuality = compress ? Selected<ImageQuality>(QualityChoices) : ImageQuality.Convert;
+            PixelSize? size = null;
+            if (video is null && target is not null)
+            {
+                if (compress)
+                    size = CompressionSize();
+                else if (!TryConversionSize(out size))
+                    target = null;
+            }
+
+            await estimateSlot.WaitAsync(cancellation.Token);
+            long? bytes = null;
+            VideoSizeEstimate? videoSize = null;
+            try
+            {
+                if (target is not null && video is VideoInfo info && videoQuality is not null)
+                    videoSize = await Converter.EstimateVideoAsync(source, target, videoQuality, info, cancellation.Token);
+                else if (target is not null && video is null && imageQuality is not null)
+                    bytes = await Converter.EstimateImageAsync(source, target, size, imageQuality, cancellation.Token);
+            }
+            finally
+            {
+                estimateSlot.Release();
+            }
+            if (estimateCancellation == cancellation)
+            {
+                SizeEstimate.ToolTip = videoSize is { Minimum: var minimum, Maximum: var maximum } && minimum != maximum
+                    ? "The estimate uses three samples. Final file size may vary." : null;
+                string label = unavailable;
+                string gain = "";
+                if ((videoSize?.Bytes ?? bytes) is long measured && measured > 0)
+                {
+                    label = $"Estimated size · ≈ {Converter.FormatBytes(measured)}";
+                    if (videoSize is { } estimate && Converter.FormatBytes(estimate.Minimum) != Converter.FormatBytes(estimate.Maximum))
+                        label += $" ({Converter.FormatBytes(estimate.Minimum)}–{Converter.FormatBytes(estimate.Maximum)})";
+                    if (Converter.Weight(source) is long original && original > 0)
+                    {
+                        if (compress && (videoSize?.Minimum ?? measured) >= original)
+                            label += "\nThese settings are unlikely to reduce file size.";
+                        else if (measured < original)
+                            gain = $" −{Math.Round((1 - (double)measured / original) * 100)}%";
+                    }
+                }
+                // As in the demo: the saving in the accent color next to the size.
+                SizeEstimate.Inlines.Clear();
+                SizeEstimate.Inlines.Add(new System.Windows.Documents.Run(label));
+                if (gain.Length > 0)
+                    SizeEstimate.Inlines.Add(new System.Windows.Documents.Run(gain) { Foreground = (Brush)FindResource("Accent"), FontWeight = FontWeights.SemiBold });
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            System.Diagnostics.Debug.WriteLine(error);
+            if (estimateCancellation == cancellation)
+                SizeEstimate.Text = unavailable;
+        }
+        finally
+        {
+            if (estimateCancellation == cancellation)
+                estimateCancellation = null;
+            cancellation.Dispose();
+        }
+    }
+
+    private void StartVideoExport(bool copy)
+    {
+        if (converting || !ActionButton.IsEnabled || currentFile is not string source
+            || Selected<VideoQuality>(QualityChoices) is not VideoQuality quality
+            || Selected<string>(CompressFormats) is not string target)
+            return;
+
+        bool compress = activeTool == CompressTool;
+        string? destination = ChooseOutput(copy, source, target, compress ? "-min" : "",
+            compress ? "Save compressed video" : "Save converted video");
+        if (destination is null)
+            return;
+        if (Converter.KindOf(destination) != target)
+        {
+            Hint.Text = $"Use the .{target} extension for this format.";
+            return;
+        }
+
+        ClosePanel();
+        string operation = compress ? "Compressing" : "Converting";
+        string busyText = $"{operation} to {target.ToUpperInvariant()}";
+        var cancellation = new CancellationTokenSource();
+        var progress = new Progress<int>(percent =>
+        {
+            if (jobCancellation != cancellation || cancellation.IsCancellationRequested)
+                return;
+            quietHint = true;
+            Hint.Text = $"{busyText} · {percent}%";
+            quietHint = false;
+        });
+        RunJob(copy, $"{busyText}…", async () =>
+        {
+            var result = await Converter.ExportVideoAsync(source, target, quality, compress, destination,
+                progress, cancellation.Token);
+            string summary = System.IO.Path.GetFileName(result.Output);
+            if (compress)
+            {
+                int saved = (int)Math.Round(100 * (1 - (double)result.After / result.Before));
+                summary += $" · {Converter.FormatBytes(result.Before)} → {Converter.FormatBytes(result.After)}";
+                if (saved > 0)
+                    summary += $" (-{saved}%)";
+            }
+            return (result.Output, summary);
+        }, cancellation);
+    }
+
+    private void CancelJob(object sender, RoutedEventArgs e)
+    {
+        if (jobCancellation is null || jobCancellation.IsCancellationRequested)
+            return;
+        CancelJobButton.IsEnabled = false;
+        Hint.Text = activeTool is BackgroundTool or UpscaleTool ? "Canceling after the current step…" : "Canceling…";
+        backgroundWarmup?.Cancel();
+        jobCancellation.Cancel();
+    }
+
+    // ---- Upscaling ----
+
+    // Detailed by default, but for large photos (over ~30 s of waiting) Fast is suggested.
+    // When the user picks a model by hand, the choice is kept while the app is open.
+    private UpscaleModel upscaleModel = UpscaleModel.Detailed;
+    private bool upscaleModelPicked;
+    private const int DetailedBudgetSeconds = 30;
+    private static readonly (string Label, UpscaleModel Model, string Note)[] UpscaleModels =
+    {
+        ("Fast", UpscaleModel.Fast, "Fast · Shorter processing time, softer detail"),
+        ("Detailed", UpscaleModel.Detailed, "Detailed · Sharper results, about five times slower")
+    };
+
+    private async void ShowUpscalePanel()
+    {
+        if (converting)
+        {
+            Hint.Text = BusyWait;
+            return;
+        }
+        if (currentFile is null)
+        {
+            Hint.Text = previewSource is null ? "Add a photo to upscale." : "Add a photo to upscale instead of a link.";
+            return;
+        }
+        string file = currentFile;
+        if (!IsPhotoBatch && !Upscaler.Supports(file))
+        {
+            Hint.Text = Converter.IsImage(file) ? "SVGs scale without losing quality. Use Convert to export at a larger size."
+                : "Upscaling works with photos only.";
+            Shake(Hint);
+            return;
+        }
+
+        UsePanelFor(UpscaleTool);
+        string kind = Converter.KindOf(file);
+        FactorChoices.Children.Clear();
+        foreach (int factor in new[] { 2, 4 })
+        {
+            var chip = Chip($"×{factor}", factor.ToString(), "Factor", FactorChoices);
+            chip.Checked += (_, _) => ShowUpscaleSize();
+        }
+        UpscaleFormats.Children.Clear();
+        string preferred = Upscaler.Targets.Contains(kind) ? kind : "png";
+        bool mayBeTransparent = kind is not ("jpg" or "heic") && !Converter.IsRaw(kind);
+        foreach (string target in Upscaler.Targets)
+        {
+            var chip = Chip(target.ToUpperInvariant(), target, "UpscaleFormat", UpscaleFormats);
+            if (target == "jpg" && mayBeTransparent)
+                chip.ToolTip = "JPG replaces transparency with white.";
+            chip.IsChecked = target == preferred;
+        }
+        ModelChoices.Children.Clear();
+        foreach (var (label, model, note) in UpscaleModels)
+        {
+            var chip = Chip(label, model.ToString(), "UpscaleModel", ModelChoices);
+            chip.Checked += (_, _) =>
+            {
+                upscaleModel = model;
+                ShowUpscaleSize();
+            };
+            chip.ToolTip = note;
+            chip.Click += (_, _) => upscaleModelPicked = true;
+            chip.IsChecked = model == (upscaleModelPicked ? upscaleModel : UpscaleModel.Detailed);
+        }
+        ((RadioButton)FactorChoices.Children[1]).IsChecked = true;
+        PanelInfo.Text = $"{kind.ToUpperInvariant()} · On-device AI";
+        ResultActions.Visibility = Visibility.Collapsed;
+        InputActions.Visibility = Visibility.Collapsed;
+        ShowOptionsPanel();
+        FactorChoices.Children[1].Focus();
+
+        if (IsPhotoBatch)
+        {
+            PanelInfo.Text = $"{batchFiles.Length} photos · Shared scale";
+            return;
+        }
+        if (await MeasurePanelAsync(file) is not PixelSize size)
+            return;
+        // Factors that would exceed the limit stay disabled; if ×4 is too much, fall back to ×2.
+        foreach (var chip in FactorChoices.Children.OfType<RadioButton>())
+            chip.IsEnabled = Upscaler.Fits(size, int.Parse((string)chip.Tag));
+        var chips = FactorChoices.Children.OfType<RadioButton>().ToList();
+        if (!chips[1].IsEnabled && chips[0].IsEnabled)
+            chips[0].IsChecked = true;
+        if (!chips.Any(chip => chip.IsEnabled))
+        {
+            ActionButton.IsEnabled = false;
+            Hint.Text = "This photo is too large to upscale.";
+        }
+        if (!upscaleModelPicked && Selected<string>(FactorChoices) is string factorTag
+            && Upscaler.EstimateSeconds(size, int.Parse(factorTag), UpscaleModel.Detailed) > DetailedBudgetSeconds)
+        {
+            ((RadioButton)ModelChoices.Children[0]).IsChecked = true;
+        }
+        ShowUpscaleSize();
+    }
+
+    private void ShowUpscaleSize()
+    {
+        if (activeTool != UpscaleTool || sourceSize is not PixelSize size || Selected<string>(FactorChoices) is not string factorTag)
+            return;
+        int factor = int.Parse(factorTag);
+        int seconds = Upscaler.EstimateSeconds(size, factor, upscaleModel);
+        string time = seconds < 60 ? $"about {Math.Max(1, seconds)} s" : $"about {(int)Math.Round(seconds / 60.0)} min";
+        PanelInfo.Text = $"{size.Width} × {size.Height} → {size.Width * factor} × {size.Height * factor} px · {time}";
+        if (Animated && ToolPanel.IsVisible)
+            PanelInfo.BeginAnimation(OpacityProperty, new DoubleAnimation(0.3, 1, TimeSpan.FromMilliseconds(160)));
+    }
+
+    private void StartUpscale(bool copy)
+    {
+        if (IsPhotoBatch || currentFile is not string source || Selected<string>(FactorChoices) is not string factorTag
+            || Selected<string>(UpscaleFormats) is not string target)
+            return;
+        int factor = int.Parse(factorTag);
+        var model = upscaleModel;
+        if (sourceSize is PixelSize size && !Upscaler.Fits(size, factor))
+        {
+            Hint.Text = factor == 4 ? "Photo is too large for ×4. Try ×2." : "This photo is too large to upscale.";
+            Shake(Hint);
+            return;
+        }
+        string? destination = ChooseOutput(copy, source, target, $"-x{factor}", "Save upscaled photo");
+        if (destination is null)
+            return;
+        ClosePanel();
+        Buttons[UpscaleTool].Focus();
+        string busy = sourceSize is PixelSize known
+            ? $"Upscaling ×{factor} to {known.Width * factor} × {known.Height * factor} px…" : $"Upscaling ×{factor}…";
+        var cancellation = new CancellationTokenSource();
+        RunJob(copy, busy, async () =>
+        {
+            // The percentage updates the message without the fade, which would flicker at every step.
+            var progress = new Progress<double>(share =>
+            {
+                if (jobCancellation != cancellation || cancellation.IsCancellationRequested)
+                    return;
+                quietHint = true;
+                Hint.Text = share >= 1 ? "Saving upscaled photo…" : $"{busy[..^1]} {(int)(share * 100)}%";
+                quietHint = false;
+            });
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var result = await Upscaler.UpscaleAsync(source, factor, target, destination, model, progress, cancellation.Token);
+            int seconds = Math.Max(1, (int)Math.Round(timer.Elapsed.TotalSeconds));
+            string device = result.OnGpu ? "" : Upscaler.PreferCpu ? "on the CPU" : "(GPU unavailable, used the CPU)";
+            return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {result.Size.Width} × {result.Size.Height} px · " +
+                $"{seconds} s{device}");
+        }, cancellation);
+    }
+
+    // ---- Remove background ----
+
+    // The crop choice is kept while the app is open: people preparing logos or products usually always want it.
+    private bool cropToSubject;
+    private static readonly (string Label, bool Crop, string Note)[] CropModes =
+    {
+        ("Full image", false, "Full image · Keeps the original dimensions"),
+        ("Subject only", true, "Subject only · Crops to the subject")
+    };
+
+    private async void ShowBackgroundPanel()
+    {
+        if (converting)
+        {
+            Hint.Text = BusyWait;
+            return;
+        }
+        if (currentFile is null)
+        {
+            Hint.Text = previewSource is null ? "Add a photo to remove its background." : "Add a photo instead of a link.";
+            return;
+        }
+        string file = currentFile;
+        if (!IsPhotoBatch && !BackgroundRemover.Supports(file))
+        {
+            Hint.Text = Converter.IsImage(file) ? "Background removal does not support SVG files."
+                : "Background removal works with photos only.";
+            Shake(Hint);
+            return;
+        }
+
+        UsePanelFor(BackgroundTool);
+        string kind = Converter.KindOf(file);
+        CropChoices.Children.Clear();
+        foreach (var (label, crop, note) in CropModes)
+        {
+            var chip = Chip(label, crop.ToString(), "Crop", CropChoices);
+            chip.Checked += (_, _) =>
+            {
+                cropToSubject = crop;
+            };
+            chip.ToolTip = note;
+            chip.IsChecked = crop == cropToSubject;
+        }
+        PanelInfo.Text = $"{kind.ToUpperInvariant()} → Transparent PNG · On-device AI";
+        ResultActions.Visibility = Visibility.Collapsed;
+        InputActions.Visibility = Visibility.Collapsed;
+        ShowOptionsPanel();
+        CropChoices.Children[cropToSubject ? 1 : 0].Focus();
+
+        if (IsPhotoBatch)
+        {
+            PanelInfo.Text = $"{batchFiles.Length} photos → Transparent PNGs";
+            return;
+        }
+        if (await MeasurePanelAsync(file) is not PixelSize size)
+            return;
+        if (!BackgroundRemover.Fits(size))
+        {
+            ActionButton.IsEnabled = false;
+            Hint.Text = "Photo is too large. Reduce its long edge with Compress photo.";
+        }
+        int seconds = BackgroundRemover.EstimateSeconds(size);
+        // The model starts right away, while options and destination are chosen: little is left after the click.
+        if (BackgroundRemover.Fits(size))
+            WarmUpBackground(file);
+        PanelInfo.Text = $"{kind.ToUpperInvariant()} · {size.Width} × {size.Height} px → Transparent PNG · About {Math.Max(1, seconds)} s";
+        if (Animated)
+            PanelInfo.BeginAnimation(OpacityProperty, new DoubleAnimation(0.3, 1, TimeSpan.FromMilliseconds(160)));
+    }
+
+    private async void WarmUpBackground(string file)
+    {
+        backgroundWarmup?.Cancel();
+        using var cancellation = new CancellationTokenSource();
+        backgroundWarmup = cancellation;
+        try
+        {
+            await BackgroundRemover.Prepare(file, cancellation.Token);
+        }
+        finally
+        {
+            if (backgroundWarmup == cancellation)
+                backgroundWarmup = null;
+        }
+    }
+
+    private void StartBackgroundRemoval(bool copy)
+    {
+        if (IsPhotoBatch || currentFile is not string source || !ActionButton.IsEnabled)
+            return;
+        bool crop = cropToSubject;
+        DateTime sourceTime = File.GetLastWriteTimeUtc(source);
+        string? destination = ChooseOutput(copy, source, "png", "-no-background", "Save photo with background removed");
+        if (destination is null)
+            return;
+        ClosePanel(keepWarmup: true);
+        Buttons[BackgroundTool].Focus();
+        var cancellation = new CancellationTokenSource();
+        RunJob(copy, "Removing background…", async () =>
+        {
+            var progress = new Progress<string>(step =>
+            {
+                if (jobCancellation == cancellation && !cancellation.IsCancellationRequested)
+                    Hint.Text = step;
+            });
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            var result = await BackgroundRemover.RemoveAsync(source, crop, destination, progress, cancellation.Token);
+            lastPhotoshopTransfer = PhotoshopTransfer.FromCutout(source, sourceTime, result);
+            int seconds = Math.Max(1, (int)Math.Round(timer.Elapsed.TotalSeconds));
+            string device = result.OnGpu ? "" : Upscaler.PreferCpu ? "on the CPU" : "(GPU unavailable, used the CPU)";
+            return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {result.Size.Width} × {result.Size.Height} px · " +
+                $"{seconds} s{device}");
+        }, cancellation);
+    }
+
+    // ---- Animations: short, subtle, and off if Windows has animations disabled ----
+
+    private static bool Animated => SystemParameters.ClientAreaAnimation;
+    private static readonly IEasingFunction SoftEase = new CubicEase { EasingMode = EasingMode.EaseOut };
+
+    private static void FadeIn(UIElement element, double from, int milliseconds) =>
+        element.BeginAnimation(OpacityProperty, new DoubleAnimation(from, 1, TimeSpan.FromMilliseconds(milliseconds))
+        {
+            EasingFunction = SoftEase,
+            FillBehavior = FillBehavior.Stop
+        });
+
+    private void ShowOptionsPanel()
+    {
+        ToolPanel.Visibility = Visibility.Visible;
+        if (!Animated)
+            return;
+        FadeIn(ToolPanel, 0.4, 170);
+        if (ShowKeyboardSelection)
+            return;
+        // Move the controls inside the glass so its sampled desktop edge stays aligned.
+        var shift = new TranslateTransform();
+        ToolPanelContent.RenderTransform = shift;
+        var travel = new DoubleAnimation(-9, 0, TimeSpan.FromMilliseconds(210))
+        {
+            EasingFunction = SoftEase,
+            FillBehavior = FillBehavior.Stop
+        };
+        shift.BeginAnimation(compact ? TranslateTransform.XProperty : TranslateTransform.YProperty, travel);
+    }
+
+    private void RevealResult()
+    {
+        if (!Animated)
+            return;
+        FadeIn(ResultCard, 0.35, 200);
+        var shift = new TranslateTransform();
+        ResultCard.RenderTransform = shift;
+        shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(200))
+            { EasingFunction = SoftEase, FillBehavior = FillBehavior.Stop });
+    }
+
+    private static void PlayConfirmation(FrameworkElement badge, Shape tick)
+    {
+        if (!Animated)
+            return;
+        FadeIn(badge, 0.45, 130);
+        var scale = new ScaleTransform();
+        badge.RenderTransform = scale;
+        var pop = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+        pop.KeyFrames.Add(new LinearDoubleKeyFrame(0.62, TimeSpan.Zero));
+        pop.KeyFrames.Add(new EasingDoubleKeyFrame(1.16, TimeSpan.FromMilliseconds(105), SoftEase));
+        pop.KeyFrames.Add(new EasingDoubleKeyFrame(1, TimeSpan.FromMilliseconds(220), SoftEase));
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
+        const double dashLength = 10;
+        tick.StrokeDashArray = new DoubleCollection { dashLength, dashLength };
+        tick.BeginAnimation(Shape.StrokeDashOffsetProperty,
+            new DoubleAnimation(dashLength, 0, TimeSpan.FromMilliseconds(185))
+                { EasingFunction = SoftEase, FillBehavior = FillBehavior.Stop });
+    }
+
+    private static void Shake(FrameworkElement element)
+    {
+        if (!Animated)
+            return;
+        var shift = new TranslateTransform();
+        element.RenderTransform = shift;
+        var shake = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(320) };
+        foreach (var (offset, time) in new[] { (-6.0, 50), (5.0, 110), (-3.0, 170), (2.0, 230), (0.0, 320) })
+            shake.KeyFrames.Add(new EasingDoubleKeyFrame(offset, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(time))));
+        shift.BeginAnimation(TranslateTransform.XProperty, shake);
+    }
+
+    private static void Pulse(FrameworkElement element, double peak = 1.06)
+    {
+        if (!Animated)
+            return;
+        var scale = new ScaleTransform();
+        element.RenderTransformOrigin = new Point(0.5, 0.5);
+        element.RenderTransform = scale;
+        var pulse = new DoubleAnimation(1, peak, TimeSpan.FromMilliseconds(110)) { AutoReverse = true, EasingFunction = SoftEase };
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
+    }
+
+    private void ScaleHub(double to)
+    {
+        bool dragging = to > 1;
+        if (dragging == hubDragActive)
+            return;
+        hubDragActive = dragging;
+        UpdateDropCue();
+        SetAuraOpacity();
+        double previousFill = CompactDropFill.Opacity;
+        double nextFill = dragging ? 0.20 : 0;
+        CompactDropFill.Opacity = nextFill;
+        CompactDropFill.BeginAnimation(OpacityProperty, compact && Animated
+            ? new DoubleAnimation(previousFill, nextFill, TimeSpan.FromMilliseconds(145))
+                { EasingFunction = SoftEase, FillBehavior = FillBehavior.Stop }
+            : null);
+        if (compact && Animated && dragging)
+            FadeIn(CompactDropFeedback, 0.25, 125);
+        if (!Animated)
+            return;
+
+        var grow = new DoubleAnimation(to, TimeSpan.FromMilliseconds(140)) { EasingFunction = SoftEase };
+        HubScale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
+        HubScale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+    }
+
+    private void UpdateDropCue()
+    {
+        bool waiting = toolWaitingForFile.HasValue;
+        bool photoOnly = toolWaitingForFile is BackgroundTool or UpscaleTool;
+        bool multiple = mediaFiles.Count > 1;
+        CompactSourceTitle.Text = multiple ? "Add files" : waiting ? (photoOnly ? "Add a photo" : "Add a photo or video")
+            : previewSource is null ? "Drop a file here" : HubTitle.Text;
+        CompactSourceHelp.Text = multiple ? $"{checkedFiles.Count} of {mediaFiles.Count} selected"
+            : waiting || previewSource is null ? "Or choose a file" : HubHint.Text;
+        bool showOutline = hubDragActive || waiting || previewSource is null || multiple;
+        CompactDropOutline.Visibility = showOutline ? Visibility.Visible : Visibility.Collapsed;
+        CompactDropOutline.StrokeThickness = hubDragActive || waiting ? 2 : 1.25;
+        CompactDropFeedback.Visibility = hubDragActive ? Visibility.Visible : Visibility.Collapsed;
+        bool singlePreview = mediaFiles.Count == 1 && previewSource?.IsFile == true;
+        InputReadyBadge.Visibility = singlePreview && !hubDragActive ? Visibility.Visible : Visibility.Collapsed;
+        if (singlePreview)
+        {
+            InputReadyBadge.IsChecked = checkedFiles.Contains(mediaFiles[0]);
+            SetPreviewCheckLabel(InputReadyBadge, mediaFiles[0]);
+        }
+        CompactSourceLabels.Opacity = hubDragActive ? 0 : 1;
+        Hub.Tag = hubDragActive || waiting ? "DropCue" : null;
+        RefreshToolHighlight();
+    }
+
+    private double AuraOpacity => glassEnabled
+        ? (hubDragActive ? .35 : 0)
+        : hubDragActive ? 1 : ToolPanel.IsVisible ? 0.30 : RestingAuraOpacity;
+
+    private void SetAuraOpacity()
+    {
+        double opacity = AuraOpacity;
+        double current = WheelAura.Opacity;
+        WheelAura.BeginAnimation(OpacityProperty, null);
+        WheelAura.Opacity = opacity;
+        if (!Animated || !IsVisible || current == opacity)
+            return;
+        WheelAura.BeginAnimation(OpacityProperty, new DoubleAnimation(current, opacity, TimeSpan.FromMilliseconds(140))
+        {
+            EasingFunction = SoftEase,
+            FillBehavior = FillBehavior.Stop
+        });
+    }
+
+    private void ResetAura()
+    {
+        hubDragActive = false;
+        CompactDropFill.BeginAnimation(OpacityProperty, null);
+        CompactDropFill.Opacity = 0;
+        HubScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        HubScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        WheelAura.BeginAnimation(OpacityProperty, null);
+        WheelAura.Opacity = AuraOpacity;
+        AuraRipple.BeginAnimation(OpacityProperty, null);
+        AuraRippleScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        AuraRippleScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+    }
+
+    private void PlayAuraRipple(double strength)
+    {
+        if (!Animated || !IsVisible)
+            return;
+
+        var duration = TimeSpan.FromMilliseconds(520);
+        var expand = new DoubleAnimation(1, 1.13, duration)
+        {
+            EasingFunction = SoftEase,
+            FillBehavior = FillBehavior.Stop
+        };
+        AuraRippleScale.BeginAnimation(ScaleTransform.ScaleXProperty, expand);
+        AuraRippleScale.BeginAnimation(ScaleTransform.ScaleYProperty, expand);
+        AuraRipple.BeginAnimation(OpacityProperty, new DoubleAnimation(strength, 0, duration)
+        {
+            EasingFunction = SoftEase,
+            FillBehavior = FillBehavior.Stop
+        });
+        WheelAura.BeginAnimation(OpacityProperty, new DoubleAnimation(1, WheelAura.Opacity, duration)
+        {
+            EasingFunction = SoftEase,
+            FillBehavior = FillBehavior.Stop
+        });
+    }
+
+    // Ring around the center while converting: a spinning arc, then a full circle that fades out on success.
+    private void StartProgress()
+    {
+        ProgressRing.BeginAnimation(OpacityProperty, null);
+        ProgressRing.Opacity = 1;
+        ProgressRing.StrokeDashArray = new DoubleCollection { 30, 160 };
+        ProgressRing.Visibility = Visibility.Visible;
+        if (Animated)
+            ProgressSpin.BeginAnimation(RotateTransform.AngleProperty,
+                new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(900)) { RepeatBehavior = RepeatBehavior.Forever });
+    }
+
+    private void StopProgress(bool succeeded)
+    {
+        ProgressSpin.BeginAnimation(RotateTransform.AngleProperty, null);
+        if (!succeeded || !Animated)
+        {
+            ProgressRing.Visibility = Visibility.Collapsed;
+            return;
+        }
+        ProgressRing.StrokeDashArray = null;
+        PlayAuraRipple(0.54);
+        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(450)) { BeginTime = TimeSpan.FromMilliseconds(250), EasingFunction = SoftEase };
+        fade.Completed += (_, _) =>
+        {
+            if (!converting)
+                ProgressRing.Visibility = Visibility.Collapsed;
+        };
+        ProgressRing.BeginAnimation(OpacityProperty, fade);
+    }
+
+    private async System.Threading.Tasks.Task<PixelSize?> MeasurePanelAsync(string file)
+    {
+        int revision = panelRevision;
+        PixelSize? size = await Converter.MeasureAsync(file);
+        if (revision != panelRevision || currentFile != file || !ToolPanel.IsVisible)
+            return null;
+        sourceSize = size;
+        if (size is null && !Converter.IsVideo(file))
+        {
+            // Broken or empty file: say so right away instead of failing after the click.
+            ActionButton.IsEnabled = false; // Copy follows Save through a binding
+            SetSizeFields(null);
+            Hint.Text = "Could not read this image. The file may be damaged.";
+        }
+        return size;
+    }
+
+    private void UpdateInputActions()
+    {
+        MediaPreviews.IsEnabled = !converting && !copyingOutput;
+        InputReadyBadge.IsEnabled = MediaPreviews.IsEnabled;
+        bool canClear = (previewSource is not null || mediaFiles.Count > 0) && !converting;
+        ClearInputButton.Visibility = canClear && !compact ? Visibility.Visible : Visibility.Collapsed;
+        CompactClearInput.Visibility = canClear && compact ? Visibility.Visible : Visibility.Collapsed;
+        string clearLabel = mediaFiles.Count > 1 ? "Clear all files" : "Remove file or link";
+        CompactClearInput.ToolTip = clearLabel;
+        AutomationProperties.SetName(CompactClearInput, clearLabel);
+    }
+
+    private void ClearInput(object sender, RoutedEventArgs e)
+    {
+        if (converting || copyingOutput)
+            return;
+        ResetWheel();
+        (compact ? CompactSource : Hub).Focus();
+    }
+
+    private void ReturnToWheel(object sender, RoutedEventArgs e)
+    {
+        ClosePanel();
+        if (lastOutput is string output && (File.Exists(output) || Directory.Exists(output)))
+        {
+            ShowResultActions();
+            Hint.Text = $"Last result · {System.IO.Path.GetFileName(output)}";
+        }
+        else
+            Buttons[activeTool].Focus();
+    }
+
+    private void ClosePanel(bool keepWarmup = false)
+    {
+        if (!keepWarmup)
+            backgroundWarmup?.Cancel();
+        StopSizeEstimate();
+        if (ToolPanel.Visibility != Visibility.Visible)
+            return;
+        panelRevision++;
+        ToolPanel.Visibility = Visibility.Collapsed;
+        InputActions.Visibility = Visibility.Visible;
+        Hint.Text = DefaultHint;
+    }
+
+    private void SetSizeFields(PixelSize? size)
+    {
+        updatingSize = true;
+        OutputWidth.Text = size?.Width.ToString() ?? "";
+        OutputHeight.Text = size?.Height.ToString() ?? "";
+        updatingSize = false;
+        UpdateSizeEstimate();
+    }
+
+    private void DigitsOnly(object sender, TextCompositionEventArgs e) => e.Handled = !e.Text.All(char.IsAsciiDigit);
+
+    // The aspect ratio always stays the original's: changing one side updates the other.
+    private void WidthChanged(object sender, TextChangedEventArgs e) => OutputSizeChanged(OutputWidth, OutputHeight, true);
+    private void HeightChanged(object sender, TextChangedEventArgs e) => OutputSizeChanged(OutputHeight, OutputWidth, false);
+
+    private void OutputSizeChanged(TextBox changed, TextBox other, bool changedIsWidth)
+    {
+        if (updatingSize)
+            return;
+        LinkSide(changed, other, changedIsWidth);
+        UpdateSizeEstimate();
+    }
+
+    private void LinkSide(TextBox changed, TextBox other, bool changedIsWidth)
+    {
+        if (sourceSize is not PixelSize original || !int.TryParse(changed.Text, out int value) || value is <= 0 or > Converter.MaxSide)
+            return;
+        double ratio = changedIsWidth ? (double)original.Height / original.Width : (double)original.Width / original.Height;
+        updatingSize = true;
+        other.Text = Math.Max(1, (int)Math.Round(value * ratio)).ToString();
+        updatingSize = false;
+    }
+
+    private void ScaleSize(object sender, RoutedEventArgs e)
+    {
+        if (sourceSize is not PixelSize original)
+        {
+            Hint.Text = "Original dimensions are unavailable. Enter a width and height.";
+            return;
+        }
+        double factor = double.Parse((string)((Button)sender).Tag, System.Globalization.CultureInfo.InvariantCulture);
+        SetSizeFields(new PixelSize(Math.Max(1, (int)Math.Round(original.Width * factor)), Math.Max(1, (int)Math.Round(original.Height * factor))));
+    }
+
+    private void StartConversion(bool copy)
+    {
+        if (Selected<string>(FormatChoices) is not string target)
+            return;
+        if (!TryConversionSize(out PixelSize? size))
+        {
+            Hint.Text = $"Enter a width and height between 1 and {Converter.MaxSide} px.";
+            OutputWidth.Focus();
+            return;
+        }
+        if (currentFile is not string source)
+            return;
+        string? destination = ChooseOutput(copy, source, target, "", "Save converted file");
+        if (destination is null)
+            return;
+        ClosePanel();
+        Buttons[ConvertTool].Focus();
+        string format = target.ToUpperInvariant();
+        var cancellation = new CancellationTokenSource();
+        RunJob(copy, size is PixelSize wanted ? $"Converting to {format} at {wanted.Width} × {wanted.Height} px…" : $"Converting to {format}…",
+            async () =>
+            {
+                string output = await Converter.ConvertAsync(source, target, size, destination, cancellationToken: cancellation.Token);
+                return (output, System.IO.Path.GetFileName(output));
+            }, cancellation);
+    }
+
+    private bool TryConversionSize(out PixelSize? size)
+    {
+        size = null;
+        if (OutputWidth.Text.Length == 0 && OutputHeight.Text.Length == 0)
+            return true;
+        if (!int.TryParse(OutputWidth.Text, out int width) || !int.TryParse(OutputHeight.Text, out int height)
+            || width is < 1 or > Converter.MaxSide || height is < 1 or > Converter.MaxSide)
+            return false;
+        var requested = new PixelSize(width, height);
+        if (sourceSize != requested)
+            size = requested;
+        return true;
+    }
+
+    private string? ChooseOutput(bool copy, string source, string target, string suffix, string title)
+    {
+        if (!copy)
+            return AskDestination(source, target, suffix, title);
+        try
+        {
+            return ClipboardExports.NewPath(source, target, suffix);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Hint.Text = "Could not prepare the file to copy.";
+            return null;
+        }
+    }
+
+    // "Save as" dialog suggesting a name next to the original; null if the user cancels.
+    private string? AskDestination(string source, string target, string suffix, string title)
+    {
+        string suggested = SuggestedExportPath(source, target, suffix);
+        var picker = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = title,
+            InitialDirectory = System.IO.Path.GetDirectoryName(suggested),
+            FileName = System.IO.Path.GetFileName(suggested),
+            DefaultExt = "." + target,
+            Filter = $"{target.ToUpperInvariant()}|*.{target}",
+            AddExtension = true,
+            OverwritePrompt = true
+        };
+        return picker.ShowDialog(this) == true ? picker.FileName : null;
+    }
+
+    internal static string SuggestedExportPath(string source, string target, string suffix)
+    {
+        if (BrowserPhotoImport.IsImportedFile(source) || ClipboardExports.IsTemporaryResult(source))
+        {
+            string folder = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            if (!Directory.Exists(folder))
+                folder = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            source = System.IO.Path.Combine(folder, System.IO.Path.GetFileName(source));
+        }
+        return Converter.FreeName(source, target, suffix);
+    }
+
+    private async void CopyOutput(object sender, RoutedEventArgs e)
+    {
+        if (lastOutput is string file && File.Exists(file) && !copyingOutput)
+            Hint.Text = await CopyResultAsync(file, sender == PhotoshopCopyButton) ?? Hint.Text;
+    }
+
+    private async System.Threading.Tasks.Task<string?> CopyResultAsync(string file, bool armPhotoshop = false)
+    {
+        copyingOutput = true;
+        CopyButton.IsEnabled = false;
+        try
+        {
+            if (!File.Exists(file))
+                return "The result is no longer available to copy.";
+            var data = new DataObject();
+            data.SetFileDropList(new System.Collections.Specialized.StringCollection { file });
+            string? photoshopPayload = null;
+            if (lastPhotoshopTransfer is PhotoshopTransfer transfer)
+            {
+                try
+                {
+                    Hint.Text = "Preparing the Photoshop mask…";
+                    photoshopPayload = await transfer.PrepareAsync();
+                    data.SetText(photoshopPayload);
+                }
+                catch (Exception error) when (error is ConversionException or IOException or UnauthorizedAccessException
+                    or NotSupportedException or OutOfMemoryException) { }
+            }
+
+            if (lastOutput != file)
+                return null;
+            if (armPhotoshop && photoshopPayload is not null)
+            {
+                try { Clipboard.SetText(photoshopPayload); }
+                catch (Exception error) when (error is UnauthorizedAccessException or System.Runtime.InteropServices.COMException) { }
+
+                if (Application.Current is App app && app.ArmPhotoshopShortcut(photoshopPayload))
+                {
+                    Hide();
+                    return "Copied · Press Ctrl + V in Photoshop";
+                }
+                return "Open the LucaUtils 1.0.5 panel in Photoshop and try again.";
+            }
+
+            using var png = new MemoryStream();
+            if (Converter.IsImage(file))
+            {
+                var bitmap = await ClipboardExports.ReadImageAsync(file);
+                if (bitmap is not null)
+                {
+                    data.SetImage(bitmap);
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    encoder.Save(png);
+                    data.SetData("PNG", png);
+                }
+            }
+            if (lastOutput != file)
+                return null;
+            // Another program may hold the clipboard for a moment: retry before giving up.
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    Clipboard.SetDataObject(data, true);
+                    break;
+                }
+                catch (System.Runtime.InteropServices.COMException) when (attempt < 6)
+                {
+                    await System.Threading.Tasks.Task.Delay(60 * attempt);
+                }
+            }
+            CopyButton.Content = "✓ Copied";
+            Pulse(CopyButton);
+            copyReset.Stop();
+            copyReset.Start();
+
+            return photoshopPayload is not null ? "Copied · Use the paste button in the Winky panel in Photoshop"
+                : lastPhotoshopTransfer is not null ? "Photo copied · Photoshop mask unavailable"
+                : "Copied · Press Ctrl + V to paste";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException
+            or System.Runtime.InteropServices.COMException or OutOfMemoryException)
+        {
+            if (lastOutput != file)
+                return null;
+            Shake(Hint);
+            return "Could not copy. Try Ctrl + C again.";
+        }
+        finally
+        {
+            copyingOutput = false;
+            CopyButton.IsEnabled = true;
+        }
+    }
+
+    private async void SaveCopiedOutput(object sender, RoutedEventArgs e)
+    {
+        if (lastOutput is not string output || !lastOutputIsTemporary || !SaveCopiedButton.IsEnabled || copyingOutput)
+            return;
+        string source = lastOutputSource ?? output;
+        string suggested = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(source)!, System.IO.Path.GetFileName(output));
+        string? destination = AskDestination(suggested, Converter.KindOf(output), "", "Save result");
+        if (destination is null)
+            return;
+        if (string.Equals(System.IO.Path.GetFullPath(destination), System.IO.Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase))
+        {
+            Hint.Text = "Choose a different name from the original.";
+            return;
+        }
+        SaveCopiedButton.IsEnabled = false;
+        try
+        {
+            await ClipboardExports.SaveAsync(output, destination);
+            if (recentResult?.File == output)
+                recentResult = recentResult with { File = destination, Temporary = false };
+            if (lastOutput == output)
+            {
+                lastOutput = destination;
+                lastOutputIsTemporary = false;
+                ShowResultActions(celebrate: true);
+                Hint.Text = $"Saved: {System.IO.Path.GetFileName(destination)}";
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (lastOutput == output)
+                Hint.Text = "Could not save the result to this folder.";
+        }
+        finally
+        {
+            SaveCopiedButton.IsEnabled = true;
+        }
+    }
+    private async void CompareResult(object sender, RoutedEventArgs e)
+    {
+        if (lastOutput is not string output || lastOutputSource is not string source)
+            return;
+        CompareResultButton.IsEnabled = false;
+        try
+        {
+            var images = await Task.Run(() => (ResultPreview.Load(source), ResultPreview.Load(output)));
+            if (!IsVisible || lastOutput != output)
+                return;
+            new ResultPreview(images.Item1, images.Item2) { Owner = this }.ShowDialog();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException
+            or ArgumentException or FileFormatException or System.Runtime.InteropServices.COMException)
+        {
+            if (lastOutput == output)
+                Hint.Text = "Preview unavailable for this file.";
+        }
+        finally
+        {
+            CompareResultButton.IsEnabled = true;
+        }
+    }
+
+    private void OpenOutputFolder(object sender, RoutedEventArgs e)
+    {
+        if (lastOutput is not string file)
+            return;
+        Hide();
+        RevealOutput(file);
+    }
+
+    // Work in progress (Convert or Compress): ring around the center, then Copy / Open folder or the error that shakes.
+    private async void RunJob(bool copy, string busyText, Func<System.Threading.Tasks.Task<(string Output, string Summary)>> work,
+        CancellationTokenSource? cancellation = null)
+    {
+        if (converting || (currentFile is null && !LinkDownloader.IsWebLink(previewSource)))
+            return;
+        converting = true;
+        UpdateInputActions();
+        string? jobSource = currentFile ?? (LinkDownloader.IsWebLink(previewSource) ? LinkDownloader.SuggestedSource(previewSource!) : null);
+        jobCancellation = cancellation;
+        if (cancellation is not null)
+        {
+            CancelJobButton.IsEnabled = true;
+            CancelJobButton.Visibility = Visibility.Visible;
+            CancelJobButton.Focus();
+        }
+        ResultActions.Visibility = Visibility.Collapsed;
+        var previousResult = (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer);
+        lastOutput = null;
+        lastOutputIsTemporary = false;
+        lastPhotoshopTransfer = null;
+        Hint.Text = busyText;
+        string message;
+        InputActions.Visibility = Visibility.Collapsed;
+        StartProgress();
+        try
+        {
+            var (output, summary) = await work();
+            lastOutput = output;
+            lastOutputIsTemporary = copy;
+            lastOutputSource = jobSource;
+            recentResult = new RecentResult(output, copy, jobSource, lastPhotoshopTransfer);
+            jobCancellation = null;
+            CancelJobButton.Visibility = Visibility.Collapsed;
+            message = copy ? $"Ready: {summary}" : Directory.Exists(output) ? summary : $"Saved: {summary}";
+            StopProgress(true);
+            Hint.Text = message;
+            CopyButton.Content = "Copy";
+            if (copy)
+            {
+                Hint.Text = message = await CopyResultAsync(output) ?? message;
+            }
+            ShowResultActions(celebrate: true);
+        }
+        catch (ConversionException error)
+        {
+            message = error.Message;
+            converting = false;
+            StopProgress(false);
+            Hint.Text = message;
+            Shake(Hint);
+        }
+        catch (OperationCanceledException) when (cancellation?.IsCancellationRequested == true)
+        {
+            message = "Processing canceled";
+            StopProgress(false);
+            Hint.Text = message;
+        }
+        finally
+        {
+            if (cancellation is not null)
+            {
+                jobCancellation = null;
+                cancellation.Dispose();
+                if (IsActive && lastOutput is null)
+                    Buttons[activeTool].Focus();
+                CancelJobButton.Visibility = Visibility.Collapsed;
+            }
+            converting = false;
+            InputActions.Visibility = Visibility.Visible;
+            UpdateInputActions();
+        }
+        bool succeeded = lastOutput is not null;
+        if (!succeeded && previousResult.lastOutput is string previous && (File.Exists(previous) || Directory.Exists(previous)))
+        {
+            (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer) = previousResult;
+            ShowResultActions(previous: true);
+        }
+        if (!IsVisible && Application.Current is App app)
+            app.Notify(message, succeeded ? lastOutput : null);
+    }
+
+    internal static void RevealOutput(string file)
+    {
+        if (Directory.Exists(file))
+            System.Diagnostics.Process.Start("explorer.exe", $"\"{file}\"");
+        else if (File.Exists(file))
+            System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{file}\"");
+    }
+
+    private void PasteLink()
+    {
+        string text;
+        try
+        {
+            if (TryImportBrowserPhoto(Clipboard.GetDataObject()))
+                return;
+            text = Clipboard.GetText();
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            Hint.Text = "Clipboard unavailable. Try again.";
+            return;
+        }
+        SetDownloadLink(text);
+    }
+
+    private void SetDownloadLink(string text)
+    {
+        if (!Uri.TryCreate(text.Trim(), UriKind.Absolute, out var link) || !LinkDownloader.IsWebLink(link))
+        {
+            Hint.Text = "Enter a valid URL starting with https:// or http://.";
+            return;
+        }
+        if (converting)
+        {
+            Hint.Text = BusyWait;
+            return;
+        }
+        if (link.IdnHost is "photos.google.com" or "photos.app.goo.gl")
+        {
+            Hint.Text = "Open the image in Google Photos and drag it here, or copy it and press Ctrl + V.";
+            return;
+        }
+
+        browserImport?.Cancel();
+        ClosePanel();
+        ResultActions.Visibility = Visibility.Collapsed;
+        currentFile = null;
+        batchFiles = Array.Empty<string>();
+        UpdateMediaSectors();
+        lastOutput = null;
+        lastOutputIsTemporary = false;
+        lastPhotoshopTransfer = null;
+        Hint.Text = DefaultHint;
+        toolWaitingForFile = null;
+        HubTitle.Text = link.Host;
+        ShowMedia(link, link.Host);
+        HubHint.Text = "Link pasted";
+        UpdateDropCue();
+        UpdateInputActions();
+        ShowDownloadPanel();
+    }
+
+    private void ClearPreview()
+    {
+        previewPaused = false;
+        TogglePreviewButton.Visibility = Visibility.Collapsed;
+        TogglePreviewButton.Content = "Pause preview";
+        pendingImage = null;
+        previewSource = null;
+        VideoPreview.Close();
+        VideoPreview.Source = null;
+        PhotoPreview.Source = null;
+        HubPrompt.Visibility = Visibility.Visible;
+        PreviewSurface.Visibility = Visibility.Collapsed;
+    }
+
+    private void ShowMedia(Uri source, string label)
+    {
+        ClearPreview();
+        previewSource = source;
+        PreviewLabel.Text = label;
+        string extension = System.IO.Path.GetExtension(source.AbsolutePath).ToLowerInvariant();
+        if (VideoExtensions.Contains(extension))
+        {
+            VideoPreview.Source = source;
+            VideoPreview.Play();
+            return;
+        }
+
+        // SVGs are often logos: they are shown whole instead of cropped to fill the circle.
+        PhotoPreview.Stretch = extension == ".svg" ? Stretch.Uniform : Stretch.UniformToFill;
+        if (extension == ".svg" && source.IsFile)
+        {
+            try
+            {
+                PhotoPreview.Source = Converter.RenderSvg(source.LocalPath, null, 512);
+                RevealPreview();
+            }
+            catch (Exception error) when (error is ConversionException or System.Xml.XmlException or IOException or ArgumentException)
+            {
+                RestorePrompt();
+            }
+            return;
+        }
+
+        Uri? thumbnail = YouTubeThumbnail(source);
+        if (thumbnail is null && (!ImageExtensions.Contains(extension) || extension == ".svg"))
+            return;
+
+        try
+        {
+            var image = new BitmapImage();
+            pendingImage = image;
+            image.DownloadCompleted += (_, _) =>
+            {
+                if (pendingImage == image && previewSource == source)
+                    ShowPhoto(image);
+            };
+            image.DownloadFailed += (_, _) => PreviewFailed(image);
+            image.DecodeFailed += (_, _) => PreviewFailed(image);
+            image.BeginInit();
+            image.DecodePixelWidth = 512;
+            image.CacheOption = source.IsFile ? BitmapCacheOption.OnLoad : BitmapCacheOption.OnDemand;
+            image.UriSource = thumbnail ?? source;
+            image.EndInit();
+            if (!image.IsDownloading && pendingImage == image)
+                ShowPhoto(image);
+        }
+        catch (Exception error) when (error is IOException or NotSupportedException or ArgumentException
+            or System.Runtime.InteropServices.COMException)
+        {
+            pendingImage = null;
+        }
+    }
+
+    private static Uri? YouTubeThumbnail(Uri link)
+    {
+        if (link.IsFile)
+            return null;
+        string? id = link.IdnHost.ToLowerInvariant() switch
+        {
+            "youtu.be" => link.AbsolutePath.Trim('/'),
+            "youtube.com" or "www.youtube.com" or "m.youtube.com" when link.AbsolutePath == "/watch" =>
+                Regex.Match(link.Query, @"(?:[?&])v=([^&]+)").Groups[1].Value,
+            "youtube.com" or "www.youtube.com" or "m.youtube.com" when link.AbsolutePath.StartsWith("/shorts/", StringComparison.Ordinal) =>
+                link.AbsolutePath[8..].Trim('/'),
+            _ => null
+        };
+        return id is not null && Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{11}\z")
+            ? new Uri($"https://i.ytimg.com/vi/{id}/hqdefault.jpg") : null;
+    }
+
+    private void ShowPhoto(BitmapImage image)
+    {
+        PhotoPreview.Source = image;
+        RevealPreview();
+    }
+
+    private void RevealPreview()
+    {
+        HubPrompt.Visibility = Visibility.Hidden;
+        PreviewSurface.Visibility = Visibility.Visible;
+        if (SystemParameters.ClientAreaAnimation)
+            PreviewSurface.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
+    }
+
+    private void PreviewFailed(BitmapImage image)
+    {
+        if (pendingImage != image)
+            return;
+        pendingImage = null;
+        RestorePrompt();
+    }
+
+    private void VideoOpened(object sender, RoutedEventArgs e)
+    {
+        if (VideoPreview.Source is null)
+            return;
+        RevealPreview();
+        // In the palette the preview is a round thumbnail: the "Pause preview" button ended up outside the glass,
+        // detached from everything. It isn't shown there; with Windows "reduce animations" the thumbnail stays still.
+        TogglePreviewButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        if (compact && !Animated && !previewPaused)
+            ToggleVideoPreview(this, e);
+    }
+
+    private void ToggleVideoPreview(object sender, RoutedEventArgs e)
+    {
+        if (VideoPreview.Source is null)
+            return;
+        previewPaused = !previewPaused;
+        if (previewPaused)
+            VideoPreview.Pause();
+        else
+            VideoPreview.Play();
+        TogglePreviewButton.Content = previewPaused ? "Play preview" : "Pause preview";
+    }
+
+    private void VideoFailed(object sender, ExceptionRoutedEventArgs e)
+    {
+        if (VideoPreview.Source is not null)
+            RestorePrompt();
+    }
+
+    private void RestorePrompt()
+    {
+        TogglePreviewButton.Visibility = Visibility.Collapsed;
+        PreviewSurface.Visibility = Visibility.Collapsed;
+        HubPrompt.Visibility = Visibility.Visible;
+        if (!ToolPanel.IsVisible && !converting)
+            Hint.Text = "Preview unavailable";
+    }
+
+    private void LoopVideo(object sender, RoutedEventArgs e)
+    {
+        VideoPreview.Position = TimeSpan.Zero;
+        if (IsVisible && !previewPaused)
+            VideoPreview.Play();
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+}
+
+
+
+
+

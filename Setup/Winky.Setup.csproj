@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Winky setup. .NET Framework 4.8 because it already ships with Windows 10 (1903+) and 11: the setup runs without installing anything.
+       The same project builds two exes (see build-release.ps1):
+         Winky-Uninstall.exe  without a package: uninstalls
+         Winky-Setup.exe      with the published app in app.zip (PayloadZip): installs -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>Winky-Setup</AssemblyName>
+    <RootNamespace>WinkySetup</RootNamespace>
+    <ApplicationIcon>..\Assets\Brand\Winky-Gloss.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <Version>1.0.0</Version>
+    <Product>Winky</Product>
+    <AssemblyTitle>Winky Setup</AssemblyTitle>
+    <Company>Winky</Company>
+    <Copyright>Winky contributors</Copyright>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="Microsoft.CSharp" />
+    <!-- Same allowed-key rules as the app. -->
+    <Compile Include="..\src\OpeningShortcut.cs" Link="OpeningShortcut.cs" />
+    <Resource Include="..\Assets\Brand\winky-gloss-icon-512.png" Link="Assets\icon.png" />
+    <Resource Include="Assets\tour-*.png" />
+    <EmbeddedResource Include="$(PayloadZip)" LogicalName="app.zip" Condition="'$(PayloadZip)' != '' And Exists('$(PayloadZip)')" />
+  </ItemGroup>
+</Project>

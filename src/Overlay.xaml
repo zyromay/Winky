@@ -1,0 +1,540 @@
+<Window x:Class="LucaUtils.Overlay"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="clr-namespace:LucaUtils"
+ WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True"
+ Background="#C6121418" FontFamily="Segoe UI" UseLayoutRounding="True" ShowInTaskbar="False" Topmost="True" Title="Winky"
+ PreviewKeyDown="HandleKey" PreviewMouseMove="UsePointer" PreviewMouseDown="UsePointer" MouseLeftButtonDown="DismissOutside">
+ <Window.Resources>
+  <SolidColorBrush x:Key="Accent" Color="#CBFA43"/>
+  <SolidColorBrush x:Key="SectorFill" Color="#27292B"/>
+  <SolidColorBrush x:Key="WheelSurface" Color="#161819"/>
+  <SolidColorBrush x:Key="PanelSurface" Color="#27292B"/>
+  <SolidColorBrush x:Key="AccentSurface" Color="#CBFA43"/>
+  <SolidColorBrush x:Key="WheelInk" Color="#FFFFFF"/>
+  <SolidColorBrush x:Key="AccentInk" Color="#000000"/>
+  <SolidColorBrush x:Key="WheelBorder" Color="#737674"/>
+  <SolidColorBrush x:Key="GlassEdge" Color="#737674"/>
+  <SolidColorBrush x:Key="SourceSurface" Color="#24000000"/>
+  <!-- Outlines from the approved Brand/Logo/winky-wordmark.svg. -->
+  <GeometryGroup x:Key="WinkyWordmark" FillRule="Nonzero">
+   <GeometryGroup.Transform><ScaleTransform ScaleY="-1"/></GeometryGroup.Transform>
+   <PathGeometry Figures="M122 0 30 700H161L229 92H247L335 700H563L651 92H669L737 700H868L776 0H548L458 622H440L350 0Z">
+    <PathGeometry.Transform><TranslateTransform X="0" Y="0"/></PathGeometry.Transform>
+   </PathGeometry>
+   <PathGeometry Figures="M70 0V496H196V0Z">
+    <PathGeometry.Transform><TranslateTransform X="844" Y="0"/></PathGeometry.Transform>
+   </PathGeometry>
+   <GeometryGroup FillRule="Nonzero">
+    <GeometryGroup.Transform><MatrixTransform Matrix="1,0,0,-1,902,710"/></GeometryGroup.Transform>
+    <PathGeometry Figures="M75 0C33 0 0 33 0 75S33 150 75 150S150 117 150 75S117 0 75 0Z"/>
+    <PathGeometry Figures="M236 48Q302 18 372 48Q388 54 383 73L375 96Q371 107 357 101Q302 78 250 102Q237 108 231 94L224 72Q219 55 236 48Z"/>
+   </GeometryGroup>
+   <PathGeometry Figures="M70 0V496H194V431H212Q224 457 257.0 480.5Q290 504 357 504Q415 504 458.5 477.5Q502 451 526.0 404.5Q550 358 550 296V0H424V286Q424 342 396.5 370.0Q369 398 318 398Q260 398 228.0 359.5Q196 321 196 252V0Z">
+    <PathGeometry.Transform><TranslateTransform X="1088" Y="0"/></PathGeometry.Transform>
+   </PathGeometry>
+   <PathGeometry Figures="M70 0V700H196V313H214L378 496H542L313 256L550 0H388L214 197H196V0Z">
+    <PathGeometry.Transform><TranslateTransform X="1675" Y="0"/></PathGeometry.Transform>
+   </PathGeometry>
+   <PathGeometry Figures="M124 -200V-90H394Q422 -90 422 -60V65H404Q396 48 379.0 31.0Q362 14 333.0 3.0Q304 -8 259 -8Q201 -8 157.5 18.5Q114 45 90.0 92.0Q66 139 66 200V496H192V210Q192 154 219.5 126.0Q247 98 298 98Q356 98 388.0 136.5Q420 175 420 244V496H546V-88Q546 -139 516.0 -169.5Q486 -200 436 -200Z">
+    <PathGeometry.Transform><TranslateTransform X="2188" Y="0"/></PathGeometry.Transform>
+   </PathGeometry>
+  </GeometryGroup>
+  <SolidColorBrush x:Key="HubBackground" Color="#303335"/>
+  <SolidColorBrush x:Key="WheelEdge" Color="#161819"/>
+  <SolidColorBrush x:Key="ChipBackground" Color="#313436"/>
+  <RadialGradientBrush x:Key="AuraFill">
+   <GradientStop Offset="0.80" Color="#00CBFA43"/>
+   <GradientStop Offset="0.865" Color="#58CBFA43"/>
+   <GradientStop Offset="0.91" Color="#27CBFA43"/>
+   <GradientStop Offset="1" Color="#00CBFA43"/>
+  </RadialGradientBrush>
+  <LinearGradientBrush x:Key="AuraRim" StartPoint="0,0" EndPoint="1,1">
+   <GradientStop Offset="0" Color="#B0CBFA43"/>
+   <GradientStop Offset="0.56" Color="#50CBFA43"/>
+   <GradientStop Offset="1" Color="#14CBFA43"/>
+  </LinearGradientBrush>
+  <Style x:Key="Sector" TargetType="Button">
+   <Setter Property="Foreground" Value="{DynamicResource WheelInk}"/>
+   <Setter Property="Background" Value="{DynamicResource SectorFill}"/>
+   <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Grid>
+       <Path Data="{TemplateBinding Tag}" Fill="{TemplateBinding Background}" Stroke="{DynamicResource WheelEdge}"
+             StrokeThickness="3" StrokeLineJoin="Round"/>
+       <Path x:Name="SectorTint" Data="{TemplateBinding Tag}" Fill="{DynamicResource Accent}" Opacity="0" IsHitTestVisible="False"/>
+       <Path x:Name="SectorOutline" Data="{TemplateBinding Tag}" Stroke="{DynamicResource Accent}"
+             StrokeThickness="2" StrokeLineJoin="Round" Opacity="0" IsHitTestVisible="False"/>
+       <ContentPresenter x:Name="SectorContent" IsHitTestVisible="False">
+        <ContentPresenter.RenderTransform><TranslateTransform/></ContentPresenter.RenderTransform>
+       </ContentPresenter>
+      </Grid>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="ControlFocus">
+   <Setter Property="Control.Template">
+    <Setter.Value>
+     <ControlTemplate>
+      <Rectangle Margin="-2" RadiusX="8" RadiusY="8" Stroke="{DynamicResource WheelInk}"
+                 StrokeThickness="1.5" StrokeDashArray="2,1" IsHitTestVisible="False"/>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="PreviewCheck" TargetType="ToggleButton">
+   <Setter Property="Width" Value="20"/>
+   <Setter Property="Height" Value="20"/>
+   <Setter Property="Margin" Value="0,0,3,0"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource ControlFocus}"/>
+   <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ToggleButton">
+      <Grid>
+       <Ellipse x:Name="Ring" Fill="{DynamicResource SourceSurface}" Stroke="{DynamicResource WheelInk}" StrokeThickness="1.25"/>
+       <Path x:Name="Tick" Data="M 1,4 L 4,7 L 9,1" Stroke="{DynamicResource AccentInk}" StrokeThickness="1.6"
+             StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+             HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Hidden"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsChecked" Value="True">
+        <Setter TargetName="Ring" Property="Fill" Value="{DynamicResource AccentSurface}"/>
+        <Setter TargetName="Ring" Property="Stroke" Value="Transparent"/>
+        <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+       </Trigger>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Ring" Property="Stroke" Value="{DynamicResource Accent}"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".5"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="Chip" TargetType="ButtonBase">
+   <Setter Property="Foreground" Value="{DynamicResource WheelInk}"/>
+   <Setter Property="Background" Value="{DynamicResource ChipBackground}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource WheelBorder}"/>
+   <Setter Property="BorderThickness" Value="1.2"/>
+   <Setter Property="FontSize" Value="15"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Padding" Value="14,7"/>
+   <Setter Property="Margin" Value="4"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource ControlFocus}"/>
+   <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ButtonBase">
+      <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+              BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+       <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+      </Border>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+   <Style.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+    <Trigger Property="IsKeyboardFocused" Value="True">
+     <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+    </Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+    <Trigger Property="IsPressed" Value="True">
+     <Setter Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.96" ScaleY="0.96"/></Setter.Value></Setter>
+    </Trigger>
+   </Style.Triggers>
+  </Style>
+  <Style x:Key="PaletteCommand" TargetType="Button" BasedOn="{StaticResource Chip}">
+   <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+   <Setter Property="Background" Value="Transparent"/>
+   <Setter Property="BorderBrush" Value="Transparent"/>
+   <Setter Property="Margin" Value="0,1"/>
+   <Setter Property="Padding" Value="9,5"/>
+   <Setter Property="FontSize" Value="13"/>
+   <Style.Triggers>
+    <MultiTrigger>
+     <MultiTrigger.Conditions>
+      <Condition Property="IsMouseOver" Value="True"/>
+      <Condition Property="IsEnabled" Value="True"/>
+     </MultiTrigger.Conditions>
+     <Setter Property="Background" Value="{DynamicResource SourceSurface}"/>
+    </MultiTrigger>
+    <Trigger Property="Tag" Value="Active">
+     <Setter Property="Background" Value="{DynamicResource AccentSurface}"/>
+     <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+    </Trigger>
+   </Style.Triggers>
+  </Style>
+  <Style x:Key="FormatChip" TargetType="RadioButton" BasedOn="{StaticResource Chip}">
+   <Setter Property="GroupName" Value="Format"/>
+   <Style.Triggers>
+    <Trigger Property="IsChecked" Value="True">
+     <Setter Property="Background" Value="{DynamicResource AccentSurface}"/>
+     <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+    </Trigger>
+   </Style.Triggers>
+  </Style>
+  <Style x:Key="PrimaryChip" TargetType="Button" BasedOn="{StaticResource Chip}">
+   <Setter Property="Background" Value="{DynamicResource AccentSurface}"/>
+   <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+   <Setter Property="Padding" Value="26,8"/>
+  </Style>
+  <Style x:Key="SizeBox" TargetType="TextBox">
+   <Setter Property="Width" Value="84"/>
+   <Setter Property="FontSize" Value="16"/>
+   <Setter Property="Padding" Value="6,5"/>
+   <Setter Property="TextAlignment" Value="Center"/>
+   <Setter Property="MaxLength" Value="5"/>
+   <Setter Property="Background" Value="{DynamicResource ChipBackground}"/>
+   <Setter Property="Foreground" Value="{DynamicResource WheelInk}"/>
+   <Setter Property="CaretBrush" Value="{DynamicResource WheelInk}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource WheelBorder}"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+ </Window.Resources>
+ <Grid x:Name="Backdrop" ClipToBounds="True">
+  <local:OverlayGlass x:Name="GlassScene" Visibility="Collapsed" IsHitTestVisible="False"/>
+  <Viewbox x:Name="OverlayView" Margin="24,36,24,18" Stretch="Uniform" StretchDirection="DownOnly">
+   <Viewbox.RenderTransform><TranslateTransform x:Name="OverlayPosition"/></Viewbox.RenderTransform>
+   <StackPanel x:Name="Wheel" RenderTransformOrigin="0.5,0.5">
+    <StackPanel.RenderTransform><ScaleTransform x:Name="WheelScale"/></StackPanel.RenderTransform>
+    <Grid>
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition x:Name="SecondColumn" Width="Auto"/></Grid.ColumnDefinitions>
+     <Grid x:Name="ToolPicker" Width="620" VerticalAlignment="Center">
+      <Viewbox x:Name="WheelFace" StretchDirection="DownOnly">
+      <Grid Width="620" Height="620">
+     <Canvas IsHitTestVisible="False">
+      <Ellipse x:Name="WheelAura" Canvas.Left="-24" Canvas.Top="-24" Width="668" Height="668"
+               Fill="{DynamicResource AuraFill}" Opacity="0.76"/>
+      <Ellipse x:Name="AuraRipple" Canvas.Left="5" Canvas.Top="5" Width="610" Height="610"
+               Stroke="{DynamicResource Accent}" StrokeThickness="1.5" Opacity="0" RenderTransformOrigin="0.5,0.5">
+       <Ellipse.RenderTransform><ScaleTransform x:Name="AuraRippleScale"/></Ellipse.RenderTransform>
+      </Ellipse>
+     </Canvas>
+     <Ellipse x:Name="WheelGlass" Margin="5" Fill="{DynamicResource WheelSurface}" Stroke="{DynamicResource WheelBorder}" StrokeThickness="2" IsHitTestVisible="False"/>
+     <Grid x:Name="Sectors"/>
+     <Ellipse Margin="5" Stroke="{DynamicResource AuraRim}" StrokeThickness="1.4" IsHitTestVisible="False"/>
+      </Grid>
+      </Viewbox>
+      <Border x:Name="PaletteFace" Visibility="Collapsed" Padding="8" CornerRadius="19" AllowDrop="True"
+              DragOver="HandleDragOver" DragLeave="HandleDragLeave" Drop="HandleDrop"
+              Background="{DynamicResource PanelSurface}" BorderBrush="{DynamicResource GlassEdge}" BorderThickness="1.25">
+       <Grid>
+        <Border x:Name="PaletteGlint" Height="13" VerticalAlignment="Top" Margin="4,-8,4,0"
+                CornerRadius="10" IsHitTestVisible="False" Opacity="0" RenderTransformOrigin="0,0.5">
+         <Border.RenderTransform><ScaleTransform x:Name="PaletteGlintScale"/></Border.RenderTransform>
+         <Border.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0.35,1">
+           <GradientStop Color="#B5F8E8FF" Offset="0"/>
+           <GradientStop Color="#38CC8BFF" Offset="0.38"/>
+           <GradientStop Color="#00CC8BFF" Offset="1"/>
+          </LinearGradientBrush>
+         </Border.Background>
+        </Border>
+        <StackPanel>
+        <DockPanel Height="30">
+         <Button x:Name="ClosePaletteButton" DockPanel.Dock="Right" Width="28" Margin="0" Padding="0"
+                 Style="{StaticResource PaletteCommand}" HorizontalContentAlignment="Center"
+                 AutomationProperties.Name="Close palette" ToolTip="Close palette" Click="ClosePalette">
+          <Path Width="11" Height="11" Stretch="Uniform" Data="M 2,2 L 10,10 M 10,2 L 2,10" Stroke="{DynamicResource WheelInk}"
+                StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+         </Button>
+         <Button DockPanel.Dock="Right" Width="28" Margin="0" Padding="0" Style="{StaticResource PaletteCommand}"
+                 HorizontalContentAlignment="Center" AutomationProperties.Name="Settings"
+                 ToolTip="Settings" Click="OpenPaletteSettings">
+          <Path Width="13" Height="13" Stretch="Uniform" Data="M 2,3 H 12 M 2,7 H 12 M 2,11 H 12 M 5,1 V 5 M 9,5 V 9 M 6,9 V 13"
+                Stroke="{DynamicResource WheelInk}" StrokeThickness="1.25"
+                StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+         </Button>
+         <Thumb x:Name="PaletteTitle" Cursor="SizeAll" AutomationProperties.Name="Winky, move palette" ToolTip="Drag to move"
+                DragStarted="StartPaletteDrag" DragDelta="MovePaletteDrag" DragCompleted="EndPaletteDrag">
+          <Thumb.Template>
+           <ControlTemplate TargetType="Thumb">
+            <Border Background="Transparent" Padding="7,0">
+             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Image Width="22" Height="22" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality"
+                     Source="{DynamicResource GlossIcon}"/>
+              <Path x:Name="Wordmark" Width="68" Height="23" Stretch="Uniform" VerticalAlignment="Center"
+                    Data="{StaticResource WinkyWordmark}" Fill="{DynamicResource WheelInk}" IsHitTestVisible="False"/>
+             </StackPanel>
+            </Border>
+           </ControlTemplate>
+          </Thumb.Template>
+         </Thumb>
+        </DockPanel>
+        <Grid Margin="0,8,0,6" Height="48">
+         <Border Background="{DynamicResource SourceSurface}" CornerRadius="10" IsHitTestVisible="False"/>
+         <Border x:Name="CompactDropFill" Background="{DynamicResource Accent}" CornerRadius="10"
+                 Opacity="0" IsHitTestVisible="False"/>
+         <Rectangle x:Name="CompactDropOutline" Margin="1" Stroke="{DynamicResource Accent}" StrokeThickness="1.25"
+                    RadiusX="10" RadiusY="10" StrokeDashArray="3,2" IsHitTestVisible="False"/>
+         <DockPanel>
+          <Button x:Name="CompactClearInput" DockPanel.Dock="Right" Width="28" Height="28" Margin="0,0,4,0"
+                  Padding="0" HorizontalContentAlignment="Center" Style="{StaticResource PaletteCommand}"
+                  AutomationProperties.Name="Remove file or link" ToolTip="Remove file or link"
+                  Visibility="Collapsed" Click="ClearInput">
+           <Path Data="M 2,3 H 12 M 5,3 V 1 H 9 V 3 M 4,3 L 5,12 H 9 L 10,3"
+                 Stroke="{DynamicResource WheelInk}" StrokeThickness="1.2" IsHitTestVisible="False"/>
+          </Button>
+          <ToggleButton x:Name="InputReadyBadge" DockPanel.Dock="Right" Style="{StaticResource PreviewCheck}"
+                        Checked="ToggleSinglePreview" Unchecked="ToggleSinglePreview" Visibility="Collapsed"/>
+          <Button x:Name="CompactSource" Margin="0" Click="ChooseFile"
+                  Style="{StaticResource PaletteCommand}" AutomationProperties.Name="{Binding Text, ElementName=CompactSourceTitle}"
+                  ToolTip="{Binding Text, ElementName=HubTitle}">
+           <StackPanel x:Name="CompactSourceLabels" Margin="45,0,0,0">
+            <TextBlock x:Name="CompactSourceTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="CompactSourceHelp" Opacity="0.90" FontSize="12" TextTrimming="CharacterEllipsis"/>
+           </StackPanel>
+          </Button>
+         </DockPanel>
+         <Grid x:Name="CompactInputIcon" Width="32" Height="32" HorizontalAlignment="Left"
+               VerticalAlignment="Center" Margin="10,0,0,0" IsHitTestVisible="False">
+          <Grid.Style>
+           <Style TargetType="Grid">
+            <Style.Triggers>
+             <DataTrigger Binding="{Binding IsVisible, ElementName=PreviewSurface}" Value="True">
+              <Setter Property="Visibility" Value="Collapsed"/>
+             </DataTrigger>
+            </Style.Triggers>
+           </Style>
+          </Grid.Style>
+          <Ellipse Fill="{DynamicResource HubBackground}" Stroke="{DynamicResource WheelBorder}" StrokeThickness="1"/>
+          <Path x:Name="CompactInputGlyph" Width="16" Height="16"
+                Stretch="Uniform" Stroke="{DynamicResource WheelInk}" StrokeThickness="1.45"
+                StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                HorizontalAlignment="Center" VerticalAlignment="Center">
+           <Path.Style>
+            <Style TargetType="Path">
+             <Setter Property="Data" Value="M 2,10 V 14 H 14 V 10 M 8,11 V 2 M 4,6 L 8,2 12,6"/>
+             <Style.Triggers>
+              <DataTrigger Binding="{Binding Visibility, ElementName=MediaPreviews}" Value="Visible">
+               <Setter Property="Data" Value="M 2,8 H 14 M 8,2 V 14"/>
+              </DataTrigger>
+             </Style.Triggers>
+            </Style>
+           </Path.Style>
+          </Path>
+         </Grid>
+         <TextBlock x:Name="CompactDropFeedback" Text="Drop here" FontWeight="SemiBold" Foreground="{DynamicResource WheelInk}"
+                    Margin="53,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
+        </Grid>
+        <ScrollViewer x:Name="MediaPreviews" Visibility="Collapsed" Margin="0,0,0,5" MaxHeight="176"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+         <StackPanel x:Name="MediaTiles"/>
+        </ScrollViewer>
+        <Border Background="{DynamicResource WheelBorder}" Height="1" Margin="6,3,6,3"/>
+        <StackPanel x:Name="PaletteTools"/>
+        </StackPanel>
+       </Grid>
+      </Border>
+     <Grid x:Name="HubArea" Width="262" Height="262" RenderTransformOrigin="0.5,0.5">
+     <Grid.RenderTransform><ScaleTransform x:Name="HubScale"/></Grid.RenderTransform>
+     <Button x:Name="Hub" Width="242" Height="242" Click="ChooseFile" AllowDrop="True" DragOver="HandleDragOver" DragLeave="HandleDragLeave" Drop="HandleDrop"
+             FocusVisualStyle="{x:Null}" AutomationProperties.Name="Choose a photo or video" ToolTip="Choose or change file" Background="{DynamicResource HubBackground}" Foreground="{DynamicResource WheelInk}">
+      <Button.Template>
+       <ControlTemplate TargetType="Button">
+        <Grid>
+         <Ellipse x:Name="Disk" Fill="{TemplateBinding Background}" Stroke="{DynamicResource WheelBorder}" StrokeThickness="2"/>
+         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+        </Grid>
+        <ControlTemplate.Triggers>
+         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Disk" Property="Stroke" Value="{DynamicResource Accent}"/></Trigger>
+         <Trigger Property="Tag" Value="DropCue">
+          <Setter TargetName="Disk" Property="Stroke" Value="{DynamicResource Accent}"/>
+          <Setter TargetName="Disk" Property="StrokeThickness" Value="4"/>
+         </Trigger>
+         <MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+           <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource TemplatedParent}}" Value="True"/>
+           <Condition Binding="{Binding ShowKeyboardSelection, RelativeSource={RelativeSource AncestorType=Window}}" Value="True"/>
+          </MultiDataTrigger.Conditions>
+          <Setter TargetName="Disk" Property="Stroke" Value="{DynamicResource Accent}"/>
+          <Setter TargetName="Disk" Property="StrokeThickness" Value="4"/>
+         </MultiDataTrigger>
+        </ControlTemplate.Triggers>
+       </ControlTemplate>
+      </Button.Template>
+      <StackPanel x:Name="HubPrompt" Width="212" HorizontalAlignment="Center">
+       <Path x:Name="HubIcon" Width="32" Height="32" Stretch="Uniform" Stroke="{DynamicResource WheelInk}" StrokeThickness="1.6"
+             Data="M 2,14 V 21 H 22 V 14 M 12,16 V 2 M 6,8 L 12,2 18,8"/>
+       <TextBlock x:Name="HubTitle" Margin="0,12,0,0" Text="Drop a file here" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" TextTrimming="CharacterEllipsis"
+                  TextAlignment="Center" FontSize="22" FontWeight="SemiBold"/>
+       <TextBlock x:Name="HubHint" Text="or click to browse" Margin="0,6,0,0" TextAlignment="Center" FontSize="15"/>
+      </StackPanel>
+     </Button>
+     <Grid x:Name="PreviewSurface" Width="236" Height="236" IsHitTestVisible="False" Visibility="Collapsed">
+      <Grid.Clip><EllipseGeometry Center="118,118" RadiusX="118" RadiusY="118"/></Grid.Clip>
+      <Image x:Name="PhotoPreview" Stretch="UniformToFill"/>
+      <MediaElement x:Name="VideoPreview" LoadedBehavior="Manual" UnloadedBehavior="Close" IsMuted="True"
+                    Stretch="UniformToFill" MediaOpened="VideoOpened" MediaFailed="VideoFailed" MediaEnded="LoopVideo"/>
+      <Border x:Name="PreviewCaption" VerticalAlignment="Bottom" Background="#C0000000" Padding="0,7,0,16">
+       <TextBlock x:Name="PreviewLabel" Foreground="White" TextAlignment="Center" Width="176" TextTrimming="CharacterEllipsis"/>
+      </Border>
+     </Grid>
+     <Ellipse x:Name="ProgressRing" Width="254" Height="254" Stroke="{DynamicResource Accent}" StrokeThickness="4"
+              StrokeDashCap="Round" IsHitTestVisible="False" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
+      <Ellipse.RenderTransform><RotateTransform x:Name="ProgressSpin"/></Ellipse.RenderTransform>
+     </Ellipse>
+     </Grid>
+    </Grid>
+    <StackPanel x:Name="OverlayStatus" Grid.Row="2" Grid.ColumnSpan="2" MaxWidth="900">
+    <Border Background="#E0182030" Padding="9,4" Margin="0,8,0,0" CornerRadius="7"
+            Visibility="{Binding Visibility, ElementName=Hint}" HorizontalAlignment="Center" IsHitTestVisible="False">
+    <TextBlock x:Name="Hint" Text="Esc to close · Arrow keys to navigate"
+               Foreground="#F1F2F4" TextAlignment="Center" FontSize="16" TextWrapping="Wrap"
+               AutomationProperties.LiveSetting="Polite" IsHitTestVisible="False"/>
+    </Border>
+    <WrapPanel x:Name="InputActions" Orientation="Horizontal" HorizontalAlignment="Center">
+     <Button x:Name="TogglePreviewButton" Style="{StaticResource Chip}" Margin="4,10,4,4" Content="Pause preview"
+             Visibility="Collapsed" Click="ToggleVideoPreview"/>
+     <Button x:Name="ClearInputButton" Style="{StaticResource Chip}" Margin="4,10,4,4" Content="Remove file or link" Visibility="Collapsed" Click="ClearInput"/>
+    </WrapPanel>
+    <Button x:Name="CancelJobButton" Style="{StaticResource Chip}" Content="Cancel" HorizontalAlignment="Center"
+            Margin="0,10,0,0" Visibility="Collapsed" Click="CancelJob"/>
+    <Border x:Name="ResultCard" Background="{DynamicResource PanelSurface}" BorderBrush="{DynamicResource WheelBorder}"
+            BorderThickness="1" CornerRadius="12" Padding="9,7" Margin="0,8,0,0" HorizontalAlignment="Center"
+            Visibility="{Binding Visibility, ElementName=ResultActions}">
+     <StackPanel>
+      <DockPanel LastChildFill="True" HorizontalAlignment="Center" Margin="5,1,5,3">
+       <Border x:Name="ResultCheckBadge" Width="18" Height="18" Margin="0,0,7,0" CornerRadius="9"
+               Background="{DynamicResource AccentSurface}" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
+        <Path x:Name="ResultCheckTick" Data="M 1,4 L 4,7 L 9,1" Stroke="{DynamicResource AccentInk}" StrokeThickness="1.6"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       </Border>
+       <TextBlock x:Name="ResultLabel" Foreground="{DynamicResource WheelInk}" FontWeight="SemiBold"
+                  VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                  ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      </DockPanel>
+      <WrapPanel x:Name="ResultActions" HorizontalAlignment="Center" Visibility="Collapsed">
+     <Button x:Name="CopyButton" Style="{StaticResource Chip}" Content="Copy" ToolTip="Copy the result to the clipboard" Click="CopyOutput"/>
+     <Button x:Name="PhotoshopCopyButton" Style="{StaticResource Chip}" Content="Copy for Photoshop"
+             IsEnabled="{Binding IsEnabled, ElementName=CopyButton}" Visibility="Collapsed" Click="CopyOutput"/>
+     <Button x:Name="CompareResultButton" Style="{StaticResource Chip}" Content="Before and after" Visibility="Collapsed" Click="CompareResult"/>
+     <Button x:Name="SaveCopiedButton" Style="{StaticResource PrimaryChip}" Content="Save to disk" Visibility="Collapsed" Click="SaveCopiedOutput"/>
+     <Button x:Name="OpenOutputButton" Style="{StaticResource PrimaryChip}" Content="Open folder" Click="OpenOutputFolder"/>
+      </WrapPanel>
+     </StackPanel>
+    </Border>
+    </StackPanel>
+    <!-- One panel for every tool: Convert shows format and size,
+         Compress shows size, quality, format and long edge; Upscaling and Remove background have their own rows. -->
+    <Border x:Name="ToolPanel" DragOver="HandleDragOver" DragLeave="HandleDragLeave" Drop="HandleDrop" Grid.Row="1" Width="620" VerticalAlignment="Center" Visibility="Collapsed" Margin="0,14,0,0" Padding="18,14" CornerRadius="21"
+            Background="{DynamicResource PanelSurface}" BorderBrush="{DynamicResource GlassEdge}" BorderThickness="1.2"
+            TextElement.Foreground="{DynamicResource WheelInk}" TextElement.FontSize="15">
+     <DockPanel x:Name="ToolPanelContent" LastChildFill="True">
+      <!-- buttons always at the bottom: with the panel as tall as the palette, their row lines up with the last menu item -->
+      <StackPanel x:Name="PanelActions" DockPanel.Dock="Bottom" Margin="0,12,0,0">
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+       <Button x:Name="CopyActionButton" Style="{StaticResource Chip}" Content="Copy"
+               ToolTip="Ctrl + C" IsEnabled="{Binding IsEnabled, ElementName=ActionButton}" Click="RunPanelAction"/>
+       <Button x:Name="ActionButton" Style="{StaticResource PrimaryChip}" Content="Save to disk" Click="RunPanelAction"/>
+      </StackPanel>
+      <!-- as in the demo: the panel's keys, small and dimmed, under the buttons -->
+      <TextBlock x:Name="PanelKeysHint" Text="Enter to save · Ctrl + C to copy" HorizontalAlignment="Right" Margin="0,6,6,0"
+                 FontSize="11.5" IsHitTestVisible="False"
+                 Visibility="{Binding Visibility, ElementName=ActionButton}">
+       <!-- the hint disappears when Save to disk is off (for example without a link): Enter would do nothing -->
+       <TextBlock.Style>
+        <Style TargetType="TextBlock">
+         <Setter Property="Opacity" Value="0.55"/>
+         <Style.Triggers>
+          <DataTrigger Binding="{Binding IsEnabled, ElementName=ActionButton}" Value="False"><Setter Property="Opacity" Value="0"/></DataTrigger>
+         </Style.Triggers>
+        </Style>
+       </TextBlock.Style>
+      </TextBlock>
+      </StackPanel>
+      <StackPanel x:Name="PanelBody">
+      <DockPanel>
+       <Button x:Name="BackButton" DockPanel.Dock="Right" Style="{StaticResource Chip}" Content="Back" ToolTip="Esc" Click="ReturnToWheel"/>
+       <TextBlock x:Name="PanelTitle" Margin="4,0,10,0" FontWeight="SemiBold" FontSize="22" VerticalAlignment="Center"/>
+      </DockPanel>
+      <TextBlock x:Name="PanelInfo" Margin="4,4,4,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+      <TextBlock x:Name="SetupNotice" TextWrapping="Wrap" Foreground="{DynamicResource WheelInk}" Margin="4,8,4,0"
+                 AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+      <StackPanel x:Name="DownloadRows" Margin="0,8,0,0" Visibility="Collapsed">
+       <DockPanel>
+        <Button DockPanel.Dock="Right" Style="{StaticResource Chip}" Content="Use link" Click="UseDownloadAddress"/>
+        <TextBox x:Name="DownloadAddress" AutomationProperties.Name="Video or audio URL"
+                 ToolTip="Enter or paste a URL" TextChanged="DownloadAddressChanged" MaxLength="16384" Margin="4"
+                 Background="{DynamicResource ChipBackground}" Foreground="{DynamicResource WheelInk}"
+                 BorderBrush="{DynamicResource WheelBorder}" CaretBrush="{DynamicResource WheelInk}"
+                 Padding="8,5" VerticalContentAlignment="Center"/>
+       </DockPanel>
+       <StackPanel x:Name="DownloadFormats" Orientation="Horizontal" HorizontalAlignment="Left"/>
+      </StackPanel>
+      <TextBlock x:Name="MixedPhotoHeading" Text="Photo" Margin="4,12,0,0" FontWeight="SemiBold" Visibility="Collapsed"/>
+      <Grid x:Name="CompressRows" Margin="4,8,0,0" HorizontalAlignment="Left" Visibility="Collapsed">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+       <TextBlock Text="Quality" VerticalAlignment="Center" Margin="0,0,10,0" Opacity="0.75"/>
+       <StackPanel x:Name="QualityChoices" Grid.Column="1" Orientation="Horizontal"/>
+       <TextBlock Grid.Row="1" Text="Format" VerticalAlignment="Center" Margin="0,0,10,0" Opacity="0.75"/>
+       <StackPanel x:Name="CompressFormats" Grid.Row="1" Grid.Column="1" Orientation="Horizontal"/>
+       <TextBlock x:Name="LongSideLabel" Grid.Row="2" Text="Long edge" VerticalAlignment="Center" Margin="0,0,10,0" Opacity="0.75"/>
+       <StackPanel x:Name="LongSideChoices" Grid.Row="2" Grid.Column="1" Orientation="Horizontal"/>
+      </Grid>
+      <StackPanel x:Name="MixedVideoOptions" Margin="4,12,0,0" Visibility="Collapsed">
+       <TextBlock Text="Video" FontWeight="SemiBold"/>
+       <Grid Margin="0,6,0,0" HorizontalAlignment="Left">
+        <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock Text="Quality" VerticalAlignment="Center" Margin="0,0,10,0" Opacity="0.75"/>
+        <StackPanel x:Name="MixedVideoQualities" Grid.Column="1" Orientation="Horizontal"/>
+        <TextBlock Text="Format" Grid.Row="1" VerticalAlignment="Center" Margin="0,0,10,0" Opacity="0.75"/>
+        <StackPanel x:Name="MixedVideoFormats" Grid.Row="1" Grid.Column="1" Orientation="Horizontal"/>
+       </Grid>
+      </StackPanel>
+      <!-- Upscaling: factor (×2, ×4) and format of the enlarged file. -->
+      <Grid x:Name="UpscaleRows" Margin="4,8,0,0" HorizontalAlignment="Left" Visibility="Collapsed">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="92"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+       <TextBlock Text="Scale" VerticalAlignment="Center" Margin="0,0,10,0" Opacity="0.75"/>
+       <StackPanel x:Name="FactorChoices" Grid.Column="1" Orientation="Horizontal"/>
+       <TextBlock Grid.Row="1" Text="Model" VerticalAlignment="Center" Margin="0,0,10,0" Opacity="0.75"/>
+       <StackPanel x:Name="ModelChoices" Grid.Row="1" Grid.Column="1" Orientation="Horizontal"/>
+       <TextBlock Grid.Row="2" Text="Format" VerticalAlignment="Center" Margin="0,0,10,0" Opacity="0.75"/>
+       <StackPanel x:Name="UpscaleFormats" Grid.Row="2" Grid.Column="1" Orientation="Horizontal"/>
+      </Grid>
+      <!-- Remove background: always a transparent PNG; you only choose whether to keep the whole photo or crop to the subject. -->
+      <StackPanel x:Name="BackgroundRows" Orientation="Horizontal" Margin="4,8,0,0" HorizontalAlignment="Left" Visibility="Collapsed">
+       <TextBlock Text="Crop" Width="92" VerticalAlignment="Center" Opacity="0.75"/>
+       <StackPanel x:Name="CropChoices" Orientation="Horizontal"/>
+      </StackPanel>
+      <DockPanel Margin="4,8,0,0" HorizontalAlignment="Left" Visibility="{Binding Visibility, ElementName=FormatChoices}">
+       <TextBlock Text="Format" Width="92" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,6,0,0" Opacity="0.75"/>
+       <WrapPanel x:Name="FormatChoices" MaxWidth="480"/>
+      </DockPanel>
+      <StackPanel x:Name="SizeRow" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,10,0,0">
+       <TextBlock Text="Size" Width="92" VerticalAlignment="Center" Opacity="0.75"/>
+       <TextBox x:Name="OutputWidth" Style="{StaticResource SizeBox}" AutomationProperties.Name="Width in pixels"
+                PreviewTextInput="DigitsOnly" TextChanged="WidthChanged"/>
+       <TextBlock Text="×" VerticalAlignment="Center" Margin="8,0"/>
+       <TextBox x:Name="OutputHeight" Style="{StaticResource SizeBox}" AutomationProperties.Name="Height in pixels"
+                PreviewTextInput="DigitsOnly" TextChanged="HeightChanged"/>
+       <TextBlock Text="px" VerticalAlignment="Center" Margin="8,0,8,0" Opacity="0.75"/>
+       <Button Style="{StaticResource Chip}" Content="50%" Tag="0.5" Click="ScaleSize"/>
+       <Button Style="{StaticResource Chip}" Content="100%" Tag="1" Click="ScaleSize"/>
+       <Button Style="{StaticResource Chip}" Content="200%" Tag="2" Click="ScaleSize"/>
+      </StackPanel>
+      <Border CornerRadius="8" HorizontalAlignment="Left"
+              Margin="99,10,0,0" Padding="0" Visibility="{Binding Visibility, ElementName=SizeEstimate}">
+       <TextBlock x:Name="SizeEstimate" TextAlignment="Center" Visibility="Collapsed"/>
+      </Border>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+    </Grid>
+   </StackPanel>
+  </Viewbox>
+  <!-- Tour bubble (Tutorial.cs): the Canvas has no background, so it doesn't block clicks. -->
+  <Canvas x:Name="CoachLayer"/>
+ </Grid>
+</Window>
+
+

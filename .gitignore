@@ -1,0 +1,21 @@
+# Build output
+bin/
+obj/
+release/
+
+# Editors
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.rsuser
+
+# Misc
+*.log
+*.tmp
+Thumbs.db
+desktop.ini
+
+# BiRefNet source checked out by tools/export_birefnet_onnx.py
+tools/pkg/

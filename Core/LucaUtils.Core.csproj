@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Shared engines: no WPF, WIC or Win32 in here.
+       Image reading and writing come from outside through IImageCodec, the GPU through AiSession.ConfigureGpu. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <RootNamespace>LucaUtils</RootNamespace>
+    <AssemblyName>LucaUtils.Core</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Only the .NET API: the native library (DirectML) is brought by the app. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.24.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="LucaUtils" />
+  </ItemGroup>
+</Project>

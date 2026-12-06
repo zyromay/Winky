@@ -1,0 +1,33 @@
+using System;
+using System.Globalization;
+
+namespace LucaUtils;
+
+// Command-line options, used by the setup:
+//   --background            start with Windows: only the tray icon, no palette
+//   --tutorial              opens the palette with the tour (last setup page, or "Quick tour")
+//   --shortcut=<mod>,<vk>   shortcut chosen in the setup (RegisterHotKey modifiers + virtual key)
+internal sealed record StartupOptions(bool Background, bool Tutorial, OpeningShortcut? Shortcut)
+{
+    internal static StartupOptions Parse(string[] args)
+    {
+        bool background = false, tutorial = false;
+        OpeningShortcut? shortcut = null;
+        foreach (string arg in args)
+        {
+            if (arg.Equals("--background", StringComparison.OrdinalIgnoreCase))
+                background = true;
+            else if (arg.Equals("--tutorial", StringComparison.OrdinalIgnoreCase))
+                tutorial = true;
+            else if (arg.StartsWith("--shortcut=", StringComparison.OrdinalIgnoreCase))
+            {
+                string[] parts = arg["--shortcut=".Length..].Split(',');
+                if (parts.Length == 2 &&
+                    uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out uint modifiers) &&
+                    uint.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out uint key))
+                    shortcut = new OpeningShortcut(modifiers, key);
+            }
+        }
+        return new StartupOptions(background, tutorial, shortcut is { IsValid: true } ? shortcut : null);
+    }
+}

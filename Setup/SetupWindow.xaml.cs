@@ -1,0 +1,316 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using LucaUtils;
+
+namespace WinkySetup;
+
+public partial class SetupWindow : Window
+{
+    private enum Page { Welcome, Shortcut, Options, Install, Done, Error }
+
+    private static readonly (string Image, string Title, string Text)[] Tour =
+    {
+        ("tour-1.png", "Open it anywhere", "Press your shortcut and Winky appears next to your cursor, over whatever you're working on."),
+        ("tour-2.png", "Drop a file, pick a tool", "Drag photos or videos onto the palette, then click a tool or press 1 to 5."),
+        ("tour-3.png", "Choose and save", "See the estimated size before you save. Enter saves, Ctrl + C copies the result."),
+        ("tour-4.png", "Lives in your tray", "Settings, styles, the last result and the quick tour are one right-click away."),
+    };
+
+    private Page page = Page.Welcome;
+    private OpeningShortcut shortcut = OpeningShortcut.Default;
+    private OpeningShortcut savedShortcut = OpeningShortcut.Default;
+    private bool shortcutUsable = true;
+    private bool installing;
+    private readonly CancellationTokenSource cancel = new();
+    private readonly System.Windows.Threading.DispatcherTimer tourTimer = new() { Interval = TimeSpan.FromSeconds(6) };
+    private int tourIndex;
+    private List<string> toolFailures = new();
+    private readonly string folder = Installer.InstallFolder;
+
+    // Offscreen tests (page renders for the video): no install.
+    internal bool PreviewOnly { get; set; }
+
+    public SetupWindow()
+    {
+        InitializeComponent();
+        VersionText.Text = "Version " + Installer.Version;
+        FolderRun.Text = folder;
+        RunningNote.Visibility = Installer.IsWinkyRunning() ? Visibility.Visible : Visibility.Collapsed;
+        if (Installer.SavedShortcut() is { } saved && new OpeningShortcut(saved.Modifiers, saved.Key) is { IsValid: true } previous)
+            shortcut = savedShortcut = previous;
+        if (File.Exists(Path.Combine(folder, "ffmpeg.exe")) && File.Exists(Path.Combine(folder, "yt-dlp.exe")))
+        {
+            ToolsOption.IsChecked = false;
+            ToolsNote.Text = "Already installed. Tick to download the latest versions.";
+        }
+        tourTimer.Tick += (_, _) => ShowTour(tourIndex + 1);
+        SourceInitialized += (_, _) => DarkTitleBar();
+        Closing += (_, e) =>
+        {
+            if (installing && MessageBox.Show(this, "Stop installing Winky?", "Winky Setup", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+                e.Cancel = true;
+            else
+                cancel.Cancel();
+        };
+        ShowPage(Page.Welcome);
+        RenderShortcut();
+    }
+
+    private void ShowPage(Page next)
+    {
+        page = next;
+        WelcomePage.Visibility = Visible(next == Page.Welcome);
+        ShortcutPage.Visibility = Visible(next == Page.Shortcut);
+        OptionsPage.Visibility = Visible(next == Page.Options);
+        InstallPage.Visibility = Visible(next == Page.Install);
+        DonePage.Visibility = Visible(next == Page.Done);
+        ErrorPage.Visibility = Visible(next == Page.Error);
+        int stepIndex = next == Page.Error ? 3 : (int)next;
+        for (int i = 0; i < Steps.Children.Count; i++)
+        {
+            var step = (TextBlock)Steps.Children[i];
+            step.Foreground = i == stepIndex ? (Brush)FindResource("Violet") : (Brush)FindResource("Muted");
+            step.FontWeight = i == stepIndex ? FontWeights.SemiBold : FontWeights.Normal;
+            step.Opacity = i <= stepIndex ? 1 : .6;
+        }
+        BackButton.Visibility = Visible(next is Page.Shortcut or Page.Options);
+        CancelButton.Visibility = Visible(next is not (Page.Done or Page.Error));
+        NextButton.Content = next switch
+        {
+            Page.Options => "Install",
+            Page.Install => "Installing…",
+            Page.Done or Page.Error => "Finish",
+            _ => "Next"
+        };
+        NextButton.IsEnabled = next != Page.Install && (next != Page.Shortcut || shortcutUsable);
+        if (next == Page.Shortcut)
+            Dispatcher.BeginInvoke(new Action(() => ShortcutBox.Focus()), System.Windows.Threading.DispatcherPriority.Input);
+        if (next == Page.Install)
+        {
+            ShowTour(0);
+            tourTimer.Start();
+        }
+        else
+            tourTimer.Stop();
+        if (next == Page.Done)
+            RenderKeys(DoneKeys, shortcut);
+        var current = next switch
+        {
+            Page.Welcome => (FrameworkElement)WelcomePage, Page.Shortcut => ShortcutPage, Page.Options => OptionsPage,
+            Page.Install => InstallPage, Page.Done => DonePage, _ => ErrorPage
+        };
+        if (SystemParameters.ClientAreaAnimation)
+        {
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            current.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
+            var shift = new TranslateTransform();
+            current.RenderTransform = shift;
+            shift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(14, 0, TimeSpan.FromMilliseconds(240)) { EasingFunction = ease });
+        }
+    }
+
+    private static Visibility Visible(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
+
+    internal void GoTo(int index) => ShowPage((Page)index);
+
+    private async void NextClick(object sender, RoutedEventArgs e)
+    {
+        switch (page)
+        {
+            case Page.Welcome: ShowPage(Page.Shortcut); break;
+            case Page.Shortcut: ShowPage(Page.Options); break;
+            case Page.Options: await Install(); break;
+            case Page.Done: Finish(); break;
+            case Page.Error: Close(); break;
+        }
+    }
+
+    private void BackClick(object sender, RoutedEventArgs e) => ShowPage(page == Page.Options ? Page.Shortcut : Page.Welcome);
+
+    private void CancelClick(object sender, RoutedEventArgs e) => Close();
+
+    // ---- Shortcut ----
+
+    private void FocusShortcut(object sender, MouseButtonEventArgs e) => ShortcutBox.Focus();
+
+    private void ShortcutFocusChanged(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        ShortcutBox.BorderBrush = (Brush)FindResource(ShortcutBox.IsKeyboardFocused ? "Violet" : "Line");
+        CaptureHint.Text = ShortcutBox.IsKeyboardFocused ? "Press your shortcut now" : "Click here, then press your shortcut";
+    }
+
+    private void CaptureShortcut(object sender, KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key is Key.Tab or Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
+            return; // Tab and Enter stay for moving around and confirming
+        e.Handled = true;
+        if (ShortcutProbe.IsModifierKey(key))
+            return;
+        uint modifiers = ShortcutProbe.ModifiersFrom(Keyboard.Modifiers);
+        var candidate = new OpeningShortcut(modifiers, (uint)KeyInterop.VirtualKeyFromKey(key));
+        if (!candidate.IsValid)
+        {
+            SetStatus(modifiers == 0 ? "Add Ctrl, Shift or Alt to the key." : "This key can't be used. Try a letter, number, Space or a function key.", "Bad");
+            return;
+        }
+        shortcut = candidate;
+        RenderShortcut();
+    }
+
+    private void DefaultShortcut(object sender, RoutedEventArgs e)
+    {
+        shortcut = OpeningShortcut.Default;
+        RenderShortcut();
+    }
+
+    private void RenderShortcut()
+    {
+        RenderKeys(KeyCaps, shortcut);
+        // The shortcut already used by a running Winky shows as taken: that's fine here.
+        bool ownedByWinky = shortcut == savedShortcut && Installer.IsWinkyRunning();
+        shortcutUsable = ownedByWinky || ShortcutProbe.IsFree(shortcut.Modifiers, shortcut.VirtualKey);
+        if (ownedByWinky)
+            SetStatus("✓  Available · Winky is using it right now", "Good");
+        else if (shortcutUsable)
+            SetStatus("✓  Available", "Good");
+        else
+            SetStatus("Another app is already using this shortcut. Try a different one.", "Bad");
+        if (page == Page.Shortcut)
+            NextButton.IsEnabled = shortcutUsable;
+    }
+
+    private void SetStatus(string text, string brush)
+    {
+        ShortcutStatus.Text = text;
+        ShortcutStatus.Foreground = (Brush)FindResource(brush);
+    }
+
+    private void RenderKeys(Panel target, OpeningShortcut value)
+    {
+        target.Children.Clear();
+        foreach (string label in value.Labels())
+        {
+            target.Children.Add(new Border
+            {
+                Style = (Style)FindResource("Key"),
+                MinWidth = label.Length > 2 ? 0 : 48,
+                Child = new TextBlock
+                {
+                    Text = label, Foreground = (Brush)FindResource("Night"), FontFamily = new FontFamily("Consolas, Segoe UI"),
+                    FontSize = 18, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center
+                }
+            });
+        }
+    }
+
+    // ---- Install ----
+
+    private async Task Install()
+    {
+        installing = true;
+        ShowPage(Page.Install);
+        bool tools = ToolsOption.IsChecked == true, startup = StartupOption.IsChecked == true, desktop = DesktopOption.IsChecked == true;
+        try
+        {
+            SetProgress("Closing Winky", 0);
+            await Task.Run(() => Installer.CloseWinky());
+            double extractShare = tools ? .3 : .9;
+            var extract = new Progress<double>(part => SetProgress("Copying Winky", part * extractShare));
+            await Task.Run(() => Installer.Extract(folder, extract, cancel.Token));
+            SetProgress("Adding Winky to the Start menu", extractShare);
+            await Task.Run(() => Installer.Register(folder, startup, desktop));
+            if (tools)
+            {
+                var download = new Progress<Installer.ToolProgress>(step => SetProgress(step.Text, extractShare + step.Fraction * (1 - extractShare)));
+                toolFailures = await Installer.InstallVideoTools(folder, download, cancel.Token);
+            }
+            SetProgress("Done", 1);
+            installing = false;
+            if (toolFailures.Count > 0)
+            {
+                ToolsWarning.Text = $"{string.Join(" and ", toolFailures)} couldn't be downloaded. Winky works without them, " +
+                    "but video, WebP/AVIF and Download from link need them. Run setup again to retry.";
+                ToolsWarning.Visibility = Visibility.Visible;
+            }
+            await Task.Delay(500);
+            ShowPage(Page.Done);
+        }
+        catch (Exception error)
+        {
+            installing = false;
+            Installer.Log(error);
+            ErrorText.Text = error is OperationCanceledException ? "Installation was canceled." : error.Message;
+            ShowPage(Page.Error);
+        }
+    }
+
+    internal void SetProgress(string text, double fraction)
+    {
+        fraction = Math.Max(0, Math.Min(1, fraction));
+        InstallStatus.Text = text;
+        PercentText.Text = $"{fraction * 100:0}%";
+        if (SystemParameters.ClientAreaAnimation && IsVisible && !PreviewOnly)
+            ProgressScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(fraction, TimeSpan.FromMilliseconds(180)));
+        else
+        {
+            ProgressScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            ProgressScale.ScaleX = fraction;
+        }
+    }
+
+    private void ShowTour(int index)
+    {
+        tourIndex = (index % Tour.Length + Tour.Length) % Tour.Length;
+        var (image, title, text) = Tour[tourIndex];
+        TourImage.Source = new BitmapImage(new Uri($"pack://application:,,,/Winky-Setup;component/Assets/{image}"));
+        TourTitle.Text = $"{tourIndex + 1}/{Tour.Length}  ·  {title}";
+        TourText.Text = text;
+        if (SystemParameters.ClientAreaAnimation)
+            TourImage.BeginAnimation(OpacityProperty, new DoubleAnimation(.2, 1, TimeSpan.FromMilliseconds(260)));
+    }
+
+    private void TourBack(object sender, RoutedEventArgs e) { tourTimer.Stop(); tourTimer.Start(); ShowTour(tourIndex - 1); }
+    private void TourNext(object sender, RoutedEventArgs e) { tourTimer.Stop(); tourTimer.Start(); ShowTour(tourIndex + 1); }
+
+    private void Finish()
+    {
+        if (!PreviewOnly)
+        {
+            try
+            {
+                string args = $"--shortcut={shortcut.Modifiers},{shortcut.VirtualKey}" + (TourOption.IsChecked == true ? " --tutorial" : "");
+                Process.Start(new ProcessStartInfo(Path.Combine(folder, Installer.AppExe), args) { WorkingDirectory = folder, UseShellExecute = false });
+            }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception or FileNotFoundException)
+            {
+                Installer.Log(error);
+            }
+        }
+        Close();
+    }
+
+    private void DarkTitleBar()
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        int on = 1;
+        DwmSetWindowAttribute(handle, 20, ref on, sizeof(int));
+        int caption = 0x00260D19; // Night #190D26 as COLORREF (0x00BBGGRR)
+        DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+}
