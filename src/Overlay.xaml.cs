@@ -136,7 +136,7 @@ public partial class Overlay : Window
     private readonly System.Windows.Threading.DispatcherTimer copyReset = new() { Interval = TimeSpan.FromSeconds(1.6) };
     // The glass comes from a screen capture: with the palette open it refreshes now and then,
     // otherwise it would show windows that are gone (colored smudges over a white window).
-    private readonly System.Windows.Threading.DispatcherTimer glassRefresh = new() { Interval = TimeSpan.FromMilliseconds(600) };
+    private readonly System.Windows.Threading.DispatcherTimer glassRefresh = new() { Interval = TimeSpan.FromMilliseconds(33) }; // GlassIdleInterval
     private long glassFingerprint;
 
     internal void ApplyTheme(WheelTheme theme)
@@ -172,6 +172,9 @@ public partial class Overlay : Window
         Resources["AccentSurface"] = new SolidColorBrush(accent);
         // The Gloss icon follows the theme: the gradient comes from the accent color, the eyes from the background.
         Resources["GlossIcon"] = GlossIcon.Create(accent, background);
+        logoColors = (accent, background);
+        if (PaletteTitle.Template?.FindName("PaletteLogo", PaletteTitle) is Image logo && logo.ReadLocalValue(Image.SourceProperty) != DependencyProperty.UnsetValue)
+            logo.Source = GlossIcon.CreateWinking(accent, background, logoWink); // keep the animated copy in the theme colors
         Resources["HubBackground"] = new SolidColorBrush(Tone(background, ink, 0.07));
         Resources["WheelEdge"] = new SolidColorBrush(glassEnabled ? WithAlpha(ink, 40) : Tone(background, Colors.Black, 0.30));
         Resources["ChipBackground"] = new SolidColorBrush(glassEnabled ? WithAlpha(background, 225) : Tone(background, ink, 0.05));
@@ -220,6 +223,7 @@ public partial class Overlay : Window
             OverlayPosition.X = OverlayPosition.Y = 0;
         // in the palette the panel is as tall as the palette: aligned edges and buttons always in the same place
         ToolPanel.VerticalAlignment = compact ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+        SyncPanelHeight();
         ToolPanel.Effect = compact ? new DropShadowEffect { BlurRadius = 20, ShadowDepth = 5, Opacity = 0.3 } : null;
         WheelFace.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         PaletteFace.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
@@ -247,6 +251,11 @@ public partial class Overlay : Window
         RefreshToolHighlight();
     }
 
+    // Every panel beside the palette is exactly as tall as the palette, never taller: extra options scroll inside it.
+    // The panel is scaled by CompactPanelScale, so its own height is the palette's divided by that scale.
+    private void SyncPanelHeight() =>
+        ToolPanel.Height = compact && ToolPicker.ActualHeight > 0 ? ToolPicker.ActualHeight / CompactPanelScale : double.NaN;
+
     private void UpdateLayoutForPanel()
     {
         bool panelOpen = ToolPanel.Visibility == Visibility.Visible;
@@ -265,8 +274,10 @@ public partial class Overlay : Window
         Grid.SetColumn(ToolPanel, compact ? (left ? 0 : 1) : 0);
         ToolPanel.Margin = compact ? (left ? new Thickness(0, 0, PopoverGap, 0) : new Thickness(PopoverGap, 0, 0, 0)) : new Thickness(0, 14, 0, 0);
         ToolPanel.HorizontalAlignment = left ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
-        Grid.SetColumnSpan(OverlayStatus, compact && !panelOpen ? 1 : 2);
-        OverlayStatus.MaxWidth = compact && !panelOpen ? PaletteWidth : 900;
+        // Progress, result and messages always sit under the palette and are as wide as it, even with the panel open.
+        Grid.SetColumn(OverlayStatus, compact && left ? 1 : 0);
+        Grid.SetColumnSpan(OverlayStatus, compact ? 1 : 2);
+        OverlayStatus.MaxWidth = compact ? PaletteWidth : 900;
         UpdateHintVisibility();
     }
 
@@ -276,7 +287,16 @@ public partial class Overlay : Window
             return;
 
         var picker = compact ? GlassSurface(PaletteFace, PaletteRadius) : GlassSurface(WheelGlass, double.PositiveInfinity);
-        GlassScene.Update(picker, GlassSurface(ToolPanel, PanelRadius));
+        var panel = GlassSurface(ToolPanel, PanelRadius);
+        var status = GlassSurface(StatusCard, StatusRadius);
+        // dragging: move the glass with the palette this frame, the capture loop refreshes its content
+        if (paletteDragging && GlassScene.Move(picker, panel, status, out bool moved))
+        {
+            if (moved)
+                GlassScene.Follow(); // ...and recomputes it for the new place in the background
+            return;
+        }
+        GlassScene.Update(picker, panel, status);
 
         OverlayGlass.Surface GlassSurface(FrameworkElement element, double radius)
         {
@@ -288,35 +308,139 @@ public partial class Overlay : Window
         }
     }
 
-    private void RefreshGlass()
+    // Only the area behind the glass (plus room for blur and lens) is captured again, ~30 times a second
+    // while something underneath is moving (a page scrolling moves in the glass too), backing off to
+    // ~8 times a second when the screen stays the same, so an idle palette costs almost nothing.
+    // Capture and computation overlap: the next capture starts while the last one is being turned into glass,
+    // but there's never more than one of each in flight, so a slow PC just refreshes less often.
+    // While dragging, two things run apart: the glass moves with the palette on every frame (Move, then
+    // Follow re-refracts it at the new spot from the scene already there), and captures keep refreshing the
+    // scene around the palette as fast as they can (~60 a second), so a video underneath keeps playing in it.
+    // The wider margin while dragging covers where the palette is going before the next capture lands.
+    private const int GlassPatchMargin = 48, GlassDragMargin = 96, GlassQuietAfter = 6;
+    private static readonly TimeSpan GlassIdleInterval = TimeSpan.FromMilliseconds(33), GlassQuietInterval = TimeSpan.FromMilliseconds(120),
+        GlassDragInterval = TimeSpan.FromMilliseconds(10); // timer granularity makes this ~16 ms
+    private int glassQuietCount;
+    private bool glassCapturing, glassPatching;
+    private (OverlayGlass.RawCapture Shot, Int32Rect Area)? pendingPatch;
+
+    private async void RefreshGlass()
     {
         if (!glassEnabled || !IsVisible)
         {
             glassRefresh.Stop();
             return;
         }
-        if (paletteDragging)
-            return; // a new capture costs tens of ms: resume when the palette stops moving
+        // one capture at a time, and none while a finished one still waits for its patch:
+        // a slower PC simply refreshes less often instead of piling up work
+        if (glassCapturing || pendingPatch is not null)
+            return;
         var handle = new WindowInteropHelper(this).Handle;
         var screen = Forms.Screen.FromHandle(handle).Bounds;
-        var snapshot = OverlayGlass.CaptureBehind(handle, screen, out long fingerprint);
-        if (snapshot is null)
+        var area = GlassScene.PatchArea(paletteDragging ? GlassDragMargin : GlassPatchMargin);
+        if (area is not Int32Rect patch)
         {
-            glassRefresh.Stop(); // Windows without capture exclusion: keep the capture taken when opening
+            await RefreshWholeGlass(handle, screen);
             return;
         }
-        if (fingerprint == glassFingerprint)
+        var bounds = new System.Drawing.Rectangle(screen.X + patch.X, screen.Y + patch.Y, patch.Width, patch.Height);
+        OverlayGlass.RawCapture? shot;
+        glassCapturing = true;
+        try
+        {
+            shot = await OverlayGlass.CaptureBehindRawAsync(handle, bounds, () => paletteDragging);
+        }
+        finally
+        {
+            glassCapturing = false;
+        }
+        if (shot is null)
+        {
+            if (IsVisible)
+                glassRefresh.Stop(); // Windows without capture exclusion: keep the capture taken when opening
             return;
+        }
+        if (!IsVisible || !NoteGlassChange(shot.Fingerprint))
+        {
+            OverlayGlass.Release(shot);
+            return;
+        }
+        pendingPatch = (shot, patch);
+        if (glassPatching)
+            return;
+        glassPatching = true;
+        try
+        {
+            while (pendingPatch is { } next)
+            {
+                pendingPatch = null;
+                bool fast = paletteDragging;
+                await GlassScene.PatchAsync(next.Shot, next.Area, fast);
+                if (fast && !paletteDragging)
+                    GlassScene.Follow(fast: false); // released meanwhile: back to the full glass
+            }
+        }
+        finally
+        {
+            glassPatching = false;
+        }
+    }
+
+    // No scene to patch yet (or a resampled one): the whole monitor again.
+    private async System.Threading.Tasks.Task RefreshWholeGlass(IntPtr handle, System.Drawing.Rectangle screen)
+    {
+        BitmapSource? snapshot;
+        long fingerprint;
+        glassCapturing = true;
+        try
+        {
+            (snapshot, fingerprint) = await OverlayGlass.CaptureBehindAsync(handle, screen, () => paletteDragging);
+        }
+        finally
+        {
+            glassCapturing = false;
+        }
+        if (!IsVisible)
+            return;
+        if (snapshot is null)
+        {
+            glassRefresh.Stop();
+            return;
+        }
+        if (NoteGlassChange(fingerprint))
+            GlassScene.Refresh(snapshot);
+    }
+
+    // False when the screen behind is the same as last time; after a few of those in a row the
+    // refresh slows down, and it speeds up again as soon as something changes.
+    private bool NoteGlassChange(long fingerprint)
+    {
+        if (fingerprint == glassFingerprint)
+        {
+            if (++glassQuietCount == GlassQuietAfter && !paletteDragging)
+                glassRefresh.Interval = GlassQuietInterval;
+            return false;
+        }
         glassFingerprint = fingerprint;
-        GlassScene.Refresh(snapshot);
+        if (glassQuietCount >= GlassQuietAfter && !paletteDragging)
+            glassRefresh.Interval = GlassIdleInterval;
+        glassQuietCount = 0;
+        return true;
     }
 
     private Color glassBackground;
+
+    // The job card and the result card take turns under the palette: the glass follows whichever is showing.
+    private const double StatusRadius = 12;
+    private Border StatusCard => JobCard.IsVisible ? JobCard : ResultCard.IsVisible ? ResultCard : HintCard;
 
     private void AdaptTint()
     {
         Adapt(PaletteFace, GlassScene.PickerLight);
         Adapt(ToolPanel, GlassScene.PanelLight);
+        Adapt(JobCard, GlassScene.StatusLight);
+        Adapt(ResultCard, GlassScene.StatusLight);
+        Adapt(HintCard, GlassScene.StatusLight);
         if (!compact)
         {
             var color = glassEnabled ? WheelTheme.GlassTint(glassBackground, GlassScene.Strength, GlassScene.PickerLight)
@@ -395,6 +519,8 @@ public partial class Overlay : Window
     {
         paletteDragOffset = Mouse.GetPosition(Backdrop) - ToolPicker.TranslatePoint(new Point(), Backdrop);
         paletteDragging = true;
+        glassRefresh.Interval = GlassDragInterval;
+        PrepareWinkLogo(); // ready before the release, so the first wink starts on a smooth frame
     }
 
     private void MovePaletteDrag(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
@@ -407,7 +533,72 @@ public partial class Overlay : Window
     private void EndPaletteDrag(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
     {
         paletteDragging = false;
+        glassQuietCount = 0;
+        glassRefresh.Interval = GlassIdleInterval;
+        if (!glassCapturing)
+            OverlayGlass.IncludeInCapture(new WindowInteropHelper(this).Handle); // a capture in flight puts it back itself
+        GlassScene.Follow(fast: false); // the full glass again at the spot where it was dropped
         RequestGlass();
+        // a press on the logo that didn't move the palette is a click: Winky winks back
+        if (Math.Abs(e.HorizontalChange) < 3 && Math.Abs(e.VerticalChange) < 3)
+            Wink();
+    }
+
+    // The winking eye of the Gloss icon opens, looks for a moment and winks again, while the icon
+    // pops up on the opening and gives a smaller tilted pop when the wink comes back.
+    private readonly GlossIcon.WinkRig logoWink = GlossIcon.WinkRig.Create();
+    private (Color Accent, Color Background) logoColors;
+
+    private static EasingDoubleKeyFrame Frame(double value, int ms, IEasingFunction? ease = null) =>
+        new(value, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms)), ease);
+
+    private static DoubleAnimationUsingKeyFrames Keys(int ms, params EasingDoubleKeyFrame[] keys)
+    {
+        var animation = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(ms) };
+        foreach (var key in keys)
+            animation.KeyFrames.Add(key);
+        return animation;
+    }
+
+    // Resources get frozen: the logo gets its own animatable copy of the icon, once.
+    private Image? PrepareWinkLogo()
+    {
+        if (PaletteTitle.Template?.FindName("PaletteLogo", PaletteTitle) is not Image logo)
+            return null;
+        if (logo.ReadLocalValue(Image.SourceProperty) == DependencyProperty.UnsetValue)
+            logo.Source = GlossIcon.CreateWinking(logoColors.Accent, logoColors.Background, logoWink);
+        return logo;
+    }
+
+    private void Wink()
+    {
+        if (!Animated || PrepareWinkLogo() is not Image logo)
+            return;
+        // One continuous motion, no holds: every curve keeps moving until the very end, and the
+        // eye changes overlap so there is never a still frame in the middle.
+        var sineIn = new SineEase { EasingMode = EasingMode.EaseIn };
+        var sineOut = new SineEase { EasingMode = EasingMode.EaseOut };
+        var sineInOut = new SineEase { EasingMode = EasingMode.EaseInOut };
+        var settle = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = .35 };
+
+        // Relay on one line: the arc folds flat, the open eye unfolds from that same line, then folds
+        // back and the arc unfolds again. The two shapes are never visible together.
+        logoWink.Arc.BeginAnimation(ScaleTransform.ScaleYProperty, Keys(680,
+            Frame(1, 0), Frame(0, 90, sineIn), Frame(0, 400), Frame(1, 580, settle), Frame(1, 680)));
+        logoWink.Open.BeginAnimation(ScaleTransform.ScaleYProperty, Keys(680,
+            Frame(0, 0), Frame(0, 90), Frame(1.05, 240, sineOut), Frame(1, 300, sineInOut), Frame(0, 400, sineIn), Frame(0, 680)));
+        logoWink.Open.BeginAnimation(ScaleTransform.ScaleXProperty, Keys(680,
+            Frame(1, 0), Frame(1, 680)));
+
+        // the icon rises and settles in one arc while it swings left and then right like a pendulum
+        var scale = new ScaleTransform();
+        var tilt = new RotateTransform();
+        logo.RenderTransform = new TransformGroup { Children = { scale, tilt } };
+        var hop = Keys(760, Frame(1, 0), Frame(1.13, 260, sineOut), Frame(1, 760, sineInOut));
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, hop);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, hop);
+        tilt.BeginAnimation(RotateTransform.AngleProperty, Keys(760,
+            Frame(0, 0), Frame(-7, 230, sineOut), Frame(5, 500, sineInOut), Frame(0, 760, sineInOut)));
     }
 
     // The mouse sends far more moves than frames: the glass is recomputed only once per frame,
@@ -674,6 +865,7 @@ public partial class Overlay : Window
     public Overlay()
     {
         InitializeComponent();
+        ToolPicker.SizeChanged += (_, _) => SyncPanelHeight();
         GlassScene.Refracted += AdaptTint;
         LayoutUpdated += (_, _) =>
         {
@@ -731,6 +923,18 @@ public partial class Overlay : Window
         }
         ApplyLayout(usePalette: true);
         glassRefresh.Tick += (_, _) => RefreshGlass();
+        hintTimeout.Tick += (_, _) =>
+        {
+            hintTimeout.Stop();
+            if (HintCard.IsMouseOver)
+                return; // reading it: it leaves when the pointer does
+            Hint.Text = DefaultHint;
+        };
+        HintCard.MouseLeave += (_, _) =>
+        {
+            if (compact && Hint.Text != DefaultHint && !hintTimeout.IsEnabled)
+                hintTimeout.Start();
+        };
         copyReset.Tick += (_, _) =>
         {
             copyReset.Stop();
@@ -741,6 +945,9 @@ public partial class Overlay : Window
             .AddValueChanged(Hint, (_, _) =>
             {
                 UpdateHintVisibility();
+                hintTimeout.Stop();
+                if (compact && Hint.Text != DefaultHint)
+                    hintTimeout.Start();
                 if (Animated && IsVisible && !quietHint)
                     Hint.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(180)));
             });
@@ -756,6 +963,8 @@ public partial class Overlay : Window
             UpdateLayoutForPanel();
             GlassScene.SetDesktop(glassEnabled ? OverlayGlass.CaptureDesktop(bounds) : null);
             glassFingerprint = 0;
+            glassQuietCount = 0;
+            glassRefresh.Interval = GlassIdleInterval;
             if (glassEnabled)
                 glassRefresh.Start();
         }
@@ -941,16 +1150,9 @@ public partial class Overlay : Window
         }
         if (index != DownloadTool && currentFile is null && !converting)
         {
-            ClosePanel();
-            toolWaitingForFile = index;
-            bool photoOnly = index is BackgroundTool or UpscaleTool;
-            Hint.Text = compact ? DefaultHint : photoOnly
-                ? $"{tools[index].Label} · Add a photo"
-                : $"{tools[index].Label} · Add a photo or video";
-            UpdateDropCue();
+            // The file tools are off without a file (keys 1–5 still land here): point at the
+            // drop area instead of selecting a tool that has nothing to work on.
             var target = compact ? CompactSource : Hub;
-            ShowKeyboardSelection = true;
-            target.Focus();
             Pulse(target);
             return;
         }
@@ -1380,14 +1582,29 @@ public partial class Overlay : Window
             thumbnail.Children.Add(PreviewArtwork(file));
             DockPanel.SetDock(thumbnail, Dock.Left);
             DockPanel.SetDock(check, Dock.Right);
+            // one bin per row: removes just this file from the list (the bin above still clears them all)
+            var bin = new Button
+            {
+                Style = (Style)FindResource("PaletteCommand"), Width = 24, Height = 24, Padding = new Thickness(0), Margin = new Thickness(2, 0, 2, 0),
+                HorizontalContentAlignment = HorizontalAlignment.Center, ToolTip = "Remove from the list",
+                Content = new System.Windows.Shapes.Path
+                {
+                    Data = Geometry.Parse("M 2,3 H 12 M 5,3 V 1 H 9 V 3 M 4,3 L 5,12 H 9 L 10,3"), StrokeThickness = 1.2, IsHitTestVisible = false
+                }
+            };
+            ((System.Windows.Shapes.Path)bin.Content).SetResourceReference(Shape.StrokeProperty, "WheelInk");
+            System.Windows.Automation.AutomationProperties.SetName(bin, $"Remove {name}");
+            bin.Click += (_, _) => RemoveMediaFile(file);
+            DockPanel.SetDock(bin, Dock.Right);
             var row = new DockPanel();
             row.Children.Add(thumbnail);
+            row.Children.Add(bin);
             row.Children.Add(check);
             bool unreadable = IsUnreadable(file);
             var label = new TextBlock
             {
                 Text = unreadable ? $"{name} · Can't read" : name, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12,
-                FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+                FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0),
                 ToolTip = unreadable ? $"{file}\nCan't read this file. It may be damaged." : file,
                 Opacity = unreadable ? 0.6 : 1
             };
@@ -1401,6 +1618,28 @@ public partial class Overlay : Window
             tile.SetResourceReference(Border.BackgroundProperty, "SourceSurface");
             MediaTiles.Children.Add(tile);
         }
+    }
+
+    // Removes a single file from the list; the last one left becomes the selected file.
+    private void RemoveMediaFile(string file)
+    {
+        if (converting || copyingOutput)
+        {
+            Hint.Text = BusyWait;
+            return;
+        }
+        mediaFiles.Remove(file);
+        checkedFiles.Remove(file);
+        fileTraits.Remove(file);
+        if (mediaFiles.Count == 0)
+        {
+            ResetWheel();
+            return;
+        }
+        if (mediaFiles.Count == 1)
+            checkedFiles.Add(mediaFiles[0]);
+        RenderMediaPreviews();
+        ApplyMediaSelection();
     }
 
     private FrameworkElement PreviewArtwork(string file)
@@ -1635,6 +1874,10 @@ public partial class Overlay : Window
 
     private string? UnavailableToolReason(int index) => index switch
     {
+        // Nothing to work on: the file tools stay off until a file is added and selected.
+        CompressTool or ConvertTool or BackgroundTool or UpscaleTool when currentFile is null => mediaFiles.Count == 0
+            ? "Add a photo or video first."
+            : "Select a file first.",
         CompressTool or ConvertTool or BackgroundTool or UpscaleTool when UnreadableSelection is string damaged => IsBatch
             ? $"Can't read {System.IO.Path.GetFileName(damaged)}. Deselect it to continue."
             : "Can't read this file. It may be damaged.",
@@ -1930,6 +2173,12 @@ public partial class Overlay : Window
         Chip("Original", "0", "LongSide", LongSideChoices).IsChecked = true;
         foreach (int side in LongSides)
             Chip(side.ToString(), side.ToString(), "LongSide", LongSideChoices).Visibility = Visibility.Collapsed;
+        // five sizes must fit on one row beside the label: tighter chips here, the row wraps only as a last resort
+        foreach (var chip in LongSideChoices.Children.OfType<RadioButton>())
+        {
+            chip.Padding = new Thickness(9, 7, 9, 7);
+            chip.Margin = new Thickness(3, 4, 3, 4);
+        }
         ((RadioButton)QualityChoices.Children[1]).IsChecked = true;
 
         if (Converter.Weight(file) is not long weight)
@@ -2209,16 +2458,14 @@ public partial class Overlay : Window
         UsePanelFor(DownloadTool);
         var link = previewSource;
         bool hasLink = LinkDownloader.IsWebLink(link);
-        // the field and the two cards say it all: no extra line of text under the title
-        PanelInfo.Visibility = Visibility.Collapsed;
+        // same look as the other panels: the site under the title, then Link and Save as rows with small chips
+        PanelInfo.Visibility = Visibility.Visible;
         DownloadAddress.Text = hasLink ? link!.AbsoluteUri : "";
         DownloadFormats.Children.Clear();
-        var video = ChoiceCard("Video", "MP4 · best quality",
-            "M 3,5 H 17 A 2,2 0 0 1 19,7 V 17 A 2,2 0 0 1 17,19 H 3 A 2,2 0 0 1 1,17 V 7 A 2,2 0 0 1 3,5 Z M 19,10 L 23,7.5 V 16.5 L 19,14",
-            "mp4", "DownloadFormat", DownloadFormats);
-        var audio = ChoiceCard("Audio only", "MP3 · 192 kbps",
-            "M 9,18 V 5 L 20,3 V 16 M 9,18 A 3,3 0 1 1 3,18 A 3,3 0 1 1 9,18 Z M 20,16 A 3,3 0 1 1 14,16 A 3,3 0 1 1 20,16 Z",
-            "mp3", "DownloadFormat", DownloadFormats);
+        var video = Chip("Video · MP4", "mp4", "DownloadFormat", DownloadFormats);
+        var audio = Chip("Audio · MP3", "mp3", "DownloadFormat", DownloadFormats);
+        video.ToolTip = "Best quality video";
+        audio.ToolTip = "Audio only, 192 kbps";
         (selectedFormat == "mp3" ? audio : video).IsChecked = true;
         string? setup = LinkDownloader.SetupMessage;
         ShowSetupNotice(setup);
@@ -2250,9 +2497,8 @@ public partial class Overlay : Window
         DownloadFieldButton.ToolTip = text.Length == 0 ? "Paste a link (Ctrl + V)" : "Use this link (Enter)";
         DownloadFieldButton.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
         DownloadLinkReady.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
-        DownloadSourceLine.Text = ready ? $"From {previewSource!.IdnHost}"
-            : "YouTube, Vimeo, Instagram, TikTok, X and many more sites";
-        DownloadSourceLine.Opacity = ready ? 0.85 : 0.6;
+        PanelInfo.Text = ready ? $"From {previewSource!.IdnHost} · MP4 or MP3"
+            : "YouTube, Vimeo, Instagram, TikTok, X and more";
         ActionButton.IsEnabled = ready && SetupNotice.Visibility != Visibility.Visible;
     }
 
@@ -2957,9 +3203,9 @@ public partial class Overlay : Window
             : previewSource.IsFile ? System.IO.Path.GetFileNameWithoutExtension(HubTitle.Text) : HubTitle.Text;
         CompactSourceHelp.Text = multiple ? $"{checkedFiles.Count} of {mediaFiles.Count} selected"
             : waiting || previewSource is null ? "Or choose a file" : HubHint.Text;
-        bool showOutline = hubDragActive || waiting || previewSource is null || multiple;
+        // Outline only when it means something: a file is being dragged over, or a tool is waiting for one.
+        bool showOutline = hubDragActive || waiting;
         CompactDropOutline.Visibility = showOutline ? Visibility.Visible : Visibility.Collapsed;
-        CompactDropOutline.StrokeThickness = hubDragActive || waiting ? 2 : 1.25;
         CompactDropFeedback.Visibility = hubDragActive ? Visibility.Visible : Visibility.Collapsed;
         bool singlePreview = mediaFiles.Count == 1 && previewSource?.IsFile == true;
         InputReadyBadge.Visibility = singlePreview && !hubDragActive ? Visibility.Visible : Visibility.Collapsed;
@@ -3553,6 +3799,17 @@ public partial class Overlay : Window
         CopyButton.Content = "Copy";
         if (!ToolPanel.IsVisible)
             Hint.Text = DefaultHint;
+    }
+
+    // X on the result card: same as reopening Winky, the result stays in the tray ("Last result").
+    private void DismissResult(object sender, RoutedEventArgs e) => ClearFinishedStatus();
+
+    // Messages under the palette close with their X, or by themselves after a few seconds.
+    private readonly System.Windows.Threading.DispatcherTimer hintTimeout = new() { Interval = TimeSpan.FromSeconds(6) };
+    private void DismissHint(object sender, RoutedEventArgs e)
+    {
+        hintTimeout.Stop();
+        Hint.Text = DefaultHint;
     }
 
     // Anonymous community count (only with consent, see LivePresence): the tool and the type of file, never its name.

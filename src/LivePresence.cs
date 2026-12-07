@@ -36,6 +36,10 @@ internal sealed class LivePresence : IDisposable
     internal bool IsConfigured => service is not null;
     internal string Status { get; private set; } = "";
     internal string Processed { get; private set; } = "";
+    // Copies online right now, null when unknown (sharing off, no answer yet).
+    internal int? Online { get; private set; }
+    // How often the numbers refresh; only demos and tests shorten it.
+    internal static TimeSpan RefreshInterval = TimeSpan.FromSeconds(30);
     // Photos processed by everyone who shares, by period: "hour", "day", "month", "all". Null until the first answer.
     internal IReadOnlyDictionary<string, long>? Photos { get; private set; }
     internal event Action? Changed;
@@ -62,6 +66,7 @@ internal sealed class LivePresence : IDisposable
             Dispose();
             lock (pendingLock) pending.Clear();
             Photos = null;
+            Online = null;
             SetStatus("Sharing is off.", "");
             return;
         }
@@ -116,12 +121,13 @@ internal sealed class LivePresence : IDisposable
     private async Task RefreshAsync(CancellationToken token)
     {
         var session = new Uri(service!, $"presence/{sessionId}");
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        using var timer = new PeriodicTimer(RefreshInterval);
         try
         {
             do
             {
                 string status = "Live count is temporarily unavailable.", processed = Processed;
+                int? online = null;
                 try
                 {
                     using var response = await Http.PutAsync(session, null, token);
@@ -129,7 +135,8 @@ internal sealed class LivePresence : IDisposable
                         int.TryParse(await response.Content.ReadAsStringAsync(token), NumberStyles.None,
                             CultureInfo.InvariantCulture, out int count) && count > 0)
                     {
-                        status = count == 1 ? "1 person online now" : $"{count:N0} people online now";
+                        status = OnlineText(count);
+                        online = count;
                     }
 
                     (string, string, int)[] retry;
@@ -159,11 +166,19 @@ internal sealed class LivePresence : IDisposable
                 catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
 
                 token.ThrowIfCancellationRequested();
+                if (Online != online)
+                {
+                    Online = online;
+                    if (Status == status) Changed?.Invoke();
+                }
                 SetStatus(status, processed);
             } while (await timer.WaitForNextTickAsync(token));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
+
+    internal static string OnlineText(long count) =>
+        count == 1 ? "1 person online now" : $"{count.ToString("N0", CultureInfo.GetCultureInfo("en-US"))} people online now";
 
     private void SetStatus(string status, string processed)
     {

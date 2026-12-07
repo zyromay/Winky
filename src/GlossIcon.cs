@@ -15,11 +15,23 @@ internal static class GlossIcon
     private static readonly Geometry Eyes = Geometry.Parse(
         "M75 0C33 0 0 33 0 75S33 150 75 150S150 117 150 75S117 0 75 0Z " +
         "M236 48Q302 18 372 48Q388 54 383 73L375 96Q371 107 357 101Q302 78 250 102Q237 108 231 94L224 72Q219 55 236 48Z");
+    // The same two eyes apart, plus the winking eye opened (same size as the round one, centred
+    // under the arc): the palette logo opens the wink and closes it again.
+    private static readonly Geometry OpenEye = Geometry.Parse("M75 0C33 0 0 33 0 75S33 150 75 150S150 117 150 75S117 0 75 0Z");
+    private static readonly Geometry WinkOpen = new EllipseGeometry(new Point(WinkCenterX, WinkCenterY), 75, 75);
+    // Both the arc and the open eye fold onto the same line (y 75, the eyes' middle), so one
+    // can take over from the other without jumping.
+    internal const double WinkCenterX = 306, WinkCenterY = 75;
+    private static readonly Geometry ClosedEye = Geometry.Parse(
+        "M236 48Q302 18 372 48Q388 54 383 73L375 96Q371 107 357 101Q302 78 250 102Q237 108 231 94L224 72Q219 55 236 48Z");
 
     static GlossIcon()
     {
         Plate.Freeze();
         Eyes.Freeze();
+        OpenEye.Freeze();
+        WinkOpen.Freeze();
+        ClosedEye.Freeze();
     }
 
     internal readonly record struct Palette(Color Light, Color Middle, Color Deep, Color Shadow, Color RimEnd, Color InkTop, Color InkMiddle, Color InkBottom);
@@ -46,7 +58,19 @@ internal static class GlossIcon
         return new Palette(light, middle, deep, shadow, rimEnd, inkTop, inkMiddle, inkBottom);
     }
 
-    internal static DrawingImage Create(Color accent, Color background)
+    internal static DrawingImage Create(Color accent, Color background) => Create(accent, background, null);
+
+    // The two transforms the palette logo animates: the wink arc (ScaleY 1 = shown) and the
+    // opened right eye (ScaleY 0 = hidden, 1 = open).
+    internal sealed record WinkRig(ScaleTransform Arc, ScaleTransform Open)
+    {
+        internal static WinkRig Create() => new(new ScaleTransform(1, 1, WinkCenterX, WinkCenterY), new ScaleTransform(1, 0, WinkCenterX, WinkCenterY));
+    }
+
+    // Version for the palette, not frozen so the rig can animate.
+    internal static DrawingImage CreateWinking(Color accent, Color background, WinkRig rig) => Create(accent, background, rig);
+
+    private static DrawingImage Create(Color accent, Color background, WinkRig? blink)
     {
         var p = Colors(accent, background);
         var group = new DrawingGroup();
@@ -72,7 +96,7 @@ internal static class GlossIcon
         group.Children.Add(new GeometryDrawing(null, new Pen(rim, 2.2), Plate));
 
         var shadow = new DrawingGroup { Opacity = .24, Transform = EyesAt(28, 91) };
-        shadow.Children.Add(new GeometryDrawing(new SolidColorBrush(p.Shadow), null, Eyes));
+        AddEyes(shadow, new SolidColorBrush(p.Shadow), blink);
         group.Children.Add(shadow);
 
         var ink = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(0, 0), EndPoint = new Point(0, 150) };
@@ -80,15 +104,33 @@ internal static class GlossIcon
         ink.GradientStops.Add(new GradientStop(p.InkMiddle, .24));
         ink.GradientStops.Add(new GradientStop(p.InkBottom, 1));
         var eyes = new DrawingGroup { Transform = EyesAt(28, 88) };
-        eyes.Children.Add(new GeometryDrawing(ink, null, Eyes));
+        AddEyes(eyes, ink, blink);
         group.Children.Add(eyes);
 
         // fixed 256 × 256 box, so the icon doesn't move whatever the drawing
         group.Children.Insert(0, new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, 256, 256))));
+        if (blink is not null)
+            return new DrawingImage(group);
         group.Freeze();
         var image = new DrawingImage(group);
         image.Freeze();
         return image;
+    }
+
+    private static void AddEyes(DrawingGroup target, Brush fill, WinkRig? rig)
+    {
+        if (rig is null)
+        {
+            target.Children.Add(new GeometryDrawing(fill, null, Eyes));
+            return;
+        }
+        target.Children.Add(new GeometryDrawing(fill, null, OpenEye));
+        var arc = new DrawingGroup { Transform = rig.Arc };
+        arc.Children.Add(new GeometryDrawing(fill, null, ClosedEye));
+        target.Children.Add(arc);
+        var open = new DrawingGroup { Transform = rig.Open };
+        open.Children.Add(new GeometryDrawing(fill, null, WinkOpen));
+        target.Children.Add(open);
     }
 
     private static Transform EyesAt(double x, double y) => new MatrixTransform(.52, 0, 0, .52, x, y);

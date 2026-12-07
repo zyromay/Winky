@@ -51,17 +51,37 @@ public partial class SettingsWindow : Window
         PresenceSwitch.IsEnabled = presence?.IsConfigured == true;
         if (presence is not null)
         {
+            var periods = new[] { PeriodHour, PeriodDay, PeriodMonth, PeriodAll };
+            string shownPeriod = "all";
             void ShowPresence()
             {
-                PresenceStatus.Text = presence.Status;
-                var periods = new[] { PeriodHour, PeriodDay, PeriodMonth, PeriodAll };
                 string period = (string)(periods.FirstOrDefault(p => p.IsChecked == true) ?? PeriodAll).Tag;
+                bool periodChanged = period != shownPeriod;
+                shownPeriod = period;
+
+                LiveDot.Visibility = presence.Online is null ? Visibility.Collapsed : Visibility.Visible;
+                if (presence.Online is int online)
+                    CountTo(PresenceStatus, online, LivePresence.OnlineText, pulse: true);
+                else
+                {
+                    counts.Remove(PresenceStatus);
+                    PresenceStatus.Text = presence.Status;
+                }
+
                 long? photos = presence.Photos?.GetValueOrDefault(period);
-                ProcessedStatus.Text = photos?.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("en-US")) ?? "";
                 ProcessedBlock.Visibility = photos is null ? Visibility.Collapsed : Visibility.Visible;
+                if (photos is long value)
+                {
+                    long before = counts.TryGetValue(ProcessedStatus, out var old) ? old : value;
+                    CountTo(ProcessedStatus, value, n => n.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("en-US")), pulse: !periodChanged);
+                    // A new arrival (not a switch of period) shows how many photos just came in.
+                    if (!periodChanged && value > before)
+                        ShowDelta(value - before);
+                }
             }
-            foreach (var period in new[] { PeriodHour, PeriodDay, PeriodMonth, PeriodAll })
+            foreach (var period in periods)
                 period.Checked += (_, _) => ShowPresence();
+            BreatheLiveDot();
             ShowPresence();
             presence.Changed += ShowPresence;
             Closed += (_, _) => presence.Changed -= ShowPresence;
@@ -316,6 +336,106 @@ public partial class SettingsWindow : Window
         ("yt-dlp", "Download from link. Separate program, downloaded by the setup from the official release", "The Unlicense", "https://github.com/yt-dlp/yt-dlp"),
         ("Space Grotesk", "Typeface of the Winky wordmark · © Florian Karsten", "SIL Open Font License 1.1", "https://github.com/floriankarsten/space-grotesk"),
     };
+
+    // ---- community numbers: a changed number counts up to its new value instead of jumping ----
+    private readonly Dictionary<TextBlock, long> counts = new();
+    private readonly Dictionary<TextBlock, EventHandler> counting = new();
+    private static bool Animated => SystemParameters.ClientAreaAnimation;
+
+    private void CountTo(TextBlock target, long to, Func<long, string> format, bool pulse)
+    {
+        long from = counts.TryGetValue(target, out var shown) ? shown : to;
+        counts[target] = to;
+        if (counting.Remove(target, out var running))
+            System.Windows.Media.CompositionTarget.Rendering -= running;
+        if (from == to || !Animated)
+        {
+            target.Text = format(to);
+            return;
+        }
+
+        // Bigger jumps run a little longer, never more than 0.9 s.
+        double ms = Math.Min(900, 420 + 120 * Math.Log10(Math.Abs(to - from) + 1));
+        var started = DateTime.UtcNow;
+        EventHandler tick = null!;
+        tick = (_, _) =>
+        {
+            double t = Math.Min(1, (DateTime.UtcNow - started).TotalMilliseconds / ms);
+            double eased = 1 - Math.Pow(1 - t, 3);
+            target.Text = format((long)Math.Round(from + (to - from) * eased));
+            if (t >= 1)
+            {
+                System.Windows.Media.CompositionTarget.Rendering -= tick;
+                counting.Remove(target);
+            }
+        };
+        counting[target] = tick;
+        System.Windows.Media.CompositionTarget.Rendering += tick;
+        if (pulse)
+            Pulse(target, to > from);
+    }
+
+    // A short swell of the number, tinted with the accent while it grows.
+    private void Pulse(TextBlock target, bool up)
+    {
+        if (target.RenderTransform is not ScaleTransform scale)
+            return;
+        var swell = new System.Windows.Media.Animation.DoubleAnimation(1, up ? 1.08 : 0.96, TimeSpan.FromMilliseconds(140))
+        {
+            AutoReverse = true,
+            EasingFunction = new System.Windows.Media.Animation.QuadraticEase()
+        };
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, swell);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, swell);
+        if (up && TryFindResource("AccentMark") is SolidColorBrush accentBrush && TryFindResource("Ink") is SolidColorBrush inkBrush)
+        {
+            var brush = new SolidColorBrush(accentBrush.Color);
+            target.Foreground = brush;
+            var back = new System.Windows.Media.Animation.ColorAnimation(inkBrush.Color, TimeSpan.FromMilliseconds(700))
+            {
+                BeginTime = TimeSpan.FromMilliseconds(250)
+            };
+            back.Completed += (_, _) => target.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+            brush.BeginAnimation(SolidColorBrush.ColorProperty, back);
+        }
+    }
+
+    // "+N" next to the photos number: it rises a few pixels and fades out.
+    private void ShowDelta(long added)
+    {
+        if (!Animated || ProcessedDelta.RenderTransform is not TranslateTransform move)
+            return;
+        ProcessedDelta.Text = $"+{added.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("en-US"))}";
+        var fade = new System.Windows.Media.Animation.DoubleAnimationUsingKeyFrames();
+        fade.KeyFrames.Add(new System.Windows.Media.Animation.LinearDoubleKeyFrame(1, TimeSpan.FromMilliseconds(120)));
+        fade.KeyFrames.Add(new System.Windows.Media.Animation.LinearDoubleKeyFrame(1, TimeSpan.FromMilliseconds(900)));
+        fade.KeyFrames.Add(new System.Windows.Media.Animation.LinearDoubleKeyFrame(0, TimeSpan.FromMilliseconds(1500)));
+        var rise = new System.Windows.Media.Animation.DoubleAnimation(6, -10, TimeSpan.FromMilliseconds(1500))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        ProcessedDelta.BeginAnimation(OpacityProperty, fade);
+        move.BeginAnimation(TranslateTransform.YProperty, rise);
+    }
+
+    // The green dot breathes slowly, like a live indicator; still when animations are off.
+    private void BreatheLiveDot()
+    {
+        if (!Animated)
+            return;
+        var grow = new System.Windows.Media.Animation.DoubleAnimation(1, 2.2, TimeSpan.FromMilliseconds(1600))
+        {
+            RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
+            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+        };
+        var fade = new System.Windows.Media.Animation.DoubleAnimation(0.45, 0, TimeSpan.FromMilliseconds(1600))
+        {
+            RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever
+        };
+        LiveHaloScale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
+        LiveHaloScale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+        LiveHalo.BeginAnimation(OpacityProperty, fade);
+    }
 
     private void RenderCredits()
     {

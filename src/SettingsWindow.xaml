@@ -431,10 +431,19 @@
        <TextBlock Text="Winky processes your files and runs its AI models locally. Download from link fetches the video or audio you request." Foreground="{DynamicResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,2,0,0"/>
       </StackPanel>
      </Border>
-     <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+     <Border x:Name="CommunityCard" Style="{StaticResource Card}" Margin="0,12,0,0">
       <StackPanel>
        <TextBlock Text="Winky community" FontWeight="SemiBold"/>
-       <TextBlock x:Name="PresenceStatus" Text="Community numbers are unavailable in this build." FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
+       <DockPanel Margin="0,4,0,0">
+        <Grid x:Name="LiveDot" Width="10" Height="10" Margin="1,2,10,0" VerticalAlignment="Center" Visibility="Collapsed">
+         <Ellipse x:Name="LiveHalo" Fill="#4ADE80" Opacity="0.35" RenderTransformOrigin="0.5,0.5">
+          <Ellipse.RenderTransform><ScaleTransform x:Name="LiveHaloScale"/></Ellipse.RenderTransform>
+         </Ellipse>
+         <Ellipse Fill="#4ADE80"/>
+        </Grid>
+        <TextBlock x:Name="PresenceStatus" Text="Community numbers are unavailable in this build." FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"
+                   RenderTransformOrigin="0,0.5"><TextBlock.RenderTransform><ScaleTransform/></TextBlock.RenderTransform></TextBlock>
+       </DockPanel>
        <StackPanel x:Name="ProcessedBlock" Visibility="Collapsed" Margin="0,10,0,0">
         <DockPanel>
          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -445,7 +454,16 @@
          </StackPanel>
          <TextBlock Text="Photos processed" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
         </DockPanel>
-        <TextBlock x:Name="ProcessedStatus" FontSize="28" FontWeight="SemiBold" Margin="0,2,0,0"/>
+        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+         <TextBlock x:Name="ProcessedStatus" FontSize="28" FontWeight="SemiBold" RenderTransformOrigin="0,0.6">
+          <TextBlock.RenderTransform><ScaleTransform/></TextBlock.RenderTransform>
+         </TextBlock>
+         <!-- "+N" that rises and fades when new photos arrive -->
+         <TextBlock x:Name="ProcessedDelta" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource AccentMark}"
+                    VerticalAlignment="Center" Margin="10,4,0,0" Opacity="0" IsHitTestVisible="False">
+          <TextBlock.RenderTransform><TranslateTransform/></TextBlock.RenderTransform>
+         </TextBlock>
+        </StackPanel>
        </StackPanel>
        <DockPanel Margin="0,8,0,0">
         <ToggleButton x:Name="PresenceSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}"

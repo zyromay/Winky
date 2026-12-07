@@ -11,7 +11,7 @@ const dataDir = process.env.DATA_DIR ?? join(process.cwd(), "data");
 const totalsFile = join(dataDir, "totals.json");
 const eventsFile = join(dataDir, "events.jsonl");
 
-const lifetimeMs = 90_000;
+const lifetimeMs = Number(process.env.PRESENCE_LIFETIME_MS ?? 90_000); // shorter only for local demos
 const sessionLimit = 20_000;
 const sessions = new Map();
 const presenceRoute = /^\/presence\/([0-9a-f]{32})$/;
