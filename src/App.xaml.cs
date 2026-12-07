@@ -15,6 +15,7 @@ public partial class App : Application
     private Overlay? overlay;
     private int? registeredId;
     private WheelTheme theme = WheelTheme.Load();
+    private readonly LivePresence presence = new();
     private SettingsWindow? settings;
     private string? notifiedFile;
     private PhotoshopShortcut? photoshopShortcut;
@@ -100,6 +101,7 @@ public partial class App : Application
             CheckForUpdates(manual: false);
         };
         updateTimer.Start();
+        presence.SetEnabled(theme.SharePresence);
         if (registeredId is null)
             tray.ShowBalloonTip(4000, "Winky", "This shortcut is already in use. Open Winky from the system tray.", Forms.ToolTipIcon.Info);
 
@@ -306,7 +308,7 @@ public partial class App : Application
 
         bool returnToOverlay = overlay?.IsVisible == true;
         overlay?.Hide();
-        settings = new SettingsWindow(theme, SaveSettings);
+        settings = new SettingsWindow(theme, SaveSettings, presence);
         try
         {
             if (settings.ShowDialog() == true)
@@ -353,6 +355,7 @@ public partial class App : Application
             registeredId = replacement;
         }
         theme = candidate;
+        presence.SetEnabled(theme.SharePresence);
         Upscaler.PreferCpu = candidate.UpscaleOnCpu;
         RefreshTrayIcon();
         return null;
@@ -411,6 +414,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        presence.Dispose();
         if (registeredId is int id && messages != null) UnregisterHotKey(messages.Handle, id);
         photoshopShortcut?.Dispose();
         messages?.Dispose();

@@ -33,7 +33,7 @@ public partial class SettingsWindow : Window
     private BitmapSource? lightBackdrop;
     private bool lightPreview;
 
-    internal SettingsWindow(WheelTheme theme, Func<WheelTheme, string?> saveSettings)
+    internal SettingsWindow(WheelTheme theme, Func<WheelTheme, string?> saveSettings, LivePresence? presence = null)
     {
         this.saveSettings = saveSettings;
         shortcut = theme.EffectiveShortcut;
@@ -47,6 +47,25 @@ public partial class SettingsWindow : Window
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         StartupSwitch.IsChecked = Startup.IsEnabled;
+        PresenceSwitch.IsChecked = theme.SharePresence;
+        PresenceSwitch.IsEnabled = presence?.IsConfigured == true;
+        if (presence is not null)
+        {
+            void ShowPresence()
+            {
+                PresenceStatus.Text = presence.Status;
+                var periods = new[] { PeriodHour, PeriodDay, PeriodMonth, PeriodAll };
+                string period = (string)(periods.FirstOrDefault(p => p.IsChecked == true) ?? PeriodAll).Tag;
+                long? photos = presence.Photos?.GetValueOrDefault(period);
+                ProcessedStatus.Text = photos?.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("en-US")) ?? "";
+                ProcessedBlock.Visibility = photos is null ? Visibility.Collapsed : Visibility.Visible;
+            }
+            foreach (var period in new[] { PeriodHour, PeriodDay, PeriodMonth, PeriodAll })
+                period.Checked += (_, _) => ShowPresence();
+            ShowPresence();
+            presence.Changed += ShowPresence;
+            Closed += (_, _) => presence.Changed -= ShowPresence;
+        }
         var version = typeof(SettingsWindow).Assembly.GetName().Version;
         VersionText.Text = AboutVersion.Text = $"Version {version?.ToString(3) ?? "1.0.0"}";
         AboutVersion.Text += " · Photo and video tools for Windows";
@@ -744,7 +763,7 @@ public partial class SettingsWindow : Window
             return;
         }
         string? error = saveSettings(new WheelTheme(FormatHex(background), FormatHex(accent), shortcut, upscaleOnCpu,
-            styles.Count > 0 ? styles.ToArray() : null, glassStrength, prismStrength));
+            styles.Count > 0 ? styles.ToArray() : null, glassStrength, prismStrength, PresenceSwitch.IsChecked == true));
         if (error is null)
             DialogResult = true;
         else

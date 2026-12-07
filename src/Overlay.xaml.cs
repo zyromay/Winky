@@ -94,6 +94,7 @@ public partial class Overlay : Window
     private const int ConvertTool = 4;
     private bool quietHint;
     private int activeTool = ConvertTool;
+    private int jobTool = ConvertTool;
     private int? toolWaitingForFile;
     private Uri? previewSource;
     private BitmapImage? pendingImage;
@@ -2177,6 +2178,7 @@ public partial class Overlay : Window
                 string destination = Converter.FreeName(candidate, targetForSource?.Invoke(source) ?? target, suffix);
                 await export(source, destination, cancellationToken);
                 saved++;
+                RecordProcessed(source, destination);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
             catch (Exception error) when (error is ConversionException or IOException or UnauthorizedAccessException)
@@ -3553,12 +3555,30 @@ public partial class Overlay : Window
             Hint.Text = DefaultHint;
     }
 
+    // Anonymous community count (only with consent, see LivePresence): the tool and the type of file, never its name.
+    private void RecordProcessed(string? source, string output)
+    {
+        string tool = jobTool switch
+        {
+            CompressTool => "compress",
+            DownloadTool => "download",
+            BackgroundTool => "background",
+            UpscaleTool => "upscale",
+            _ => "convert"
+        };
+        string kind = jobTool == DownloadTool
+            ? (System.IO.Path.GetExtension(output).Equals(".mp3", StringComparison.OrdinalIgnoreCase) ? "audio" : "video")
+            : source is not null && Converter.IsVideo(source) ? "video" : "photo";
+        LivePresence.Record(tool, kind);
+    }
+
     private async void RunJob(bool copy, string busyText, Func<System.Threading.Tasks.Task<(string Output, string Summary)>> work,
         CancellationTokenSource? cancellation = null, double? estimateSeconds = null, bool timedBar = false)
     {
         if (converting || (currentFile is null && !LinkDownloader.IsWebLink(previewSource)))
             return;
         converting = true;
+        jobTool = activeTool;
         UpdateInputActions();
         string? jobSource = currentFile ?? (LinkDownloader.IsWebLink(previewSource) ? LinkDownloader.SuggestedSource(previewSource!) : null);
         jobCancellation = cancellation;
@@ -3581,6 +3601,9 @@ public partial class Overlay : Window
         try
         {
             var (output, summary) = await work();
+            // A batch reports each saved file itself (ExportBatch); a single job counts here, once.
+            if (!Directory.Exists(output))
+                RecordProcessed(jobSource, output);
             lastOutput = output;
             lastOutputIsTemporary = copy;
             lastOutputSource = jobSource;

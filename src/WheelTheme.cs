@@ -13,7 +13,7 @@ internal sealed record SavedStyle(string Name, string Background, string Accent)
 // (The old GlassEnabled field in existing theme.json files is ignored: the glass is always on.)
 internal sealed record WheelTheme(string Background, string Accent, OpeningShortcut? Shortcut = null, bool UpscaleOnCpu = false,
     SavedStyle[]? Styles = null, double GlassStrength = WheelTheme.DefaultGlass,
-    double PrismStrength = WheelTheme.DefaultPrism)
+    double PrismStrength = WheelTheme.DefaultPrism, bool SharePresence = false)
 {
     internal const int MaxStyles = 8;
     // Glass strength (0–1), "Glass effect" slider in Settings.

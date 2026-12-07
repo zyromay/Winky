@@ -6,6 +6,30 @@
  WindowStartupLocation="CenterScreen" Background="{DynamicResource Canvas}" Foreground="{DynamicResource Ink}"
  FontFamily="Segoe UI" FontSize="14" PreviewKeyDown="CaptureShortcut" UseLayoutRounding="True">
  <Window.Resources>
+   <ControlTemplate x:Key="SwitchTemplate" TargetType="ToggleButton">
+    <Grid>
+     <Border x:Name="Track" CornerRadius="12" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="1"/>
+     <Ellipse x:Name="Knob" Width="16" Height="16" Margin="4,0" HorizontalAlignment="Left" Fill="{DynamicResource Muted}"/>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsChecked" Value="True">
+      <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentMark}"/>
+      <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentMark}"/>
+      <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+      <Setter TargetName="Knob" Property="Fill" Value="White"/>
+     </Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentMark}"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Knob" Property="Opacity" Value=".5"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate>
+   <Style x:Key="Switch" TargetType="ToggleButton">
+    <Setter Property="Width" Value="44"/>
+    <Setter Property="Height" Value="24"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Template" Value="{StaticResource SwitchTemplate}"/>
+   </Style>
   <Style TargetType="Button">
    <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
    <Setter Property="Background" Value="{DynamicResource Raised}"/>
@@ -50,6 +74,32 @@
         <Setter TargetName="Item" Property="Background" Value="{DynamicResource Selection}"/>
         <Setter TargetName="Mark" Property="Background" Value="{DynamicResource AccentMark}"/>
         <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+       </Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <!-- small pill choices (period of the processed-photos count) -->
+  <Style x:Key="Period" TargetType="RadioButton">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="GroupName" Value="Period"/>
+   <Setter Property="FontSize" Value="12.5"/>
+   <Setter Property="Margin" Value="6,0,0,0"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="RadioButton">
+      <Border x:Name="Pill" CornerRadius="9" Padding="10,4" Background="Transparent" BorderThickness="1" BorderBrush="{DynamicResource Line}">
+       <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Pill" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource AccentMark}"/></Trigger>
+       <Trigger Property="IsChecked" Value="True">
+        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Selection}"/>
+        <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource AccentMark}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
        </Trigger>
       </ControlTemplate.Triggers>
@@ -340,7 +390,7 @@
     <!-- GENERAL -->
     <StackPanel x:Name="GeneralPage" Visibility="Collapsed">
      <TextBlock Text="General" Style="{StaticResource H}"/>
-     <TextBlock Text="How Winky opens and where its AI tools run." Style="{StaticResource Sub}"/>
+     <TextBlock Text="Startup, AI processing and community numbers." Style="{StaticResource Sub}"/>
      <Border Style="{StaticResource Card}">
       <DockPanel>
        <Button x:Name="ChangeShortcut" DockPanel.Dock="Right" Content="Change" Margin="10,0,0,0" Click="BeginCapture"/>
@@ -353,27 +403,8 @@
      </Border>
      <Border Style="{StaticResource Card}" Margin="0,12,0,0">
       <DockPanel>
-       <ToggleButton x:Name="StartupSwitch" DockPanel.Dock="Right" Width="44" Height="24" Cursor="Hand" VerticalAlignment="Center"
-                     AutomationProperties.Name="Start Winky with Windows">
-        <ToggleButton.Template>
-         <ControlTemplate TargetType="ToggleButton">
-          <Grid>
-           <Border x:Name="Track" CornerRadius="12" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="1"/>
-           <Ellipse x:Name="Knob" Width="16" Height="16" Margin="4,0" HorizontalAlignment="Left" Fill="{DynamicResource Muted}"/>
-          </Grid>
-          <ControlTemplate.Triggers>
-           <Trigger Property="IsChecked" Value="True">
-            <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentMark}"/>
-            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentMark}"/>
-            <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
-            <Setter TargetName="Knob" Property="Fill" Value="White"/>
-           </Trigger>
-           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentMark}"/></Trigger>
-           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
-          </ControlTemplate.Triggers>
-         </ControlTemplate>
-        </ToggleButton.Template>
-       </ToggleButton>
+       <ToggleButton x:Name="StartupSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}"
+                     AutomationProperties.Name="Start Winky with Windows"/>
        <StackPanel VerticalAlignment="Center">
         <TextBlock Text="Start with Windows" FontWeight="SemiBold"/>
         <TextBlock Text="Winky waits in the tray, ready for the shortcut" Foreground="{DynamicResource Muted}" FontSize="12.5"/>
@@ -396,8 +427,32 @@
      </Border>
      <Border Style="{StaticResource Card}" Margin="0,12,0,0">
       <StackPanel>
-       <TextBlock Text="Everything stays on your PC" FontWeight="SemiBold"/>
-       <TextBlock Text="Photos, videos and AI models never leave this computer. Only Download from link goes online, to fetch the file you paste." Foreground="{DynamicResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,2,0,0"/>
+       <TextBlock Text="File processing stays on your PC" FontWeight="SemiBold"/>
+       <TextBlock Text="Winky processes your files and runs its AI models locally. Download from link fetches the video or audio you request." Foreground="{DynamicResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,2,0,0"/>
+      </StackPanel>
+     </Border>
+     <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+      <StackPanel>
+       <TextBlock Text="Winky community" FontWeight="SemiBold"/>
+       <TextBlock x:Name="PresenceStatus" Text="Community numbers are unavailable in this build." FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
+       <StackPanel x:Name="ProcessedBlock" Visibility="Collapsed" Margin="0,10,0,0">
+        <DockPanel>
+         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <RadioButton x:Name="PeriodHour" Style="{StaticResource Period}" Content="1 h" Tag="hour" AutomationProperties.Name="Last hour"/>
+          <RadioButton x:Name="PeriodDay" Style="{StaticResource Period}" Content="24 h" Tag="day" AutomationProperties.Name="Last 24 hours"/>
+          <RadioButton x:Name="PeriodMonth" Style="{StaticResource Period}" Content="30 d" Tag="month" AutomationProperties.Name="Last 30 days"/>
+          <RadioButton x:Name="PeriodAll" Style="{StaticResource Period}" Content="All time" Tag="all" IsChecked="True" AutomationProperties.Name="All time"/>
+         </StackPanel>
+         <TextBlock Text="Photos processed" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+        </DockPanel>
+        <TextBlock x:Name="ProcessedStatus" FontSize="28" FontWeight="SemiBold" Margin="0,2,0,0"/>
+       </StackPanel>
+       <DockPanel Margin="0,8,0,0">
+        <ToggleButton x:Name="PresenceSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}"
+                      Margin="12,0,0,0" AutomationProperties.Name="Share anonymous usage"/>
+        <TextBlock Text="Share anonymous usage" TextWrapping="Wrap" VerticalAlignment="Center"/>
+       </DockPanel>
+       <TextBlock Text="Counts the copies that are running and the files processed. Every 30 seconds Winky sends a temporary session code. After each file it sends only the tool and the type, for example &quot;Upscaling · photo&quot;. File names, files and account details never leave your PC." Foreground="{DynamicResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,6,0,0"/>
       </StackPanel>
      </Border>
     </StackPanel>
