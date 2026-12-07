@@ -7,7 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 
-namespace LucaUtils;
+namespace Winky;
 
 // Signals the palette sends to the tour.
 internal enum TutorialMoment { Shown, Hidden, FilesAdded, ToolOpened, ResultReady }

@@ -4,14 +4,14 @@
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <RootNamespace>LucaUtils</RootNamespace>
-    <AssemblyName>LucaUtils.Core</AssemblyName>
+    <RootNamespace>Winky</RootNamespace>
+    <AssemblyName>Winky.Core</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
     <!-- Only the .NET API: the native library (DirectML) is brought by the app. -->
     <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.24.4" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="LucaUtils" />
+    <InternalsVisibleTo Include="Winky" />
   </ItemGroup>
 </Project>

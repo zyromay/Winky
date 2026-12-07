@@ -5,7 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.ML.OnnxRuntime.Tensors;
 
-namespace LucaUtils;
+namespace Winky;
 
 internal readonly record struct Cutout(string Output, PixelSize Size, bool OnGpu, int Left, int Top);
 

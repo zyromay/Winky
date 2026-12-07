@@ -6,7 +6,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace LucaUtils;
+namespace Winky;
 
 // External programs (FFmpeg, ffprobe, yt-dlp, Node): where to find them and how to start them.
 internal static class ExternalTools

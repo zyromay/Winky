@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace LucaUtils;
+namespace Winky;
 
 // Reading, writing and resizing photos, the only part of the AI engines that depends on the platform
 // (WIC/WPF on Windows). Pixels always travel as 8-bit BGRA, non-premultiplied alpha.

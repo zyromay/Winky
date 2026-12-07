@@ -12,7 +12,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
-using LucaUtils;
+using Winky;
 
 namespace WinkySetup;
 
@@ -48,6 +48,9 @@ public partial class SetupWindow : Window
         VersionText.Text = "Version " + Installer.Version;
         FolderRun.Text = folder;
         RunningNote.Visibility = Installer.IsWinkyRunning() ? Visibility.Visible : Visibility.Collapsed;
+        // The Photoshop option only appears where Creative Cloud is installed.
+        PhotoshopOption.Visibility = Installer.PluginInstaller is null ? Visibility.Collapsed : Visibility.Visible;
+        PhotoshopOption.IsChecked = Installer.PluginInstaller is not null;
         if (Installer.SavedShortcut() is { } saved && new OpeningShortcut(saved.Modifiers, saved.Key) is { IsValid: true } previous)
             shortcut = savedShortcut = previous;
         if (File.Exists(Path.Combine(folder, "ffmpeg.exe")) && File.Exists(Path.Combine(folder, "yt-dlp.exe")))
@@ -223,6 +226,7 @@ public partial class SetupWindow : Window
         installing = true;
         ShowPage(Page.Install);
         bool tools = ToolsOption.IsChecked == true, startup = StartupOption.IsChecked == true, desktop = DesktopOption.IsChecked == true;
+        bool photoshop = PhotoshopOption.IsChecked == true && PhotoshopOption.Visibility == Visibility.Visible;
         try
         {
             SetProgress("Closing Winky", 0);
@@ -237,12 +241,27 @@ public partial class SetupWindow : Window
                 var download = new Progress<Installer.ToolProgress>(step => SetProgress(step.Text, extractShare + step.Fraction * (1 - extractShare)));
                 toolFailures = await Installer.InstallVideoTools(folder, download, cancel.Token);
             }
+            var plugin = Installer.PluginResult.Installed;
+            if (photoshop)
+            {
+                SetProgress("Adding the Photoshop plugin", .97);
+                plugin = await Installer.InstallPhotoshopPlugin(folder);
+            }
             SetProgress("Done", 1);
             installing = false;
+            var notes = new List<string>();
             if (toolFailures.Count > 0)
+                notes.Add($"{string.Join(" and ", toolFailures)} couldn't be downloaded. Winky works without them, " +
+                    "but video, WebP/AVIF and Download from link need them. Run setup again to retry.");
+            if (plugin == Installer.PluginResult.ConfirmInCreativeCloud)
+                notes.Add("Photoshop plugin: confirm the install in the Creative Cloud window (sign in if asked).");
+            else if (plugin == Installer.PluginResult.Failed)
+                notes.Add($"The Photoshop plugin couldn't be added. Double-click Winky-Photoshop.ccx in {folder} to install it.");
+            if (notes.Count > 0)
             {
-                ToolsWarning.Text = $"{string.Join(" and ", toolFailures)} couldn't be downloaded. Winky works without them, " +
-                    "but video, WebP/AVIF and Download from link need them. Run setup again to retry.";
+                ToolsWarning.Text = string.Join("\n\n", notes);
+                // Confirming in Creative Cloud is a next step, not a failure: red only when something is missing.
+                ToolsWarning.Foreground = (Brush)FindResource(toolFailures.Count > 0 || plugin == Installer.PluginResult.Failed ? "Bad" : "Cream");
                 ToolsWarning.Visibility = Visibility.Visible;
             }
             await Task.Delay(500);

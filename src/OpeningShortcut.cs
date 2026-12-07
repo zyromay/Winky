@@ -2,7 +2,7 @@
 using System.Collections.Generic;
 using System.Windows.Input;
 
-namespace LucaUtils;
+namespace Winky;
 
 internal sealed record OpeningShortcut(uint Modifiers, uint VirtualKey)
 {

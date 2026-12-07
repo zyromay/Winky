@@ -17,8 +17,8 @@ namespace WinkySetup;
 // What the setup does on disk and in the registry, without UI. Everything for the current user (no administrator).
 internal static class Installer
 {
-    internal const string AppExe = "LucaUtils.exe";
-    internal const string ProcessName = "LucaUtils";
+    internal const string AppExe = "Winky.exe";
+    internal const string ProcessName = "Winky";
     internal const string UninstallExe = "Winky-Uninstall.exe";
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Winky";
@@ -124,6 +124,15 @@ internal static class Installer
         uninstall.SetValue("URLInfoAbout", "https://github.com/zyromay/Winky");
         uninstall.SetValue("NoModify", 1, RegistryValueKind.DWord);
         uninstall.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+        uninstall.SetValue("EstimatedSize", (int)Math.Min(int.MaxValue, sizeKb), RegistryValueKind.DWord);
+    }
+
+    // Quiet update: autostart, shortcuts and icons stay as the user left them; only the version shown in Windows changes.
+    internal static void RefreshVersion(string folder)
+    {
+        long sizeKb = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Sum(file => new FileInfo(file).Length) / 1024;
+        using var uninstall = Registry.CurrentUser.CreateSubKey(UninstallKey);
+        uninstall.SetValue("DisplayVersion", Version);
         uninstall.SetValue("EstimatedSize", (int)Math.Min(int.MaxValue, sizeKb), RegistryValueKind.DWord);
     }
 
@@ -261,6 +270,66 @@ internal static class Installer
         }
     }
 
+    // ---- Photoshop plugin ----
+
+    internal enum PluginResult { Installed, ConfirmInCreativeCloud, Failed }
+
+    // Creative Cloud's plugin installer (UPIA). The setup may run as a 32-bit process: CommonProgramW6432 is the real folder.
+    internal static string PluginInstaller
+    {
+        get
+        {
+            string common = Environment.GetEnvironmentVariable("CommonProgramW6432")
+                ?? Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles);
+            string path = Path.Combine(common, @"Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe");
+            return File.Exists(path) ? path : null;
+        }
+    }
+
+    // Silent install works when the Creative Cloud app is signed in (otherwise UPIA answers -631).
+    // If it doesn't, the plugin is opened as with a double-click: Creative Cloud shows its own install window.
+    internal static async Task<PluginResult> InstallPhotoshopPlugin(string folder)
+    {
+        string plugin = Path.Combine(folder, "Winky-Photoshop.ccx");
+        if (PluginInstaller is not string upia || !File.Exists(plugin))
+            return PluginResult.Failed;
+        try
+        {
+            string output = await Task.Run(() =>
+            {
+                var start = new ProcessStartInfo(upia, $"/install \"{plugin}\"")
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                using var process = Process.Start(start);
+                var text = process.StandardOutput.ReadToEndAsync();
+                if (!process.WaitForExit(90_000))
+                {
+                    try { process.Kill(); } catch (InvalidOperationException) { }
+                    return "";
+                }
+                return text.Result;
+            });
+            if (Regex.IsMatch(output, @"success", RegexOptions.IgnoreCase) && !Regex.IsMatch(output, @"Failed to install"))
+                return PluginResult.Installed;
+            Log(new InvalidOperationException("Photoshop plugin: " + output.Trim()));
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Log(error);
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo(plugin) { UseShellExecute = true })?.Dispose();
+            return PluginResult.ConfirmInCreativeCloud;
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Log(error);
+            return PluginResult.Failed;
+        }
+    }
+
     internal static void Log(Exception error)
     {
         try
@@ -274,7 +343,7 @@ internal static class Installer
     internal static (uint Modifiers, uint Key)? SavedShortcut()
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        foreach (string folder in new[] { "Winky", "LucaUtils" })
+        foreach (string folder in new[] { "Winky" })
         {
             try
             {

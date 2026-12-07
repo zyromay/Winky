@@ -3,7 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Windows.Media;
 
-namespace LucaUtils;
+namespace Winky;
 
 // A style saved by the style creator in Settings: name, background and accent in HEX.
 internal sealed record SavedStyle(string Name, string Background, string Accent);

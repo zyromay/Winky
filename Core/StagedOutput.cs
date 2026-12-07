@@ -2,7 +2,7 @@
 using System.IO;
 using System.Threading;
 
-namespace LucaUtils;
+namespace Winky;
 
 internal sealed class StagedOutput : IDisposable
 {
@@ -15,7 +15,7 @@ internal sealed class StagedOutput : IDisposable
         if (string.Equals(this.destination, System.IO.Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase))
             throw new ConversionException("Choose a different name from the original.");
         Path = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(this.destination)!,
-            $".lucautils-{Guid.NewGuid():N}.{extension}");
+            $".winky-{Guid.NewGuid():N}.{extension}");
     }
 
     public long GetSize() => ExternalTools.Weight(Path) is > 0 and long size

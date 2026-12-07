@@ -6,7 +6,7 @@ Brings a **Remove background** result from Winky into Photoshop as the full phot
 
 Double-click `Winky-Photoshop.ccx` in the Winky install folder (`%LOCALAPPDATA%\Programs\Winky`) and confirm in Creative Cloud. Then open **Plugins → Winky** in Photoshop 25.0 or later.
 
-If you had the old **LucaUtils** plugin, remove it from Creative Cloud (Manage plugins): Winky 1.0 and later only talk to the Winky plugin.
+If you had an older pre-release plugin, remove it from Creative Cloud (Manage plugins): Winky 1.0 and later only talk to the Winky plugin.
 
 ## Use
 

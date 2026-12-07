@@ -1,7 +1,7 @@
 # Winky · Third-party notices
 
 Winky runs entirely on your PC. It is built on the projects below. Thank you to their authors.
-This file is copied next to `LucaUtils.exe`. The same list is in **Settings → About & credits**.
+This file is copied next to `Winky.exe`. The same list is in **Settings → About & credits**.
 
 ## AI models
 

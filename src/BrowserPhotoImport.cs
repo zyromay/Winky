@@ -13,7 +13,7 @@ using System.Windows;
 using System.Windows.Media.Imaging;
 using IDataObject = System.Windows.IDataObject;
 
-namespace LucaUtils;
+namespace Winky;
 
 internal sealed record BrowserPhotoImport(Uri? Address, BitmapSource? Bitmap, byte[]? FileContents = null)
 {

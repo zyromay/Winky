@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 
-namespace LucaUtils;
+namespace Winky;
 
 internal readonly record struct Upscale(string Output, PixelSize Size, bool OnGpu);
 
@@ -48,6 +48,36 @@ internal static class Upscaler
         };
         return (int)Math.Ceiling(1 + megapixels * perMegapixel + megapixels * factor * factor * 0.06);
     }
+
+    // Opens the model while options and destination are chosen (as Remove background does), so after the click
+    // only the work is left. On the GPU the first run of a tile shape also compiles shaders: one blank tile does it now.
+    public static Task Warm(UpscaleModel model, CancellationToken cancellationToken) => Task.Run(async () =>
+    {
+        try { await AiSession.Gate.WaitAsync(cancellationToken); }
+        catch (OperationCanceledException) { return; }
+        try
+        {
+            var (file, inputName, core, margin) = Models[(int)model];
+            if (AiSession.IsLoaded(file) || cancellationToken.IsCancellationRequested)
+                return;
+            AiSession.Prepare(file);
+            if (AiSession.OnGpu && !cancellationToken.IsCancellationRequested)
+            {
+                int tile = core + 2 * margin;
+                using var warm = AiSession.Run(inputName, new DenseTensor<float>(new[] { 1, 3, tile, tile }));
+            }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // Only a head start: the real job opens the model again and reports any error.
+            System.Diagnostics.Debug.WriteLine(error);
+        }
+        finally
+        {
+            AiSession.Done();
+            AiSession.Gate.Release();
+        }
+    });
 
     // Progress: from 0 to 1 while enlarging, then 1 while saving.
     public static Task<Upscale> UpscaleAsync(string source, int factor, string target, string destination, UpscaleModel model,

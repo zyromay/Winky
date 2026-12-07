@@ -174,8 +174,14 @@
 
     <!-- 3 · Options -->
     <StackPanel x:Name="OptionsPage" Visibility="Collapsed">
+     <!-- Four options must fit the fixed window height: rows a little tighter than elsewhere. -->
+     <StackPanel.Resources>
+      <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+       <Setter Property="Margin" Value="0,0,0,7"/>
+      </Style>
+     </StackPanel.Resources>
      <TextBlock Style="{StaticResource H1}" Text="A few options"/>
-     <TextBlock Style="{StaticResource Lead}" Text="You can change these later." Margin="0,0,0,22"/>
+     <TextBlock Style="{StaticResource Lead}" Text="You can change these later." Margin="0,0,0,8"/>
      <CheckBox x:Name="StartupOption" IsChecked="True">
       <StackPanel><TextBlock Text="Start Winky when I sign in" FontWeight="SemiBold"/>
        <TextBlock Style="{StaticResource Lead}" FontSize="12.5" Text="It waits quietly in the system tray, so the shortcut always works."/></StackPanel>
@@ -184,6 +190,11 @@
       <StackPanel><TextBlock Text="Install video tools (FFmpeg and yt-dlp)" FontWeight="SemiBold"/>
        <TextBlock x:Name="ToolsNote" Style="{StaticResource Lead}" FontSize="12.5"
                   Text="Needed for video, WebP and AVIF, and Download from link. About 120 MB from the official sources, checked before use."/></StackPanel>
+     </CheckBox>
+     <CheckBox x:Name="PhotoshopOption" IsChecked="True" Visibility="Collapsed">
+      <StackPanel><TextBlock Text="Add the Photoshop plugin" FontWeight="SemiBold"/>
+       <TextBlock Style="{StaticResource Lead}" FontSize="12.5"
+                  Text="Remove background results land in Photoshop with an editable mask."/></StackPanel>
      </CheckBox>
      <CheckBox x:Name="DesktopOption" IsChecked="False">
       <StackPanel><TextBlock Text="Add a desktop icon" FontWeight="SemiBold"/>

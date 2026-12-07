@@ -1,22 +1,25 @@
 using System;
 using System.Globalization;
 
-namespace LucaUtils;
+namespace Winky;
 
 // Command-line options, used by the setup:
 //   --background            start with Windows: only the tray icon, no palette
 //   --tutorial              opens the palette with the tour (last setup page, or "Quick tour")
 //   --shortcut=<mod>,<vk>   shortcut chosen in the setup (RegisterHotKey modifiers + virtual key)
-internal sealed record StartupOptions(bool Background, bool Tutorial, OpeningShortcut? Shortcut)
+//   --updated               started by a quiet update: only the tray icon and a short notice
+internal sealed record StartupOptions(bool Background, bool Tutorial, OpeningShortcut? Shortcut, bool Updated = false)
 {
     internal static StartupOptions Parse(string[] args)
     {
-        bool background = false, tutorial = false;
+        bool background = false, tutorial = false, updated = false;
         OpeningShortcut? shortcut = null;
         foreach (string arg in args)
         {
             if (arg.Equals("--background", StringComparison.OrdinalIgnoreCase))
                 background = true;
+            else if (arg.Equals("--updated", StringComparison.OrdinalIgnoreCase))
+                updated = background = true;
             else if (arg.Equals("--tutorial", StringComparison.OrdinalIgnoreCase))
                 tutorial = true;
             else if (arg.StartsWith("--shortcut=", StringComparison.OrdinalIgnoreCase))
@@ -28,6 +31,6 @@ internal sealed record StartupOptions(bool Background, bool Tutorial, OpeningSho
                     shortcut = new OpeningShortcut(modifiers, key);
             }
         }
-        return new StartupOptions(background, tutorial, shortcut is { IsValid: true } ? shortcut : null);
+        return new StartupOptions(background, tutorial, shortcut is { IsValid: true } ? shortcut : null, updated);
     }
 }

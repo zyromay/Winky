@@ -16,7 +16,7 @@ using System.Xml;
 using SharpVectors.Converters;
 using SharpVectors.Renderers.Wpf;
 
-namespace LucaUtils;
+namespace Winky;
 
 // ConversionException and PixelSize live in Core/FileKinds.cs.
 
@@ -587,6 +587,52 @@ internal static class Converter
         return new VideoInfo(new PixelSize(width.GetInt32(), height.GetInt32()), duration);
     }
 
+    // Convert only changes the container when the tracks already fit it (H.264 + AAC into MP4/MOV, the usual MOV ↔ MP4):
+    // the tracks are copied as they are. Seconds instead of minutes, and no quality lost to re-encoding.
+    // Compress always re-encodes, since getting smaller is the point.
+    public static async Task<bool> CanRemuxAsync(string source, string target, CancellationToken cancellationToken = default)
+    {
+        if (target is not ("mp4" or "mov") || KindOf(source) is not ("mp4" or "m4v" or "mov" or "mkv"))
+            return false;
+        var (code, output, _) = await Run(FindTool("ffprobe.exe"), new[] { "-v", "error",
+            "-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height:stream_disposition=attached_pic",
+            "-of", "json", Path.GetFullPath(source) }, cancellationToken).ConfigureAwait(false);
+        if (code != 0)
+            return false;
+        try
+        {
+            using var probe = JsonDocument.Parse(output);
+            if (!probe.RootElement.TryGetProperty("streams", out var streams))
+                return false;
+            JsonElement? video = null, audio = null;
+            foreach (var stream in streams.EnumerateArray())
+            {
+                string? type = stream.TryGetProperty("codec_type", out var value) ? value.GetString() : null;
+                bool picture = stream.TryGetProperty("disposition", out var disposition)
+                    && disposition.TryGetProperty("attached_pic", out var attached) && attached.GetInt32() == 1;
+                if (type == "video" && !picture)
+                    video ??= stream;
+                else if (type == "audio")
+                    audio ??= stream;
+            }
+            static string? Text(JsonElement? stream, string key) =>
+                stream is JsonElement element && element.TryGetProperty(key, out var value) ? value.GetString() : null;
+            static int Number(JsonElement? stream, string key) =>
+                stream is JsonElement element && element.TryGetProperty(key, out var value) && value.TryGetInt32(out int number) ? number : 1;
+            return Text(video, "codec_name") == "h264" && Text(video, "pix_fmt") is "yuv420p" or "yuvj420p"
+                && Number(video, "width") % 2 == 0 && Number(video, "height") % 2 == 0
+                && (audio is null || Text(audio, "codec_name") == "aac");
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string[] RemuxArguments(string source, string output) => new[] { "-hide_banner", "-loglevel", "error",
+        "-nostdin", "-n", "-xerror", "-nostats", "-progress", "pipe:1", "-i", source, "-map", "0:V:0", "-map", "0:a:0?",
+        "-c", "copy", "-movflags", "+faststart", output };
+
     private static double? ProbeDuration(JsonElement entries) =>
         entries.TryGetProperty("duration", out var value)
         && double.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds)
@@ -603,13 +649,15 @@ internal static class Converter
             throw new ConversionException("Choose a different name from the original.");
 
         long before = Weight(source) ?? throw new ConversionException("Video missing. Add it again.");
-        string temporary = Path.Combine(Path.GetDirectoryName(output)!, $".lucautils-{Guid.NewGuid():N}.{target}");
+        string temporary = Path.Combine(Path.GetDirectoryName(output)!, $".winky-{Guid.NewGuid():N}.{target}");
         try
         {
             var info = await ProbeVideoAsync(source, cancellationToken).ConfigureAwait(false);
+            bool remux = !compress && await CanRemuxAsync(source, target, cancellationToken).ConfigureAwait(false);
             int lastPercent = -1;
             bool wroteVideoFrames = false;
-            var (code, _, errors) = await Run(FindTool("ffmpeg.exe"), VideoArguments(source, temporary, target, quality),
+            var (code, _, errors) = await Run(FindTool("ffmpeg.exe"),
+                remux ? RemuxArguments(source, temporary) : VideoArguments(source, temporary, target, quality),
                 cancellationToken, line =>
                 {
                     const string framesKey = "frame=";
@@ -657,8 +705,11 @@ internal static class Converter
     }, cancellationToken);
 
     public static async Task<VideoSizeEstimate?> EstimateVideoAsync(string source, string target, VideoQuality quality,
-        VideoInfo info, CancellationToken cancellationToken)
+        VideoInfo info, CancellationToken cancellationToken, bool compress = true)
     {
+        // Tracks copied as they are: about the original's size.
+        if (!compress && await CanRemuxAsync(source, target, cancellationToken).ConfigureAwait(false) && Weight(source) is long same)
+            return new VideoSizeEstimate(same, same, same);
         if (info.DurationSeconds is not double duration)
             return null;
 

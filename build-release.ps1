@@ -24,7 +24,7 @@ function Invoke-Step([string]$label, [scriptblock]$command) {
 }
 
 Invoke-Step "Publishing Winky (self-contained, win-x64)" {
-    & $dotnet publish (Join-Path $root "LucaUtils.csproj") -c Release -r win-x64 --self-contained true `
+    & $dotnet publish (Join-Path $root "Winky.csproj") -c Release -r win-x64 --self-contained true `
         -p:DebugType=None -p:Version=$Version -o $app -nologo -v q
 }
 Copy-Item (Join-Path $root "THIRD-PARTY-NOTICES.md") $app

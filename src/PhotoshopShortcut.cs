@@ -6,7 +6,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
 
-namespace LucaUtils;
+namespace Winky;
 
 internal sealed class PhotoshopShortcut : IDisposable
 {

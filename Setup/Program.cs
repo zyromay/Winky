@@ -25,6 +25,9 @@ internal static class Program
             return Uninstaller.Run(args);
         if (Process.GetProcessesByName(Process.GetCurrentProcess().ProcessName).Length > 1)
             return 0;
+        // --update: started by Winky for a downloaded update. Without an installed copy it falls back to the full setup.
+        if (args.Contains("--update") && QuietUpdate.CanUpdate)
+            return app.Run(new QuietUpdate());
         return app.Run(new SetupWindow());
     }
 
@@ -35,7 +38,7 @@ internal static class Program
             Installer.Extract(folder, new Progress<double>(), CancellationToken.None);
             string[] required =
             {
-                Installer.AppExe, "LucaUtils.dll", "LucaUtils.Core.dll", Installer.UninstallExe,
+                Installer.AppExe, "Winky.dll", "Winky.Core.dll", Installer.UninstallExe,
                 @"Models\BiRefNet-lite.onnx", @"Models\ScaleAI_PLKSR-lite_x4.onnx", @"Models\ScaleAI_PLKSR-3M_x4.onnx",
                 @"Assets\sample-photo.jpg", "THIRD-PARTY-NOTICES.md", "LICENSE.txt", "Winky-Photoshop.ccx"
             };
@@ -81,6 +84,38 @@ internal static class Program
         window.GoTo(3); window.SetProgress("Downloading FFmpeg · 48 of 114 MB", .52); Shot("4-install");
         window.GoTo(4); Shot("5-done");
         window.Close();
+
+        var update = new QuietUpdate { PreviewOnly = true, Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false,
+                                       WindowStartupLocation = WindowStartupLocation.Manual };
+        update.Show();
+        void UpdateShot(string name)
+        {
+            for (int i = 0; i < 20; i++)
+                app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+            Thread.Sleep(200);
+            var root = (FrameworkElement)update.Content;
+            root.Measure(new Size(380, double.PositiveInfinity));
+            root.Arrange(new Rect(0, 0, 380, root.DesiredSize.Height));
+            root.UpdateLayout();
+            var bitmap = new RenderTargetBitmap((int)root.ActualWidth * 2, (int)root.ActualHeight * 2, 192, 192, PixelFormats.Pbgra32);
+            bitmap.Render(root);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var file = File.Create(Path.Combine(folder, name + ".png"));
+            encoder.Save(file);
+        }
+        // update-NN: the quiet update at 0..100% (frames for videos).
+        string heading = $"Updating Winky to {Installer.Version}";
+        for (int step = 0; step <= 20; step++)
+        {
+            double value = step / 20.0;
+            if (step == 20)
+                update.SetProgress($"Winky {Installer.Version} is ready", "Starting Winky…", 1);
+            else
+                update.SetProgress(heading, step == 0 ? "Closing Winky…" : "Replacing the app files…", value);
+            UpdateShot($"update-{step:D2}");
+        }
+        update.Close();
         return 0;
     }
 }

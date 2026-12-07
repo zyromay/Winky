@@ -4,7 +4,7 @@ using System.Threading;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 
-namespace LucaUtils;
+namespace Winky;
 
 // ONNX models shared by Upscaling and Remove background: GPU (DirectML), with automatic fallback to the CPU.
 // One model open at a time (video memory, 6 GB on a 1660 Ti, isn't enough to keep them all),

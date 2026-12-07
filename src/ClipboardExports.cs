@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace LucaUtils;
+namespace Winky;
 
 internal static class ClipboardExports
 {

@@ -4,7 +4,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace LucaUtils;
+namespace Winky;
 
 // Winky's Gloss icon drawn as vectors, with the theme colors.
 // With the Winky theme (#C77BFF on #190D26) it recreates the colors of the approved file

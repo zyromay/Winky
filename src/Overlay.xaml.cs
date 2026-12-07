@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -19,7 +19,7 @@ using System.Threading.Tasks;
 using System.Windows.Shapes;
 using Forms = System.Windows.Forms;
 
-namespace LucaUtils;
+namespace Winky;
 
 public partial class Overlay : Window
 {
@@ -423,6 +423,223 @@ public partial class Overlay : Window
     }
 
     internal event Action? SettingsRequested;
+    // Update icon: always in the palette bar. Click to check; a dot means a new version, click to download it;
+    // once downloaded the icon fills and the note asks before installing.
+    internal event Action? UpdateClicked;
+    internal event Action? UpdateInstallRequested;
+    private UpdateStage updateStage;
+    private Version? updateVersion;
+    private double updateProgress;
+    private bool updateNoteOpen;
+    private System.Windows.Threading.DispatcherTimer? updateNoteTimer;
+
+    internal void ShowUpdate(UpdateStage stage, Version version, double progress)
+    {
+        bool changed = stage != updateStage;
+        bool pop = changed && stage is UpdateStage.Available or UpdateStage.Ready;
+        updateStage = stage;
+        updateVersion = version;
+        updateProgress = progress;
+
+        bool ready = stage == UpdateStage.Ready;
+        UpdateFill.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        UpdateRing.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        UpdateArrow.SetResourceReference(Shape.StrokeProperty, ready ? "AccentInk" : "WheelInk");
+        UpdateDot.Visibility = stage == UpdateStage.Available ? Visibility.Visible : Visibility.Collapsed;
+        bool busy = stage is UpdateStage.Checking or UpdateStage.Downloading;
+        UpdateArc.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        UpdateArc.Data = ArcGeometry(stage == UpdateStage.Checking ? 0.28 : Math.Max(0.02, progress));
+        if (changed)
+        {
+            UpdateArcSpin.BeginAnimation(RotateTransform.AngleProperty,
+                stage == UpdateStage.Checking && SystemParameters.ClientAreaAnimation
+                    ? new DoubleAnimation(0, 360, TimeSpan.FromSeconds(0.9)) { RepeatBehavior = RepeatBehavior.Forever }
+                    : null);
+        }
+
+        string tip = stage switch
+        {
+            UpdateStage.Checking => "Checking for updates…",
+            UpdateStage.Available => $"Winky {version} is available: click to download it",
+            UpdateStage.Downloading => $"Downloading Winky {version} · {progress:0%}",
+            UpdateStage.Ready => $"Winky {version} is downloaded: click to install it",
+            _ => $"Winky {version} · Check for updates",
+        };
+        UpdateButton.ToolTip = tip;
+        AutomationProperties.SetName(UpdateButton, tip);
+
+        (string title, string detail) = stage switch
+        {
+            UpdateStage.Checking => ("Checking for updates…", $"You have Winky {version}."),
+            UpdateStage.UpToDate => ("You're up to date", $"Winky {version} is the latest version."),
+            UpdateStage.Failed => ("Couldn't check for updates", "Check your connection and try again."),
+            UpdateStage.Available => ($"Winky {version} is available", $"You have {Updater.Current}. Download it now, install when you want."),
+            UpdateStage.Downloading => ($"Downloading Winky {version}", $"{progress:0%} · You can keep working."),
+            UpdateStage.Ready => ($"Winky {version} is ready", "Install now? Winky restarts in a few seconds. Shortcut and styles stay."),
+            _ => ("", ""),
+        };
+        UpdateNoteTitle.Text = title;
+        UpdateNoteDetail.Text = detail;
+        UpdateNoteTrack.Visibility = stage == UpdateStage.Downloading ? Visibility.Visible : Visibility.Collapsed;
+        UpdateNoteBarScale.ScaleX = progress;
+        UpdateNoteActions.Visibility = stage is UpdateStage.Available or UpdateStage.Ready ? Visibility.Visible : Visibility.Collapsed;
+        UpdateNotePrimary.Content = ready ? "Install now" : "Download";
+        // A finished download is worth telling even if the popup was closed meanwhile.
+        if (changed && ready)
+            updateNoteOpen = true;
+        bool opening = SetUpdateNoteVisible(updateNoteOpen && stage != UpdateStage.None);
+        if (changed || opening)
+            RestartUpdateNoteTimer();
+
+        if (pop && SystemParameters.ClientAreaAnimation)
+        {
+            var bounce = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(520) };
+            bounce.KeyFrames.Add(new EasingDoubleKeyFrame(0.4, KeyTime.FromPercent(0)));
+            bounce.KeyFrames.Add(new EasingDoubleKeyFrame(1.18, KeyTime.FromPercent(0.55), new CubicEase { EasingMode = EasingMode.EaseOut }));
+            bounce.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromPercent(1), new CubicEase { EasingMode = EasingMode.EaseInOut }));
+            UpdateBadgeScale.BeginAnimation(ScaleTransform.ScaleXProperty, bounce);
+            UpdateBadgeScale.BeginAnimation(ScaleTransform.ScaleYProperty, bounce);
+        }
+    }
+
+    // A one-off message in the update popup (for example a failed download).
+    internal void ShowUpdateNote(string title, string detail)
+    {
+        updateNoteOpen = true;
+        UpdateNoteTitle.Text = title;
+        UpdateNoteDetail.Text = detail;
+        SetUpdateNoteVisible(true);
+        RestartUpdateNoteTimer();
+    }
+
+    // The popup floats above the palette, pointing at the icon; true when it has just opened.
+    private bool SetUpdateNoteVisible(bool show)
+    {
+        bool shown = UpdateNote.Visibility == Visibility.Visible;
+        if (show == shown)
+            return false;
+        if (!show)
+        {
+            updateNoteTimer?.Stop();
+            UpdateNote.Visibility = Visibility.Collapsed;
+            return false;
+        }
+        UpdateNote.Visibility = Visibility.Visible;
+        PlaceUpdateNote();
+        if (SystemParameters.ClientAreaAnimation)
+        {
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var grow = new DoubleAnimation(0.9, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease };
+            UpdateNoteScale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
+            UpdateNoteScale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+            UpdateNote.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
+        }
+        return true;
+    }
+
+    private void PlaceUpdateNote()
+    {
+        if (UpdateNote.Visibility != Visibility.Visible || !UpdateButton.IsVisible || UpdateLayer.ActualWidth == 0)
+            return;
+        // Above the palette, so it never covers the files or the tools; below only when the screen edge leaves no room.
+        // Right edge lined up with the palette, arrow tip resting on the palette's top edge.
+        var iconTop = UpdateButton.TranslatePoint(new Point(UpdateButton.ActualWidth / 2, 0), UpdateLayer);
+        var iconBottom = UpdateButton.TranslatePoint(new Point(UpdateButton.ActualWidth / 2, UpdateButton.ActualHeight), UpdateLayer);
+        var face = PaletteFace.IsVisible ? PaletteFace.TranslatePoint(new Point(PaletteFace.ActualWidth, 0), UpdateLayer) : new Point(iconTop.X + 30, iconTop.Y);
+        double width = UpdateNote.Width;
+        UpdateNote.Measure(new Size(width, double.PositiveInfinity));
+        double height = UpdateNote.DesiredSize.Height;
+        double left = Math.Max(8, Math.Min(UpdateLayer.ActualWidth - width - 8, face.X - width));
+        bool above = face.Y - 8 - height >= 8;
+        double top = above ? face.Y - 8 - height : iconBottom.Y + 7;
+        if (Canvas.GetLeft(UpdateNote) != left)
+            Canvas.SetLeft(UpdateNote, left);
+        if (Canvas.GetTop(UpdateNote) != top)
+            Canvas.SetTop(UpdateNote, top);
+        double side = Math.Max(12, left + width - iconTop.X - 8);
+        var arrow = above ? new Thickness(0, 0, side, -7) : new Thickness(0, -7, side, 0);
+        if (UpdateNoteArrow.Margin != arrow)
+            UpdateNoteArrow.Margin = arrow;
+        var point = above ? VerticalAlignment.Bottom : VerticalAlignment.Top;
+        if (UpdateNoteArrow.VerticalAlignment != point)
+        {
+            UpdateNoteArrow.VerticalAlignment = point;
+            UpdateNoteArrow.Data = Geometry.Parse(above ? "M 0,0 L 8,8 L 16,0 Z" : "M 0,8 L 8,0 L 16,8 Z");
+            UpdateNote.RenderTransformOrigin = new Point(0.88, above ? 1 : 0);
+        }
+    }
+
+    // The popup closes by itself after a few seconds (not while checking, and not while the pointer is on it).
+    private void RestartUpdateNoteTimer()
+    {
+        if (updateNoteTimer is null)
+        {
+            updateNoteTimer = new System.Windows.Threading.DispatcherTimer();
+            updateNoteTimer.Tick += CloseUpdateNote;
+        }
+        updateNoteTimer.Stop();
+        if (UpdateNote.Visibility != Visibility.Visible || updateStage == UpdateStage.Checking)
+            return;
+        updateNoteTimer.Interval = TimeSpan.FromSeconds(updateStage == UpdateStage.Ready ? 8 : 5);
+        updateNoteTimer.Start();
+    }
+
+    private static Geometry ArcGeometry(double share)
+    {
+        // Same centre line as UpdateRing (18 px box, 0.6 margin, 1.25 stroke), so the arc sits on the ring.
+        const double c = 9, r = 7.8;
+        double angle = Math.Min(share, 0.999) * 2 * Math.PI;
+        var end = new Point(c + r * Math.Sin(angle), c - r * Math.Cos(angle));
+        var figure = new PathFigure { StartPoint = new Point(c, c - r) };
+        figure.Segments.Add(new ArcSegment(end, new Size(r, r), 0, angle > Math.PI, SweepDirection.Clockwise, true));
+        return new PathGeometry(new[] { figure });
+    }
+
+    private void ClickUpdate(object sender, RoutedEventArgs e)
+    {
+        // Downloaded: the click opens (or closes) the question, it never installs by itself.
+        if (updateStage == UpdateStage.Ready)
+        {
+            updateNoteOpen = UpdateNote.Visibility != Visibility.Visible;
+            RefreshUpdate();
+            return;
+        }
+        updateNoteOpen = true;
+        UpdateClicked?.Invoke();
+        RefreshUpdate();
+    }
+
+    private void ConfirmUpdateNote(object sender, RoutedEventArgs e)
+    {
+        if (updateStage == UpdateStage.Ready)
+        {
+            updateNoteOpen = false;
+            RefreshUpdate();
+            UpdateInstallRequested?.Invoke();
+        }
+        else
+            UpdateClicked?.Invoke();
+    }
+
+    private void DismissUpdateNote(object sender, RoutedEventArgs e)
+    {
+        updateNoteOpen = false;
+        RefreshUpdate();
+    }
+
+    private void CloseUpdateNote(object? sender, EventArgs e)
+    {
+        updateNoteTimer?.Stop();
+        if (UpdateNote.IsMouseOver || UpdateNote.IsKeyboardFocusWithin)
+        {
+            updateNoteTimer?.Start();
+            return;
+        }
+        updateNoteOpen = false;
+        RefreshUpdate();
+    }
+
+    private void RefreshUpdate() => ShowUpdate(updateStage, updateVersion ?? Updater.Current, updateProgress);
 
     // First-run tour (Tutorial.cs): only the signals and anchor points live here.
     internal event Action<TutorialMoment>? TutorialMoment;
@@ -455,6 +672,7 @@ public partial class Overlay : Window
         {
             UpdatePalettePlacement();
             UpdateGlass();
+            PlaceUpdateNote();
         };
         UpdateLayoutForPanel();
         IsVisibleChanged += (_, _) =>
@@ -464,6 +682,10 @@ public partial class Overlay : Window
                 sessionStarted = true;
                 ResetWheel();
             }
+            else if (IsVisible && statusSeen)
+                ClearFinishedStatus();
+            // What was on screen has been seen; a job that ends while hidden keeps its card for the next opening.
+            statusSeen = !IsVisible;
             if (!IsVisible)
             {
                 browserImport?.Cancel();
@@ -478,7 +700,7 @@ public partial class Overlay : Window
                 ResetAura();
                 RefreshToolHighlight();
             }
-            TutorialMoment?.Invoke(IsVisible ? LucaUtils.TutorialMoment.Shown : LucaUtils.TutorialMoment.Hidden);
+            TutorialMoment?.Invoke(IsVisible ? Winky.TutorialMoment.Shown : Winky.TutorialMoment.Hidden);
             if (VideoPreview.Source is null)
                 return;
             if (IsVisible && !previewPaused)
@@ -1064,7 +1286,7 @@ public partial class Overlay : Window
             Pulse(Hub);
         if (supported.Length < files.Length)
             Hint.Text = "Files added · Unsupported formats were skipped";
-        TutorialMoment?.Invoke(LucaUtils.TutorialMoment.FilesAdded);
+        TutorialMoment?.Invoke(Winky.TutorialMoment.FilesAdded);
     }
 
     private void RenderMediaPreviews()
@@ -1259,10 +1481,9 @@ public partial class Overlay : Window
         lastOutputSource = result.Source;
         lastPhotoshopTransfer = result.Photoshop;
         CopyButton.Content = "Copy";
+        Hint.Text = DefaultHint;
+        SetResultDetail(result.Temporary ? "Last result · not saved yet" : Directory.Exists(result.File) ? "Last batch export" : "Last result");
         ShowResultActions();
-        Hint.Text = result.Temporary ? $"Last result · {System.IO.Path.GetFileName(result.File)}"
-            : Directory.Exists(result.File) ? "Last batch export"
-                : $"Saved · {System.IO.Path.GetFileName(result.File)}";
     }
 
     private void ShowResultActions(bool previous = false, bool celebrate = false)
@@ -1271,6 +1492,8 @@ public partial class Overlay : Window
         string? name = System.IO.Path.GetFileName(lastOutput);
         ResultLabel.Text = previous ? $"Previous: {name}" : name;
         ResultCheckBadge.Visibility = previous ? Visibility.Collapsed : Visibility.Visible;
+        if (previous)
+            SetResultDetail(null);
         CopyButton.Visibility = file ? Visibility.Visible : Visibility.Collapsed;
         PhotoshopCopyButton.Visibility = lastPhotoshopTransfer is null ? Visibility.Collapsed : Visibility.Visible;
         CompareResultButton.Visibility = file && lastPhotoshopTransfer is not null && File.Exists(lastOutputSource)
@@ -1286,7 +1509,7 @@ public partial class Overlay : Window
         if (IsActive)
             (lastOutputIsTemporary ? SaveCopiedButton : OpenOutputButton).Focus();
         if (!previous)
-            TutorialMoment?.Invoke(LucaUtils.TutorialMoment.ResultReady);
+            TutorialMoment?.Invoke(Winky.TutorialMoment.ResultReady);
     }
 
     private void ResetWheel()
@@ -1316,7 +1539,7 @@ public partial class Overlay : Window
         UpdateMediaSectors();
     }
 
-    private string BusyWait => jobCancellation is null ? "Processing…" : Hint.Text;
+    private const string BusyWait = "Wait for the current job to finish, or cancel it.";
 
     private void UpdateMediaSectors()
     {
@@ -1394,7 +1617,7 @@ public partial class Overlay : Window
         ActionButton.Content = batchAction ? "Choose folder…" : "Save to disk";
         PanelKeysHint.Text = batchAction ? "Enter to choose a folder" : "Enter to save · Ctrl + C to copy";
         ActionButton.IsEnabled = true;
-        TutorialMoment?.Invoke(LucaUtils.TutorialMoment.ToolOpened);
+        TutorialMoment?.Invoke(Winky.TutorialMoment.ToolOpened);
     }
 
     private void ShowSetupNotice(string? message)
@@ -1633,8 +1856,7 @@ public partial class Overlay : Window
         ClosePanel();
         Buttons[CompressTool].Focus();
         var cancellation = new CancellationTokenSource();
-        RunJob(copy, size is PixelSize wanted ? $"Compressing to {target.ToUpperInvariant()} at {wanted.Width} × {wanted.Height} px…"
-            : $"Compressing to {target.ToUpperInvariant()}…", async () =>
+        RunJob(copy, $"Compressing to {target.ToUpperInvariant()}", async () =>
         {
             var result = await Converter.CompressAsync(source, target, quality, size, destination, cancellation.Token);
             int saved = (int)Math.Round(100 * (1 - (double)result.After / result.Before));
@@ -1800,7 +2022,8 @@ public partial class Overlay : Window
                 skipped++;
                 continue;
             }
-            Hint.Text = $"{mediaLabel} {i + 1}/{sources.Length} · {name}";
+            // Batch progress: files done out of the total; the countdown comes from the pace so far.
+            ReportJob((double)i / sources.Length, $"{mediaLabel} {i + 1} of {sources.Length} · {name}");
             string candidate = System.IO.Path.Combine(folder, name);
             try
             {
@@ -1837,16 +2060,20 @@ public partial class Overlay : Window
         UsePanelFor(DownloadTool);
         var link = previewSource;
         bool hasLink = LinkDownloader.IsWebLink(link);
-        PanelInfo.Text = hasLink ? $"Source: {link!.IdnHost}" : "Enter or paste a link";
+        // the field and the two cards say it all: no extra line of text under the title
+        PanelInfo.Visibility = Visibility.Collapsed;
         DownloadAddress.Text = hasLink ? link!.AbsoluteUri : "";
         DownloadFormats.Children.Clear();
-        var video = Chip("MP4 · Video", "mp4", "DownloadFormat", DownloadFormats);
-        var audio = Chip("MP3 · Audio only", "mp3", "DownloadFormat", DownloadFormats);
+        var video = ChoiceCard("Video", "MP4 · best quality",
+            "M 3,5 H 17 A 2,2 0 0 1 19,7 V 17 A 2,2 0 0 1 17,19 H 3 A 2,2 0 0 1 1,17 V 7 A 2,2 0 0 1 3,5 Z M 19,10 L 23,7.5 V 16.5 L 19,14",
+            "mp4", "DownloadFormat", DownloadFormats);
+        var audio = ChoiceCard("Audio only", "MP3 · 192 kbps",
+            "M 9,18 V 5 L 20,3 V 16 M 9,18 A 3,3 0 1 1 3,18 A 3,3 0 1 1 9,18 Z M 20,16 A 3,3 0 1 1 14,16 A 3,3 0 1 1 20,16 Z",
+            "mp3", "DownloadFormat", DownloadFormats);
         (selectedFormat == "mp3" ? audio : video).IsChecked = true;
-        DownloadFormats.Visibility = hasLink ? Visibility.Visible : Visibility.Collapsed;
         string? setup = LinkDownloader.SetupMessage;
         ShowSetupNotice(setup);
-        ActionButton.IsEnabled = hasLink && setup is null;
+        UpdateDownloadField();
         ResultActions.Visibility = Visibility.Collapsed;
         InputActions.Visibility = Visibility.Collapsed;
         ShowOptionsPanel();
@@ -1858,18 +2085,75 @@ public partial class Overlay : Window
 
     private void DownloadAddressChanged(object sender, TextChangedEventArgs e)
     {
+        DownloadPlaceholder.Visibility = DownloadAddress.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
         if (activeTool != DownloadTool || !ToolPanel.IsVisible)
             return;
+        UpdateDownloadField();
+    }
 
-        if (LinkDownloader.IsWebLink(previewSource) && DownloadAddress.Text.Trim() == previewSource!.AbsoluteUri)
-            ActionButton.IsEnabled = SetupNotice.Visibility != Visibility.Visible;
-        else
-        {
-            ActionButton.IsEnabled = false;
-        }
+    // Empty field: Paste. Text that isn't the link in use yet: Use link. The link in use: a tick and its site.
+    private void UpdateDownloadField()
+    {
+        string text = DownloadAddress.Text.Trim();
+        bool ready = LinkDownloader.IsWebLink(previewSource) && text == previewSource!.AbsoluteUri;
+        DownloadPlaceholder.Visibility = DownloadAddress.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+        DownloadFieldButton.Content = text.Length == 0 ? "Paste" : "Use link";
+        DownloadFieldButton.ToolTip = text.Length == 0 ? "Paste a link (Ctrl + V)" : "Use this link (Enter)";
+        DownloadFieldButton.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        DownloadLinkReady.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        DownloadSourceLine.Text = ready ? $"From {previewSource!.IdnHost}"
+            : "YouTube, Vimeo, Instagram, TikTok, X and many more sites";
+        DownloadSourceLine.Opacity = ready ? 0.85 : 0.6;
+        ActionButton.IsEnabled = ready && SetupNotice.Visibility != Visibility.Visible;
     }
 
     private void UseDownloadAddress(object sender, RoutedEventArgs e) => SetDownloadLink(DownloadAddress.Text);
+
+    private void DownloadFieldAction(object sender, RoutedEventArgs e)
+    {
+        if (DownloadAddress.Text.Trim().Length == 0)
+            PasteLink();
+        else
+            SetDownloadLink(DownloadAddress.Text);
+    }
+
+    private void FocusDownloadAddress(object sender, MouseButtonEventArgs e)
+    {
+        if (DownloadAddress.IsKeyboardFocusWithin || e.OriginalSource is DependencyObject source && IsInside(source, DownloadFieldButton))
+            return;
+        DownloadAddress.Focus();
+        DownloadAddress.CaretIndex = DownloadAddress.Text.Length;
+    }
+
+    private static bool IsInside(DependencyObject? element, DependencyObject container)
+    {
+        for (; element is not null; element = element is Visual or System.Windows.Media.Media3D.Visual3D
+                 ? VisualTreeHelper.GetParent(element) : LogicalTreeHelper.GetParent(element))
+            if (element == container)
+                return true;
+        return false;
+    }
+
+    private RadioButton ChoiceCard(string title, string detail, string icon, object tag, string group, Panel parent)
+    {
+        var content = new DockPanel { Margin = new Thickness(0, 0, 22, 0) };
+        var glyph = new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse(icon), Width = 24, Height = 22, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0),
+            StrokeThickness = 1.6, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
+        };
+        glyph.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "WheelInk");
+        content.Children.Add(glyph);
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold });
+        text.Children.Add(new TextBlock { Text = detail, FontSize = 12.5, Opacity = 0.7, Margin = new Thickness(0, 1, 0, 0) });
+        content.Children.Add(text);
+        var card = new RadioButton { Style = (Style)FindResource("ChoiceCard"), Content = content, Tag = tag, GroupName = group };
+        System.Windows.Automation.AutomationProperties.SetName(card, $"{title}, {detail}");
+        parent.Children.Add(card);
+        return card;
+    }
 
     private void StartDownload(bool copy)
     {
@@ -1885,11 +2169,7 @@ public partial class Overlay : Window
         var progress = new Progress<int>(percent =>
         {
             if (jobCancellation == cancellation && !cancellation.IsCancellationRequested)
-            {
-                quietHint = true;
-                Hint.Text = percent == 100 ? "Preparing file…" : $"Downloading track · {percent}%";
-                quietHint = false;
-            }
+                ReportJob(percent / 100.0, percent == 100 ? "Preparing file…" : null);
         });
         RunJob(copy, $"Downloading as {format.ToUpperInvariant()}…", async () =>
         {
@@ -2026,7 +2306,7 @@ public partial class Overlay : Window
             try
             {
                 if (target is not null && video is VideoInfo info && videoQuality is not null)
-                    videoSize = await Converter.EstimateVideoAsync(source, target, videoQuality, info, cancellation.Token);
+                    videoSize = await Converter.EstimateVideoAsync(source, target, videoQuality, info, cancellation.Token, compress);
                 else if (target is not null && video is null && imageQuality is not null)
                     bytes = await Converter.EstimateImageAsync(source, target, size, imageQuality, cancellation.Token);
             }
@@ -2101,9 +2381,7 @@ public partial class Overlay : Window
         {
             if (jobCancellation != cancellation || cancellation.IsCancellationRequested)
                 return;
-            quietHint = true;
-            Hint.Text = $"{busyText} · {percent}%";
-            quietHint = false;
+            ReportJob(percent / 100.0);
         });
         RunJob(copy, $"{busyText}…", async () =>
         {
@@ -2126,7 +2404,7 @@ public partial class Overlay : Window
         if (jobCancellation is null || jobCancellation.IsCancellationRequested)
             return;
         CancelJobButton.IsEnabled = false;
-        Hint.Text = activeTool is BackgroundTool or UpscaleTool ? "Canceling after the current step…" : "Canceling…";
+        JobDetail.Text = activeTool is BackgroundTool or UpscaleTool ? "Canceling after the current step…" : "Canceling…";
         backgroundWarmup?.Cancel();
         jobCancellation.Cancel();
     }
@@ -2206,6 +2484,7 @@ public partial class Overlay : Window
         if (IsPhotoBatch)
         {
             PanelInfo.Text = $"{batchFiles.Length} photos · Shared scale";
+            _ = Upscaler.Warm(upscaleModel, CancellationToken.None);
             return;
         }
         if (await MeasurePanelAsync(file) is not PixelSize size)
@@ -2234,6 +2513,9 @@ public partial class Overlay : Window
         if (activeTool != UpscaleTool || sourceSize is not PixelSize size || Selected<string>(FactorChoices) is not string factorTag)
             return;
         int factor = int.Parse(factorTag);
+        // The chosen model opens now, while the destination is picked.
+        if (!converting)
+            _ = Upscaler.Warm(upscaleModel, CancellationToken.None);
         int seconds = Upscaler.EstimateSeconds(size, factor, upscaleModel);
         string time = seconds < 60 ? $"about {Math.Max(1, seconds)} s" : $"about {(int)Math.Round(seconds / 60.0)} min";
         PanelInfo.Text = $"{size.Width} × {size.Height} → {size.Width * factor} × {size.Height * factor} px · {time}";
@@ -2259,27 +2541,21 @@ public partial class Overlay : Window
             return;
         ClosePanel();
         Buttons[UpscaleTool].Focus();
-        string busy = sourceSize is PixelSize known
-            ? $"Upscaling ×{factor} to {known.Width * factor} × {known.Height * factor} px…" : $"Upscaling ×{factor}…";
+        string busy = $"Upscaling ×{factor} · {(model == UpscaleModel.Fast ? "Fast" : "Detailed")}";
         var cancellation = new CancellationTokenSource();
         RunJob(copy, busy, async () =>
         {
-            // The percentage updates the message without the fade, which would flicker at every step.
             var progress = new Progress<double>(share =>
             {
                 if (jobCancellation != cancellation || cancellation.IsCancellationRequested)
                     return;
-                quietHint = true;
-                Hint.Text = share >= 1 ? "Saving upscaled photo…" : $"{busy[..^1]} {(int)(share * 100)}%";
-                quietHint = false;
+                ReportJob(share, share >= 1 ? "Saving upscaled photo…" : null);
             });
             var timer = System.Diagnostics.Stopwatch.StartNew();
             var result = await Upscaler.UpscaleAsync(source, factor, target, destination, model, progress, cancellation.Token);
-            int seconds = Math.Max(1, (int)Math.Round(timer.Elapsed.TotalSeconds));
-            string device = result.OnGpu ? "" : Upscaler.PreferCpu ? "on the CPU" : "(GPU unavailable, used the CPU)";
             return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {result.Size.Width} × {result.Size.Height} px · " +
-                $"{seconds} s{device}");
-        }, cancellation);
+                $"{FormatDuration(timer.Elapsed.TotalSeconds)}{DeviceNote(result.OnGpu)}");
+        }, cancellation, sourceSize is PixelSize measured ? Upscaler.EstimateSeconds(measured, factor, model) : null);
     }
 
     // ---- Remove background ----
@@ -2386,17 +2662,18 @@ public partial class Overlay : Window
             var progress = new Progress<string>(step =>
             {
                 if (jobCancellation == cancellation && !cancellation.IsCancellationRequested)
-                    Hint.Text = step;
+                    ReportJob(null, step);
             });
             var timer = System.Diagnostics.Stopwatch.StartNew();
             var result = await BackgroundRemover.RemoveAsync(source, crop, destination, progress, cancellation.Token);
             lastPhotoshopTransfer = PhotoshopTransfer.FromCutout(source, sourceTime, result);
-            int seconds = Math.Max(1, (int)Math.Round(timer.Elapsed.TotalSeconds));
-            string device = result.OnGpu ? "" : Upscaler.PreferCpu ? "on the CPU" : "(GPU unavailable, used the CPU)";
             return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {result.Size.Width} × {result.Size.Height} px · " +
-                $"{seconds} s{device}");
-        }, cancellation);
+                $"{FormatDuration(timer.Elapsed.TotalSeconds)}{DeviceNote(result.OnGpu)}");
+        }, cancellation, sourceSize is PixelSize measured ? Math.Max(1, BackgroundRemover.EstimateSeconds(measured)) : null, timedBar: true);
     }
+
+    private static string DeviceNote(bool onGpu) =>
+        onGpu ? "" : Upscaler.PreferCpu ? " · on the CPU" : " · GPU unavailable, used the CPU";
 
     // ---- Animations: short, subtle, and off if Windows has animations disabled ----
 
@@ -2665,8 +2942,8 @@ public partial class Overlay : Window
         ClosePanel();
         if (lastOutput is string output && (File.Exists(output) || Directory.Exists(output)))
         {
+            Hint.Text = DefaultHint;
             ShowResultActions();
-            Hint.Text = $"Last result · {System.IO.Path.GetFileName(output)}";
         }
         else
             Buttons[activeTool].Focus();
@@ -2748,7 +3025,7 @@ public partial class Overlay : Window
         Buttons[ConvertTool].Focus();
         string format = target.ToUpperInvariant();
         var cancellation = new CancellationTokenSource();
-        RunJob(copy, size is PixelSize wanted ? $"Converting to {format} at {wanted.Width} × {wanted.Height} px…" : $"Converting to {format}…",
+        RunJob(copy, $"Converting to {format}",
             async () =>
             {
                 string output = await Converter.ConvertAsync(source, target, size, destination, cancellationToken: cancellation.Token);
@@ -2816,8 +3093,9 @@ public partial class Overlay : Window
 
     private async void CopyOutput(object sender, RoutedEventArgs e)
     {
-        if (lastOutput is string file && File.Exists(file) && !copyingOutput)
-            Hint.Text = await CopyResultAsync(file, sender == PhotoshopCopyButton) ?? Hint.Text;
+        if (lastOutput is string file && File.Exists(file) && !copyingOutput
+            && await CopyResultAsync(file, sender == PhotoshopCopyButton) is string note)
+            SetResultDetail(note);
     }
 
     private async System.Threading.Tasks.Task<string?> CopyResultAsync(string file, bool armPhotoshop = false)
@@ -2835,7 +3113,7 @@ public partial class Overlay : Window
             {
                 try
                 {
-                    Hint.Text = "Preparing the Photoshop mask…";
+                    SetResultDetail("Preparing the Photoshop mask…");
                     photoshopPayload = await transfer.PrepareAsync();
                     data.SetText(photoshopPayload);
                 }
@@ -2855,7 +3133,7 @@ public partial class Overlay : Window
                     Hide();
                     return "Copied · Press Ctrl + V in Photoshop";
                 }
-                return "Open the LucaUtils 1.0.5 panel in Photoshop and try again.";
+                return "Open the Winky panel in Photoshop and try again.";
             }
 
             using var png = new MemoryStream();
@@ -2900,7 +3178,7 @@ public partial class Overlay : Window
         {
             if (lastOutput != file)
                 return null;
-            Shake(Hint);
+            Shake(ResultDetail);
             return "Could not copy. Try Ctrl + C again.";
         }
         finally
@@ -2934,8 +3212,8 @@ public partial class Overlay : Window
             {
                 lastOutput = destination;
                 lastOutputIsTemporary = false;
+                SetResultDetail("Saved to disk");
                 ShowResultActions(celebrate: true);
-                Hint.Text = $"Saved: {System.IO.Path.GetFileName(destination)}";
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -2958,7 +3236,7 @@ public partial class Overlay : Window
             var images = await Task.Run(() => (ResultPreview.Load(source), ResultPreview.Load(output)));
             if (!IsVisible || lastOutput != output)
                 return;
-            new ResultPreview(images.Item1, images.Item2) { Owner = this }.ShowDialog();
+            new ResultPreview(images.Item1, images.Item2, this) { Owner = this }.ShowDialog();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException
             or ArgumentException or FileFormatException or System.Runtime.InteropServices.COMException)
@@ -2981,8 +3259,142 @@ public partial class Overlay : Window
     }
 
     // Work in progress (Convert or Compress): ring around the center, then Copy / Open folder or the error that shakes.
+    // ---- Job card: what is happening, how far along, how long is left ----
+
+    private readonly System.Diagnostics.Stopwatch jobTimer = new();
+    private readonly System.Windows.Threading.DispatcherTimer jobTick = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    private double? jobFraction;          // real progress reported by the engine (0..1), null if unknown
+    private double? jobEstimate;          // seconds expected for the whole job, from the panel's estimate
+    private double? jobRemaining;         // smoothed, so the countdown doesn't jump around
+    private (double Seconds, double Fraction)? jobFirstReport; // pace is measured from here: model loading doesn't count
+    private bool jobTimedBar;             // no real progress from the engine: the bar follows the estimate
+    private bool jobTicking;
+    private bool statusSeen;
+
+    private void BeginJobCard(string title, double? estimateSeconds, bool timedBar)
+    {
+        if (!jobTicking)
+        {
+            jobTicking = true;
+            jobTick.Tick += (_, _) => RefreshJobCard();
+        }
+        jobFraction = null;
+        jobRemaining = null;
+        jobFirstReport = null;
+        jobTimedBar = timedBar;
+        jobEstimate = estimateSeconds is > 0 ? estimateSeconds : null;
+        JobTitle.Text = title.TrimEnd('…', '.');
+        JobDetail.Text = "Starting…";
+        JobPercent.Text = "";
+        JobBar.Width = 0;
+        JobCard.Visibility = Visibility.Visible;
+        jobTimer.Restart();
+        jobTick.Start();
+        RefreshJobCard();
+        if (Animated && IsVisible)
+            FadeIn(JobCard, 0.35, 180);
+    }
+
+    private void ReportJob(double? fraction, string? title = null)
+    {
+        if (title is not null)
+            JobTitle.Text = title.TrimEnd('…', '.');
+        if (fraction is double value)
+        {
+            jobFraction = Math.Clamp(value, 0, 1);
+            jobFirstReport ??= (jobTimer.Elapsed.TotalSeconds, jobFraction.Value);
+        }
+        RefreshJobCard();
+    }
+
+    private void EndJobCard()
+    {
+        jobTick.Stop();
+        jobTimer.Stop();
+        JobSweepShift.BeginAnimation(TranslateTransform.XProperty, null);
+        JobSweep.Visibility = Visibility.Collapsed;
+        JobCard.Visibility = Visibility.Collapsed;
+    }
+
+    private void RefreshJobCard()
+    {
+        if (JobCard.Visibility != Visibility.Visible)
+            return;
+        double elapsed = jobTimer.Elapsed.TotalSeconds;
+        double? shown = jobFraction;
+        double? remaining = null;
+        if (jobFraction is double done && jobFirstReport is var (since, from)
+            && done - from >= 0.03 && elapsed - since >= 0.8)
+            remaining = (elapsed - since) * (1 - done) / (done - from);
+        else if (jobEstimate is double total && jobFraction is null)
+        {
+            remaining = total - elapsed;
+            // No real progress from the engine (Remove background): the bar follows the estimate, never reaching the end.
+            if (jobTimedBar)
+                shown = Math.Min(0.92, elapsed / total);
+        }
+        if (remaining is double next)
+            jobRemaining = jobRemaining is double before && jobFraction is not null ? before * 0.6 + next * 0.4 : next;
+
+        bool known = shown is not null;
+        double width = JobTrack.ActualWidth;
+        JobBar.Width = known && width > 0 ? Math.Max(6, width * shown!.Value) : 0;
+        JobPercent.Text = jobFraction is double real && real < 1 ? $"{(int)(real * 100)}%" : "";
+        if (!known && JobSweep.Visibility != Visibility.Visible && width > 0 && Animated)
+        {
+            JobSweep.Visibility = Visibility.Visible;
+            JobSweepShift.BeginAnimation(TranslateTransform.XProperty,
+                new DoubleAnimation(-JobSweep.Width, width, TimeSpan.FromMilliseconds(1100)) { RepeatBehavior = RepeatBehavior.Forever });
+        }
+        else if (known && JobSweep.Visibility == Visibility.Visible)
+        {
+            JobSweepShift.BeginAnimation(TranslateTransform.XProperty, null);
+            JobSweep.Visibility = Visibility.Collapsed;
+        }
+
+        if (jobCancellation?.IsCancellationRequested == true)
+            return; // keeps "Canceling…"
+        string spent = FormatDuration(elapsed);
+        JobDetail.Text = jobFraction >= 1 ? $"Almost done · {spent}"
+            : jobRemaining is double left ? (left < 1.5 ? $"Almost done · {spent}" : $"About {FormatDuration(left)} left · {spent}")
+            : elapsed < 1 ? "Starting…" : $"{spent} elapsed";
+    }
+
+    private static string FormatDuration(double seconds)
+    {
+        int total = Math.Max(1, (int)Math.Round(seconds));
+        return total < 60 ? $"{total} s" : $"{total / 60} min {total % 60:00} s";
+    }
+
+    // The summary is "name · details": the name is already the card's title, the rest goes on the line below.
+    private void SetResultDetail(string? summary)
+    {
+        string? name = System.IO.Path.GetFileName(lastOutput);
+        string? detail = summary;
+        if (summary is not null && name is { Length: > 0 })
+            detail = summary == name ? null : summary.StartsWith(name + " · ", StringComparison.Ordinal) ? summary[(name.Length + 3)..] : summary;
+        ResultDetail.Text = detail;
+        ResultDetail.Visibility = string.IsNullOrEmpty(detail) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    // The status under the palette belongs to the moment it was produced: when Winky opens again it starts clean.
+    // Files stay; the result is still one click away in the tray ("Last result").
+    private void ClearFinishedStatus()
+    {
+        if (converting || copyingOutput)
+            return;
+        ResultActions.Visibility = Visibility.Collapsed;
+        lastOutput = null;
+        lastOutputIsTemporary = false;
+        lastPhotoshopTransfer = null;
+        copyReset.Stop();
+        CopyButton.Content = "Copy";
+        if (!ToolPanel.IsVisible)
+            Hint.Text = DefaultHint;
+    }
+
     private async void RunJob(bool copy, string busyText, Func<System.Threading.Tasks.Task<(string Output, string Summary)>> work,
-        CancellationTokenSource? cancellation = null)
+        CancellationTokenSource? cancellation = null, double? estimateSeconds = null, bool timedBar = false)
     {
         if (converting || (currentFile is null && !LinkDownloader.IsWebLink(previewSource)))
             return;
@@ -2990,18 +3402,19 @@ public partial class Overlay : Window
         UpdateInputActions();
         string? jobSource = currentFile ?? (LinkDownloader.IsWebLink(previewSource) ? LinkDownloader.SuggestedSource(previewSource!) : null);
         jobCancellation = cancellation;
+        ResultActions.Visibility = Visibility.Collapsed;
+        var previousResult = (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer);
+        lastOutput = null;
+        lastOutputIsTemporary = false;
+        lastPhotoshopTransfer = null;
+        Hint.Text = DefaultHint;
+        BeginJobCard(busyText, estimateSeconds, timedBar);
         if (cancellation is not null)
         {
             CancelJobButton.IsEnabled = true;
             CancelJobButton.Visibility = Visibility.Visible;
             CancelJobButton.Focus();
         }
-        ResultActions.Visibility = Visibility.Collapsed;
-        var previousResult = (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer);
-        lastOutput = null;
-        lastOutputIsTemporary = false;
-        lastPhotoshopTransfer = null;
-        Hint.Text = busyText;
         string message;
         InputActions.Visibility = Visibility.Collapsed;
         StartProgress();
@@ -3015,19 +3428,32 @@ public partial class Overlay : Window
             jobCancellation = null;
             CancelJobButton.Visibility = Visibility.Collapsed;
             message = copy ? $"Ready: {summary}" : Directory.Exists(output) ? summary : $"Saved: {summary}";
-            StopProgress(true);
-            Hint.Text = message;
             CopyButton.Content = "Copy";
+            SetResultDetail(summary);
             if (copy)
             {
-                Hint.Text = message = await CopyResultAsync(output) ?? message;
+                // A large image takes a moment to go on the clipboard: the card keeps saying so until it's there.
+                ReportJob(1, lastPhotoshopTransfer is null ? "Copying to the clipboard" : "Preparing the Photoshop mask");
+                // The stats stay on the card; a plain copy only adds "Copied", other notes (Photoshop, errors) replace them.
+                string? copied = await CopyResultAsync(output);
+                if (copied is not null)
+                {
+                    message = copied;
+                    if (copied == "Copied · Press Ctrl + V to paste" && ResultDetail.Visibility == Visibility.Visible)
+                        ResultDetail.Text += " · Copied";
+                    else
+                        SetResultDetail(copied);
+                }
             }
+            EndJobCard();
+            StopProgress(true);
             ShowResultActions(celebrate: true);
         }
         catch (ConversionException error)
         {
             message = error.Message;
             converting = false;
+            EndJobCard();
             StopProgress(false);
             Hint.Text = message;
             Shake(Hint);
@@ -3035,11 +3461,13 @@ public partial class Overlay : Window
         catch (OperationCanceledException) when (cancellation?.IsCancellationRequested == true)
         {
             message = "Processing canceled";
+            EndJobCard();
             StopProgress(false);
             Hint.Text = message;
         }
         finally
         {
+            EndJobCard();
             if (cancellation is not null)
             {
                 jobCancellation = null;
@@ -3058,6 +3486,8 @@ public partial class Overlay : Window
             (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer) = previousResult;
             ShowResultActions(previous: true);
         }
+        if (!IsVisible)
+            statusSeen = false;
         if (!IsVisible && Application.Current is App app)
             app.Notify(message, succeeded ? lastOutput : null);
     }

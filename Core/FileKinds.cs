@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 
-namespace LucaUtils;
+namespace Winky;
 
 internal sealed class ConversionException(string message) : Exception(message);
 

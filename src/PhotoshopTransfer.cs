@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 
-namespace LucaUtils;
+namespace Winky;
 
 internal sealed record PhotoshopTransfer(string Source, DateTime SourceTime, string Output, DateTime OutputTime,
     PixelSize Size, int Left, int Top)

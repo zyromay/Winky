@@ -1,15 +1,22 @@
-# Winky
+<p align="center">
+  <img src="Assets/Brand/winky-gloss-icon-512.png" alt="Winky icon" width="96">
+</p>
 
-![Winky for Windows. The compact palette and Compress photo panel, opened with Ctrl + Shift + Space.](docs/assets/winky/winky-readme-hero.png)
+<h1 align="center">Winky</h1>
+
+<p align="center">Photo and video tools for Windows. Five tools, one keyboard shortcut.</p>
 
 <p align="center">
-  <a href="../../releases/latest"><b>Download for Windows</b></a> ·
+  <a href="../../releases/latest"><b>Download</b></a> ·
   <a href="#what-you-can-do">Tools</a> ·
   <a href="#install">Install</a> ·
+  <a href="#photoshop-plugin">Photoshop</a> ·
   <a href="#build-from-source">Build from source</a>
 </p>
 
-**Photo and video tools for Windows. Five tools. One keyboard shortcut.**
+<p align="center">
+  <img src="docs/assets/winky/winky-readme-screenshot.png" alt="The Winky palette with the Upscaling panel open on the Windows desktop." width="900">
+</p>
 
 Press **Ctrl + Shift + Space** anywhere and a compact palette opens next to your pointer. Drop in a file, pick a tool, save, and keep working in the app you already have open. Photo and video processing runs on your PC: no account, no upload. Only Download from link needs internet.
 
@@ -29,6 +36,8 @@ Several files at once, mixed photos and videos, styles and glass effects you can
 
 ## Results
 
+![Winky for Windows. The compact palette and Compress photo panel, opened with Ctrl + Shift + Space.](docs/assets/winky/winky-readme-hero.png)
+
 ![A red camera photographed on blue beside a transparent PNG of the same camera.](docs/assets/winky/winky-remove-background.png)
 
 ![A butterfly-wing crop at 224 pixels wide beside the same crop upscaled by Winky to 896 pixels, both shown at the same zoom.](docs/assets/winky/winky-upscale.png)
@@ -44,7 +53,7 @@ The examples use generated input images and actual Winky outputs. See [visual cr
 
 ### Photoshop plugin
 
-To send a Remove background result to Photoshop as a layer with an editable mask, double-click `Winky-Photoshop.ccx` in the install folder and open **Plugins → Winky** in Photoshop 25 or later. See [PhotoshopPlugin/README.md](PhotoshopPlugin/README.md).
+To send a Remove background result to Photoshop as a layer with an editable mask, keep **Add the Photoshop plugin** ticked in the setup (it appears when Creative Cloud is installed), then open **Plugins → Winky** in Photoshop 25 or later. To add it later, double-click `Winky-Photoshop.ccx` in the install folder. See [PhotoshopPlugin/README.md](PhotoshopPlugin/README.md).
 
 ### Uninstall
 
@@ -76,8 +85,6 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 | `PhotoshopPlugin/` | UXP plugin that receives the background-removal result with its mask |
 | `tools/` | Scripts used to export the BiRefNet model to ONNX |
 | `docs/` | README artwork |
-
-The internal project and executable are still called `LucaUtils`; the product name is Winky.
 
 ## License
 

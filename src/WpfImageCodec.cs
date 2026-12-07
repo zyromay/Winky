@@ -7,7 +7,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.ML.OnnxRuntime;
 
-namespace LucaUtils;
+namespace Winky;
 
 // Windows side of the shared engines (Core): pixels read and written with WIC/WPF, GPU with DirectML.
 internal sealed class WpfImageCodec : IImageCodec

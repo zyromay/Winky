@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Windows.Input;
-using LucaUtils;
+using Winky;
 
 namespace WinkySetup;
 

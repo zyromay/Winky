@@ -5,7 +5,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace LucaUtils;
+namespace Winky;
 
 internal static class LinkDownloader
 {
@@ -51,7 +51,7 @@ internal static class LinkDownloader
             throw new ConversionException("The FFmpeg installation must include ffprobe.");
 
         string parent = Path.GetDirectoryName(Path.GetFullPath(destination))!;
-        string staging = Path.Combine(parent, ".lucautils-download-" + Guid.NewGuid().ToString("N"));
+        string staging = Path.Combine(parent, ".winky-download-" + Guid.NewGuid().ToString("N"));
         try
         {
             Directory.CreateDirectory(staging);
