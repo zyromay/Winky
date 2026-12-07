@@ -25,7 +25,7 @@ public partial class SetupWindow : Window
         ("tour-1.png", "Open it anywhere", "Press your shortcut and Winky appears next to your cursor, over whatever you're working on."),
         ("tour-2.png", "Drop a file, pick a tool", "Drag photos or videos onto the palette, then click a tool or press 1 to 5."),
         ("tour-3.png", "Choose and save", "See the estimated size before you save. Enter saves, Ctrl + C copies the result."),
-        ("tour-4.png", "Lives in your tray", "Settings, styles, the last result and the quick tour are one right-click away."),
+        ("tour-4.png", "Your result, right there", "Copy it or open its folder. Settings, styles and the last result live in the tray."),
     };
 
     private Page page = Page.Welcome;
