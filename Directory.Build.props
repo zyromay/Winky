@@ -1,0 +1,7 @@
+<Project>
+  <!-- The compiler writes the source and PDB paths into every binary. Map the working folder to a neutral
+       name so no local folder or user name ends up in what we ship. -->
+  <PropertyGroup>
+    <PathMap>$(MSBuildThisFileDirectory)=\Winky\</PathMap>
+  </PropertyGroup>
+</Project>
