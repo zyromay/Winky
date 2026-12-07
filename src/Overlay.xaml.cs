@@ -334,6 +334,8 @@ public partial class Overlay : Window
 
     private bool panelOnLeft;
 
+    private const double StatusReserve = 112;
+
     private void UpdatePalettePlacement()
     {
         if (!compact || openingPointer is not Point screenPoint || !IsVisible || !Backdrop.IsArrangeValid || !ToolPicker.IsArrangeValid)
@@ -346,6 +348,10 @@ public partial class Overlay : Window
             visible.Union(ToolPanel.TransformToAncestor(Backdrop).TransformBounds(new Rect(ToolPanel.RenderSize)));
         if (OverlayStatus.ActualHeight > 0 && OverlayStatus.IsArrangeValid)
             visible.Union(OverlayStatus.TransformToAncestor(Backdrop).TransformBounds(new Rect(OverlayStatus.RenderSize)));
+        // Room for a message or the job/result card stays reserved under the palette even when empty:
+        // near the bottom of the screen the palette would otherwise jump up every time one appears.
+        double scale = ToolPicker.ActualWidth > 0 ? picker.Width / ToolPicker.ActualWidth : 1;
+        visible.Union(new Rect(picker.Left, picker.Bottom, 1, StatusReserve * scale));
 
         double requestedX = pointer.X + 10;
         double requestedY = pointer.Y + 12;
@@ -1262,9 +1268,11 @@ public partial class Overlay : Window
             if (!mediaFiles.Contains(file, StringComparer.OrdinalIgnoreCase))
                 mediaFiles.Add(file);
             checkedFiles.Add(file);
+            fileTraits.Remove(file); // added again: it may have changed on disk
         }
         RenderMediaPreviews();
         ApplyMediaSelection();
+        InspectFiles(supported);
 
         if (compact)
         {
@@ -1287,6 +1295,61 @@ public partial class Overlay : Window
         if (supported.Length < files.Length)
             Hint.Text = "Files added · Unsupported formats were skipped";
         TutorialMoment?.Invoke(Winky.TutorialMoment.FilesAdded);
+    }
+
+    // ---- What each photo really is (readable, transparent, animated): checked in the background as it arrives ----
+
+    private readonly Dictionary<string, ImageTraits> fileTraits = new(StringComparer.OrdinalIgnoreCase);
+
+    private async void InspectFiles(string[] files)
+    {
+        foreach (string file in files.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!Converter.IsImage(file) || fileTraits.ContainsKey(file))
+                continue;
+            var traits = await Converter.InspectAsync(file);
+            if (!mediaFiles.Contains(file, StringComparer.OrdinalIgnoreCase))
+                continue;
+            fileTraits[file] = traits;
+            if (!traits.Readable)
+            {
+                // A damaged file says so on its own row and the tools stay off, instead of failing after a click.
+                if (mediaFiles.Count > 1)
+                    RenderMediaPreviews();
+                else if (currentFile == file)
+                    HubHint.Text = FileDetail(file);
+                UpdateMediaSectors();
+                UpdateDropCue();
+                if (ToolPanel.IsVisible && activeTool != DownloadTool && UnavailableToolReason(activeTool) is string reason)
+                {
+                    ClosePanel();
+                    Hint.Text = reason;
+                }
+            }
+            else if (ToolPanel.IsVisible && currentFile == file)
+                ApplyTraitsToPanel();
+        }
+    }
+
+    private bool IsUnreadable(string file) => fileTraits.TryGetValue(file, out var traits) && !traits.Readable;
+
+    private string? UnreadableSelection =>
+        (IsBatch ? batchFiles : currentFile is string file ? new[] { file } : Array.Empty<string>()).FirstOrDefault(IsUnreadable);
+
+    // True when the photo really has transparent pixels; for formats Windows can't read, a guess from the type.
+    private bool MayBeTransparent(string file) =>
+        fileTraits.TryGetValue(file, out var traits) && traits.Transparent is bool known
+            ? known
+            : Converter.KindOf(file) is not ("jpg" or "heic") && !Converter.IsRaw(Converter.KindOf(file));
+
+    private bool IsAnimated(string file) => fileTraits.TryGetValue(file, out var traits) && traits.Animated;
+
+    private string FileDetail(string file)
+    {
+        string extension = System.IO.Path.GetExtension(file).TrimStart('.').ToUpperInvariant();
+        if (IsUnreadable(file))
+            return "Can't read"; // the row is narrow: the type gives way to the message (full reason in the tooltip of the tools)
+        return Converter.Weight(file) is long bytes ? $"{extension} · {Converter.FormatBytes(bytes)}" : extension;
     }
 
     private void RenderMediaPreviews()
@@ -1319,10 +1382,13 @@ public partial class Overlay : Window
             var row = new DockPanel();
             row.Children.Add(thumbnail);
             row.Children.Add(check);
+            bool unreadable = IsUnreadable(file);
             var label = new TextBlock
             {
-                Text = name, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12,
-                FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, ToolTip = file
+                Text = unreadable ? $"{name} · Can't read" : name, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12,
+                FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = unreadable ? $"{file}\nCan't read this file. It may be damaged." : file,
+                Opacity = unreadable ? 0.6 : 1
             };
             label.SetResourceReference(TextBlock.ForegroundProperty, "WheelInk");
             row.Children.Add(label);
@@ -1458,9 +1524,7 @@ public partial class Overlay : Window
             ShowMedia(new Uri(file), HubTitle.Text);
         // Under the name: file type and size (it used to say "Add files", which looked like a second file's name).
         // More files are added by dragging them or by clicking the row.
-        long? weight = Converter.Weight(file);
-        string extension = System.IO.Path.GetExtension(file).TrimStart('.').ToUpperInvariant();
-        HubHint.Text = weight is long bytes ? $"{extension} · {Converter.FormatBytes(bytes)}" : extension;
+        HubHint.Text = FileDetail(file);
         UpdateDropCue();
         UpdateInputActions();
         if (string.Equals(System.IO.Path.GetExtension(file), ".svg", StringComparison.OrdinalIgnoreCase))
@@ -1518,6 +1582,7 @@ public partial class Overlay : Window
         ClosePanel();
         mediaFiles.Clear();
         checkedFiles.Clear();
+        fileTraits.Clear();
         RenderMediaPreviews();
         ClearPreview();
         currentFile = null;
@@ -1543,7 +1608,7 @@ public partial class Overlay : Window
 
     private void UpdateMediaSectors()
     {
-        string suffix = IsMixedBatch ? "" : currentFile is null ? "" : SelectionHasVideo ? " video" : " photo";
+        string suffix = IsMixedBatch ? "" : currentFile is null ? "" : SelectionHasVideo ? " video" : PhotoWord;
         SetLabel(CompressTool);
         SetLabel(ConvertTool);
         foreach (int index in new[] { CompressTool, ConvertTool, BackgroundTool, UpscaleTool })
@@ -1569,6 +1634,14 @@ public partial class Overlay : Window
 
     private string? UnavailableToolReason(int index) => index switch
     {
+        CompressTool or ConvertTool or BackgroundTool or UpscaleTool when UnreadableSelection is string damaged => IsBatch
+            ? $"Can't read {System.IO.Path.GetFileName(damaged)}. Deselect it to continue."
+            : "Can't read this file. It may be damaged.",
+        // In a group with photos, say what to do instead of only what's wrong.
+        BackgroundTool when SelectionHasVideo && IsBatch && batchFiles.Any(Converter.IsImage) =>
+            $"Deselect the {VideoWord} to remove the background from the photos.",
+        UpscaleTool when SelectionHasVideo && IsBatch && batchFiles.Any(Converter.IsImage) =>
+            $"Deselect the {VideoWord} to upscale the photos.",
         BackgroundTool when SelectionHasVideo => "Remove background is available for photos only.",
         UpscaleTool when SelectionHasVideo => "Upscaling is available for photos only.",
         ConvertTool when IsMixedBatch => "Select only photos or only videos to convert.",
@@ -1579,6 +1652,11 @@ public partial class Overlay : Window
         UpscaleTool when SingleKind is "svg" => "SVGs scale without losing quality. Use Convert to export at a larger size.",
         _ => null
     };
+
+    // A logo or an icon is not a photo.
+    private string PhotoWord => SingleKind is "svg" or "ico" ? " image" : " photo";
+
+    private string VideoWord => batchFiles.Count(Converter.IsVideo) == 1 ? "video" : "videos";
 
     // File kind when there's only one in the selection (null with groups, links or nothing).
     private string? SingleKind => !IsBatch && currentFile is not null && Converter.IsImage(currentFile) ? Converter.KindOf(currentFile) : null;
@@ -1592,12 +1670,13 @@ public partial class Overlay : Window
         activeTool = tool;
         Hint.Text = DefaultHint;
         RefreshToolHighlight();
+        formatPickedByUser = false;
         bool download = tool == DownloadTool;
         bool video = IsVideoPanel;
         bool compress = tool == CompressTool && !video, upscale = tool == UpscaleTool, background = tool == BackgroundTool;
         bool convert = tool == ConvertTool && !video;
         PanelTitle.Text = download ? "Download from link" : video ? (tool == CompressTool ? "Compress video" : "Convert video")
-            : compress ? "Compress photo" : upscale ? "Upscaling" : background ? "Remove background" : "Convert photo";
+            : compress ? "Compress" + PhotoWord : upscale ? "Upscaling" : background ? "Remove background" : "Convert" + PhotoWord;
         PanelInfo.Visibility = convert ? Visibility.Collapsed : Visibility.Visible;
         CompressRows.Visibility = compress || video ? Visibility.Visible : Visibility.Collapsed;
         LongSideLabel.Visibility = LongSideChoices.Visibility = compress ? Visibility.Visible : Visibility.Collapsed;
@@ -1642,12 +1721,69 @@ public partial class Overlay : Window
                 else
                     UpdateSizeEstimate();
             };
+        // Click only comes from the user (mouse or keyboard), never from IsChecked set in code.
+        if (parent == FormatChoices || parent == CompressFormats || parent == UpscaleFormats)
+            chip.Click += (_, _) => formatPickedByUser = true;
         parent.Children.Add(chip);
         return chip;
     }
 
+    private bool formatPickedByUser;
+
+    // A short line under the options when the chosen output loses something: transparency or animation.
+    private void RefreshFormatNote()
+    {
+        string? note = null;
+        if (ToolPanel.IsVisible && !IsBatch && !IsVideoPanel && currentFile is string file && Converter.IsImage(file)
+            && fileTraits.ContainsKey(file))
+        {
+            string? target = activeTool switch
+            {
+                ConvertTool => Selected<string>(FormatChoices),
+                CompressTool => Selected<string>(CompressFormats),
+                UpscaleTool => Selected<string>(UpscaleFormats),
+                _ => null
+            };
+            var parts = new List<string>();
+            if (target is "jpg" or "bmp" or "avif" && MayBeTransparent(file))
+                parts.Add($"{target.ToUpperInvariant()} has no transparency: transparent areas become white.");
+            if (IsAnimated(file) && activeTool is ConvertTool or UpscaleTool or BackgroundTool)
+                parts.Add("Animated GIF: only the first frame is kept.");
+            if (parts.Count > 0)
+                note = string.Join(" ", parts);
+        }
+        FormatNote.Text = note;
+        FormatNote.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private static string DefaultConvertTarget(bool transparent, IReadOnlyList<string> targets) =>
+        transparent ? targets.FirstOrDefault(target => target is "png" or "webp") ?? targets[0] : targets[0];
+
+    // An opaque PNG is usually a photo or a screenshot: WEBP shrinks it without the banding of a 256-color PNG.
+    private string DefaultCompressTarget(string file, string kind) =>
+        kind == "png" && fileTraits.TryGetValue(file, out var traits) && traits.Transparent == false ? "webp" : DefaultCompressTarget(kind);
+
+    // The photo's details arrived after the panel opened: the suggested format follows them, unless the user already chose.
+    private void ApplyTraitsToPanel()
+    {
+        if (currentFile is string file && !IsBatch && !formatPickedByUser && !IsVideoPanel)
+        {
+            string? preferred = activeTool switch
+            {
+                ConvertTool => DefaultConvertTarget(MayBeTransparent(file), FormatChoices.Children.OfType<RadioButton>().Select(chip => (string)chip.Tag).ToArray()),
+                CompressTool => DefaultCompressTarget(file, Converter.KindOf(file)),
+                _ => null
+            };
+            Panel? choices = activeTool == ConvertTool ? FormatChoices : activeTool == CompressTool ? CompressFormats : null;
+            if (preferred is not null && choices?.Children.OfType<RadioButton>().FirstOrDefault(chip => Equals(chip.Tag, preferred)) is RadioButton chip)
+                chip.IsChecked = true;
+        }
+        RefreshFormatNote();
+    }
+
     private void RefreshImageSetup()
     {
+        RefreshFormatNote();
         if (!ToolPanel.IsVisible || activeTool is not (CompressTool or ConvertTool or UpscaleTool) || IsVideoPanel)
             return;
         bool compress = activeTool == CompressTool;
@@ -1689,8 +1825,16 @@ public partial class Overlay : Window
         int revision = panelRevision;
         FormatChoices.Children.Clear();
         foreach (string target in targets)
-            Chip(target.ToUpperInvariant(), target, "ConvertFormat", FormatChoices);
-        var initial = FormatChoices.Children.OfType<RadioButton>().FirstOrDefault(chip => IsPhotoBatch && Equals(chip.Tag, batchConvertTarget))
+        {
+            var chip = Chip(target.ToUpperInvariant(), target, "ConvertFormat", FormatChoices);
+            // All eight formats (SVG, groups) stay on one line instead of leaving ICO alone on a second one.
+            if (targets.Count > 7)
+                chip.Padding = new Thickness(10, 7, 10, 7);
+        }
+        // A transparent photo is offered a format that keeps transparency (PNG or WEBP), not JPG.
+        string preferred = IsPhotoBatch && batchConvertTarget is string previous ? previous
+            : DefaultConvertTarget(IsPhotoBatch ? batchFiles.Any(MayBeTransparent) : MayBeTransparent(file), targets);
+        var initial = FormatChoices.Children.OfType<RadioButton>().FirstOrDefault(chip => Equals(chip.Tag, preferred))
             ?? (RadioButton)FormatChoices.Children[0];
         initial.IsChecked = true;
         SetSizeFields(null);
@@ -1772,8 +1916,8 @@ public partial class Overlay : Window
             chip.ToolTip = note;
         }
         CompressFormats.Children.Clear();
-        string preferred = IsBatch && batchCompressPreset is { } preset ? preset.Target : DefaultCompressTarget(kind);
-        bool mayBeTransparent = kind is not ("jpg" or "heic") && !Converter.IsRaw(kind);
+        string preferred = IsBatch && batchCompressPreset is { } preset ? preset.Target : DefaultCompressTarget(file, kind);
+        bool mayBeTransparent = MayBeTransparent(file);
         foreach (string target in Converter.CompressTargets)
         {
             var chip = Chip(target.ToUpperInvariant(), target, "CompressFormat", CompressFormats);
@@ -1841,6 +1985,9 @@ public partial class Overlay : Window
             chip.IsEnabled = smaller;
             chip.Visibility = smaller ? Visibility.Visible : Visibility.Collapsed;
         }
+        // A small photo has nothing to choose: "Original" alone is not a choice, the row goes away.
+        bool anySmaller = LongSideChoices.Children.OfType<RadioButton>().Skip(1).Any(chip => chip.IsEnabled);
+        LongSideLabel.Visibility = LongSideChoices.Visibility = anySmaller ? Visibility.Visible : Visibility.Collapsed;
         PanelInfo.Text = $"{kind.ToUpperInvariant()} · {Converter.FormatBytes(weight)} · {size.Width} × {size.Height} px";
     }
 
@@ -2255,6 +2402,14 @@ public partial class Overlay : Window
             && activeTool == tool && currentFile == file;
     }
 
+    // "1.7–1.9 MB" instead of "1.7 MB–1.9 MB" when both ends share the unit.
+    private static string ByteRange(long minimum, long maximum)
+    {
+        string low = Converter.FormatBytes(minimum), high = Converter.FormatBytes(maximum);
+        int space = low.LastIndexOf(' ');
+        return space > 0 && high.EndsWith(low[space..], StringComparison.Ordinal) ? $"{low[..space]}–{high}" : $"{low}–{high}";
+    }
+
     private void EnableSizeEstimate(VideoInfo? videoInfo = null)
     {
         estimateVideoInfo = videoInfo;
@@ -2324,7 +2479,7 @@ public partial class Overlay : Window
                 {
                     label = $"Estimated size · ≈ {Converter.FormatBytes(measured)}";
                     if (videoSize is { } estimate && Converter.FormatBytes(estimate.Minimum) != Converter.FormatBytes(estimate.Maximum))
-                        label += $" ({Converter.FormatBytes(estimate.Minimum)}–{Converter.FormatBytes(estimate.Maximum)})";
+                        label += $" ({ByteRange(estimate.Minimum, estimate.Maximum)})";
                     if (Converter.Weight(source) is long original && original > 0)
                     {
                         if (compress && (videoSize?.Minimum ?? measured) >= original)
@@ -2517,8 +2672,10 @@ public partial class Overlay : Window
         if (!converting)
             _ = Upscaler.Warm(upscaleModel, CancellationToken.None);
         int seconds = Upscaler.EstimateSeconds(size, factor, upscaleModel);
-        string time = seconds < 60 ? $"about {Math.Max(1, seconds)} s" : $"about {(int)Math.Round(seconds / 60.0)} min";
-        PanelInfo.Text = $"{size.Width} × {size.Height} → {size.Width * factor} × {size.Height * factor} px · {time}";
+        string time = seconds < 60 ? $"About {Math.Max(1, seconds)} s" : $"About {(int)Math.Round(seconds / 60.0)} min";
+        // Same order as Remove background: type · size → result · time.
+        string kind = currentFile is string file ? Converter.KindOf(file).ToUpperInvariant() + " · " : "";
+        PanelInfo.Text = $"{kind}{size.Width} × {size.Height} → {size.Width * factor} × {size.Height * factor} px · {time}";
         if (Animated && ToolPanel.IsVisible)
             PanelInfo.BeginAnimation(OpacityProperty, new DoubleAnimation(0.3, 1, TimeSpan.FromMilliseconds(160)));
     }
@@ -2690,6 +2847,7 @@ public partial class Overlay : Window
     private void ShowOptionsPanel()
     {
         ToolPanel.Visibility = Visibility.Visible;
+        RefreshFormatNote();
         if (!Animated)
             return;
         FadeIn(ToolPanel, 0.4, 170);
@@ -2792,7 +2950,9 @@ public partial class Overlay : Window
         bool photoOnly = toolWaitingForFile is BackgroundTool or UpscaleTool;
         bool multiple = mediaFiles.Count > 1;
         CompactSourceTitle.Text = multiple ? "Add files" : waiting ? (photoOnly ? "Add a photo" : "Add a photo or video")
-            : previewSource is null ? "Drop a file here" : HubTitle.Text;
+            : previewSource is null ? "Drop a file here"
+            // The type is already on the line below ("PNG · 1.2 MB"): the extension would only push the name into "…".
+            : previewSource.IsFile ? System.IO.Path.GetFileNameWithoutExtension(HubTitle.Text) : HubTitle.Text;
         CompactSourceHelp.Text = multiple ? $"{checkedFiles.Count} of {mediaFiles.Count} selected"
             : waiting || previewSource is null ? "Or choose a file" : HubHint.Text;
         bool showOutline = hubDragActive || waiting || previewSource is null || multiple;
@@ -3355,8 +3515,8 @@ public partial class Overlay : Window
         if (jobCancellation?.IsCancellationRequested == true)
             return; // keeps "Canceling…"
         string spent = FormatDuration(elapsed);
-        JobDetail.Text = jobFraction >= 1 ? $"Almost done · {spent}"
-            : jobRemaining is double left ? (left < 1.5 ? $"Almost done · {spent}" : $"About {FormatDuration(left)} left · {spent}")
+        JobDetail.Text = jobFraction >= 1 ? "Almost done"
+            : jobRemaining is double left ? (left < 1.5 ? "Almost done" : $"About {FormatDuration(left)} left")
             : elapsed < 1 ? "Starting…" : $"{spent} elapsed";
     }
 
@@ -3465,6 +3625,21 @@ public partial class Overlay : Window
             StopProgress(false);
             Hint.Text = message;
         }
+        catch (Exception error)
+        {
+            // Safety net: an error no engine expected still ends with a message here, and the previous result comes back.
+            App.LogError(error);
+            message = error switch
+            {
+                OutOfMemoryException => "Not enough memory for this file.",
+                IOException or UnauthorizedAccessException => "Could not read or write the file. Close it in other programs and try again.",
+                _ => "Something went wrong. The details are in errors.log."
+            };
+            EndJobCard();
+            StopProgress(false);
+            Hint.Text = message;
+            Shake(Hint);
+        }
         finally
         {
             EndJobCard();
@@ -3519,7 +3694,11 @@ public partial class Overlay : Window
 
     private void SetDownloadLink(string text)
     {
-        if (!Uri.TryCreate(text.Trim(), UriKind.Absolute, out var link) || !LinkDownloader.IsWebLink(link))
+        text = text.Trim();
+        // "youtube.com/watch?v=…" or "www.tiktok.com/…" as typed: the https:// is implied.
+        if (!text.Contains("://", StringComparison.Ordinal) && Regex.IsMatch(text, @"\A[\w-]+(\.[\w-]+)+(:\d+)?([/?#]\S*)?\z"))
+            text = "https://" + text;
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var link) || !LinkDownloader.IsWebLink(link))
         {
             Hint.Text = "Enter a valid URL starting with https:// or http://.";
             return;

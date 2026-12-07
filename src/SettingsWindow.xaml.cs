@@ -46,6 +46,7 @@ public partial class SettingsWindow : Window
         Resources.MergedDictionaries.Add(new ResourceDictionary());
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
+        StartupSwitch.IsChecked = Startup.IsEnabled;
         var version = typeof(SettingsWindow).Assembly.GetName().Version;
         VersionText.Text = AboutVersion.Text = $"Version {version?.ToString(3) ?? "1.0.0"}";
         AboutVersion.Text += " · Photo and video tools for Windows";
@@ -292,8 +293,8 @@ public partial class SettingsWindow : Window
         ("DirectML", "GPU acceleration on any DirectX 12 graphics card · © Microsoft Corporation", "Microsoft DirectML license", "https://github.com/microsoft/DirectML"),
         ("SharpVectors", "Reads SVG files in Convert · © Elinam LLC", "BSD 3-Clause", "https://github.com/ElinamLLC/SharpVectors"),
         (".NET, WPF and Windows Forms", "App framework · © .NET Foundation and contributors", "MIT", "https://github.com/dotnet/wpf"),
-        ("FFmpeg", "Video, WebP and AVIF encoding. Installed separately, not bundled with Winky · © the FFmpeg developers", "LGPL 2.1+ / GPL 2+", "https://ffmpeg.org"),
-        ("yt-dlp", "Download from link. Installed separately, not bundled with Winky", "The Unlicense", "https://github.com/yt-dlp/yt-dlp"),
+        ("FFmpeg", "Video, WebP, AVIF and PNG encoding. Separate program, downloaded by the setup from the gyan.dev essentials build · © the FFmpeg developers", "GPL 3", "https://www.gyan.dev/ffmpeg/builds/"),
+        ("yt-dlp", "Download from link. Separate program, downloaded by the setup from the official release", "The Unlicense", "https://github.com/yt-dlp/yt-dlp"),
         ("Space Grotesk", "Typeface of the Winky wordmark · © Florian Karsten", "SIL Open Font License 1.1", "https://github.com/floriankarsten/space-grotesk"),
     };
 
@@ -737,6 +738,11 @@ public partial class SettingsWindow : Window
     {
         if (!validHex || capturing)
             return;
+        if (!Startup.Set(StartupSwitch.IsChecked == true))
+        {
+            ReportStatus("Windows did not allow changing Start with Windows.", error: true);
+            return;
+        }
         string? error = saveSettings(new WheelTheme(FormatHex(background), FormatHex(accent), shortcut, upscaleOnCpu,
             styles.Count > 0 ? styles.ToArray() : null, glassStrength, prismStrength));
         if (error is null)

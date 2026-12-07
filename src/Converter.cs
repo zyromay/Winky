@@ -31,6 +31,7 @@ internal sealed record ImageQuality(int Jpeg, int Webp, int AvifCrf, int PngColo
 }
 
 internal readonly record struct Compression(string Output, long Before, long After);
+internal readonly record struct ImageTraits(bool Readable, bool? Transparent, bool Animated);
 
 internal sealed record VideoQuality(int H264Crf, int Vp9Crf, int AacKbps, int OpusKbps)
 {
@@ -103,6 +104,52 @@ internal static class Converter
         {
             return null;
         }
+    }
+
+    // What the panels need to know about a file before offering formats: can it be read at all,
+    // does it really use transparency (null = unknown), is it an animation.
+    public static async Task<ImageTraits> InspectAsync(string path)
+    {
+        if (!IsImage(path))
+            return new ImageTraits(true, false, false);
+        if (Kind(path) == "svg")
+            return new ImageTraits(await MeasureAsync(path) is not null, true, false);
+        try
+        {
+            var traits = await OnSta(() =>
+            {
+                try
+                {
+                    using var stream = File.OpenRead(path);
+                    var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                    var frame = decoder.Frames[0];
+                    bool transparent = HasAlpha(frame.Format) && HasTransparentPixels(frame);
+                    return (ImageTraits?)new ImageTraits(true, transparent, decoder.Frames.Count > 1);
+                }
+                catch (Exception error) when (error is NotSupportedException or FileFormatException or System.Runtime.InteropServices.COMException
+                    or ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+                {
+                    return null;
+                }
+            });
+            if (traits is ImageTraits found)
+                return found;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { }
+        // Not readable by Windows (TGA, EXR, PSD…): FFmpeg may still read it, transparency unknown.
+        return new ImageTraits(await MeasureAsync(path) is not null, null, false);
+    }
+
+    // Checked on a small copy: fast even on large photos, and averaging keeps transparent areas visible.
+    private static bool HasTransparentPixels(BitmapSource frame)
+    {
+        double scale = Math.Min(1, 512.0 / Math.Max(frame.PixelWidth, frame.PixelHeight));
+        BitmapSource small = scale < 1 ? new TransformedBitmap(frame, new ScaleTransform(scale, scale)) : frame;
+        var (pixels, _, _) = Bgra(small);
+        for (int index = 3; index < pixels.Length; index += 4)
+            if (pixels[index] < 250)
+                return true;
+        return false;
     }
 
     // Compresses a photo: same engine as Convert, with lower quality and no metadata.

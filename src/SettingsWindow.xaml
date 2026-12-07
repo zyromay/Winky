@@ -352,6 +352,35 @@
       </DockPanel>
      </Border>
      <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+      <DockPanel>
+       <ToggleButton x:Name="StartupSwitch" DockPanel.Dock="Right" Width="44" Height="24" Cursor="Hand" VerticalAlignment="Center"
+                     AutomationProperties.Name="Start Winky with Windows">
+        <ToggleButton.Template>
+         <ControlTemplate TargetType="ToggleButton">
+          <Grid>
+           <Border x:Name="Track" CornerRadius="12" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="1"/>
+           <Ellipse x:Name="Knob" Width="16" Height="16" Margin="4,0" HorizontalAlignment="Left" Fill="{DynamicResource Muted}"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+           <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentMark}"/>
+            <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentMark}"/>
+            <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+            <Setter TargetName="Knob" Property="Fill" Value="White"/>
+           </Trigger>
+           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentMark}"/></Trigger>
+           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
+          </ControlTemplate.Triggers>
+         </ControlTemplate>
+        </ToggleButton.Template>
+       </ToggleButton>
+       <StackPanel VerticalAlignment="Center">
+        <TextBlock Text="Start with Windows" FontWeight="SemiBold"/>
+        <TextBlock Text="Winky waits in the tray, ready for the shortcut" Foreground="{DynamicResource Muted}" FontSize="12.5"/>
+       </StackPanel>
+      </DockPanel>
+     </Border>
+     <Border Style="{StaticResource Card}" Margin="0,12,0,0">
       <StackPanel>
        <TextBlock Text="Run AI tools on" FontWeight="SemiBold"/>
        <TextBlock Text="Upscaling and Remove background. The graphics card is usually much faster; the processor works on any PC." Foreground="{DynamicResource Muted}" FontSize="12.5" TextWrapping="Wrap" Margin="0,2,0,12"/>

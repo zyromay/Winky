@@ -697,6 +697,17 @@
               Margin="99,10,0,0" Padding="0" Visibility="{Binding Visibility, ElementName=SizeEstimate}">
        <TextBlock x:Name="SizeEstimate" TextAlignment="Center" Visibility="Collapsed"/>
       </Border>
+      <!-- what the chosen output loses (transparency, animation): said before saving, not discovered after -->
+      <DockPanel x:Name="FormatNoteRow" Margin="99,8,8,0" HorizontalAlignment="Left"
+                 Visibility="{Binding Visibility, ElementName=FormatNote}">
+       <Border DockPanel.Dock="Left" Width="16" Height="16" CornerRadius="8" Margin="0,1,7,0" VerticalAlignment="Top"
+               Background="{DynamicResource AccentSurface}">
+        <TextBlock Text="!" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentInk}"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       </Border>
+       <TextBlock x:Name="FormatNote" TextWrapping="Wrap" FontSize="13" MaxWidth="340" Visibility="Collapsed"
+                  AutomationProperties.LiveSetting="Polite"/>
+      </DockPanel>
       </StackPanel>
      </DockPanel>
     </Border>

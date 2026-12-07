@@ -44,12 +44,7 @@ public partial class App : Application
         // Safety net: an unexpected error is logged and the app stays open in the tray.
         DispatcherUnhandledException += (_, args) =>
         {
-            try
-            {
-                System.IO.Directory.CreateDirectory(AppPaths.LocalData);
-                System.IO.File.AppendAllText(System.IO.Path.Combine(AppPaths.LocalData, "errors.log"), $"{DateTime.Now:s} {args.Exception}{Environment.NewLine}");
-            }
-            catch (Exception) { }
+            LogError(args.Exception);
             args.Handled = true;
             Notify("Something went wrong. Winky is still running.", null);
         };
@@ -117,6 +112,16 @@ public partial class App : Application
     }
 
     internal string ShortcutText => theme.EffectiveShortcut.ToString();
+
+    internal static void LogError(Exception error)
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(AppPaths.LocalData);
+            System.IO.File.AppendAllText(System.IO.Path.Combine(AppPaths.LocalData, "errors.log"), $"{DateTime.Now:s} {error}{Environment.NewLine}");
+        }
+        catch (Exception) { }
+    }
 
     internal void StartTutorial()
     {
