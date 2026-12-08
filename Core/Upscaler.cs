@@ -23,8 +23,8 @@ internal static class Upscaler
     // 384 px tiles as in the tests on a GTX 1660 Ti (FP32).
     private static readonly (string File, string Input, int Core, int Margin)[] Models =
     {
-        ("ScaleAI_PLKSR-lite_x4.onnx", "lr", 384, 32),
-        ("ScaleAI_PLKSR-3M_x4.onnx", "lr", 384, 32)
+        ("WinkyUpscaler-Fast_x4.onnx", "lr", 384, 32),
+        ("WinkyUpscaler-Detailed_x4.onnx", "lr", 384, 32)
     };
     // Settings choice (also applies to Remove background): see AiSession.
     public static bool PreferCpu { get => AiSession.PreferCpu; set => AiSession.PreferCpu = value; }

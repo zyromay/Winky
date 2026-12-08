@@ -8,7 +8,7 @@ This file is copied next to `Winky.exe`. The same list is in **Settings → Abou
 | Component | Used for | Copyright | License |
 |---|---|---|---|
 | **BiRefNet (lite)**, re-exported to ONNX with FP16 weights | Remove background | © 2024 Zheng Peng et al. | MIT · https://github.com/ZhengPeng7/BiRefNet |
-| **WinkyUpscaler** (`ScaleAI_PLKSR-lite_x4.onnx` = Fast, `ScaleAI_PLKSR-3M_x4.onnx` = Detailed) | Upscaling | Made by the Winky team (not yet published). Architecture: PLKSR by Dongheon Lee et al., https://github.com/dslisleedh/PLKSR | Winky; free to use for any purpose with Winky |
+| **WinkyUpscaler** (`WinkyUpscaler-Fast_x4.onnx` and `WinkyUpscaler-Detailed_x4.onnx`) | Upscaling | Made by the Winky team (not yet published). Architecture: PLKSR by Dongheon Lee et al., https://github.com/dslisleedh/PLKSR | Winky; free to use for any purpose with Winky |
 
 ## Libraries shipped with Winky
 

@@ -96,6 +96,17 @@ internal static class Installer
         }
         if (!File.Exists(Path.Combine(root, AppExe)))
             throw new IOException($"{AppExe} is missing from the setup package.");
+
+        // Models renamed or dropped in this version: an update over an older install leaves no stale model behind.
+        var packaged = new HashSet<string>(zip.Entries.Select(entry => entry.FullName.Replace('/', '\\')), StringComparer.OrdinalIgnoreCase);
+        string models = Path.Combine(root, "Models");
+        if (Directory.Exists(models))
+            foreach (string model in Directory.EnumerateFiles(models, "*.onnx"))
+                if (!packaged.Contains(model.Substring(root.Length)))
+                {
+                    try { File.Delete(model); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Log(error); }
+                }
     }
 
     internal static void Register(string folder, bool startWithWindows, bool desktopIcon)
