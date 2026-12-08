@@ -2,7 +2,7 @@
   "manifestVersion": 5,
   "id": "com.winky.photoshop",
   "name": "Winky",
-  "version": "2.1.0",
+  "version": "1.0.0",
   "main": "index.html",
   "host": { "app": "PS", "minVersion": "25.0.0", "data": { "apiVersion": 2 } },
   "requiredPermissions": { "localFileSystem": "fullAccess" },

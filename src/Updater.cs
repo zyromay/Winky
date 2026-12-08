@@ -21,8 +21,8 @@ internal enum UpdateStage { None, Checking, UpToDate, Failed, Available, Downloa
 
 internal static class Updater
 {
-    // Releases must be readable without signing in: while the repository is private, GitHub answers 404 and Winky stays quiet.
-    internal const string Repository = "zyromay/Winky";
+    // Releases must be readable without signing in, so the setups live in a public repository of their own.
+    internal const string Repository = "zyromay/Winky-Releases";
     private static readonly HttpClient Http = CreateClient();
 
     // Where the latest release is read from. Tests point it at a local server to simulate an update without publishing one.
