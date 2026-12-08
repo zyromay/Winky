@@ -47,7 +47,7 @@ public partial class SettingsWindow : Window
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         StartupSwitch.IsChecked = Startup.IsEnabled;
-        PresenceSwitch.IsChecked = theme.SharePresence;
+        PresenceSwitch.IsChecked = theme.ShareUsage;
         paletteSize = theme.PaletteSize;
         foreach (RadioButton choice in SizeChoices.Children)
             choice.IsChecked = Math.Abs(double.Parse((string)choice.Tag, System.Globalization.CultureInfo.InvariantCulture) - paletteSize) < .01;
@@ -64,11 +64,19 @@ public partial class SettingsWindow : Window
                 shownPeriod = period;
 
                 LiveDot.Visibility = presence.Online is null ? Visibility.Collapsed : Visibility.Visible;
+                // A live count is shown big, like the photos; a status message stays at reading size.
                 if (presence.Online is int online)
-                    CountTo(PresenceStatus, online, LivePresence.OnlineText, pulse: true);
+                {
+                    PresenceStatus.FontSize = 44;
+                    PresenceUnit.Visibility = Visibility.Visible;
+                    PresenceUnit.Text = online == 1 ? "person using Winky" : "people using Winky";
+                    CountTo(PresenceStatus, online, n => n.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("en-US")), pulse: true);
+                }
                 else
                 {
                     counts.Remove(PresenceStatus);
+                    PresenceStatus.FontSize = 15;
+                    PresenceUnit.Visibility = Visibility.Collapsed;
                     PresenceStatus.Text = presence.Status;
                 }
 
@@ -94,6 +102,7 @@ public partial class SettingsWindow : Window
         VersionText.Text = AboutVersion.Text = $"Version {version?.ToString(3) ?? "1.0.0"}";
         AboutVersion.Text += " · Photo and video tools for Windows";
         RenderCredits();
+        RenderQuickColors();
         LoadColor();
         RenderStyles();
         RenderShortcut();
@@ -122,6 +131,7 @@ public partial class SettingsWindow : Window
     {
         prismStrength = e.NewValue / 100;
         GlassPreviewScene?.SetPrism(prismStrength);
+        TuneWindowGlass();
         if (PrismValue is not null)
             PrismValue.Text = $"{Math.Round(prismStrength * 100)}%";
     }
@@ -133,6 +143,16 @@ public partial class SettingsWindow : Window
             GlassValue.Text = $"{e.NewValue}%";
         GlassPreviewScene?.SetStrength(glassStrength);
         UpdateGlassPreviewTint();
+        TuneWindowGlass();
+        UpdateWindowTint();
+    }
+
+    private void TuneWindowGlass()
+    {
+        if (!glassOn)
+            return;
+        glassTune.Stop();
+        glassTune.Start();
     }
 
     // Glass preview: a fake colorful scene behind a box with the same tint and the same engine as the palette.
@@ -216,12 +236,17 @@ public partial class SettingsWindow : Window
         return bitmap;
     }
 
+    // Opens the window on a page, for example the tray's "Winky community".
+    internal void ShowPage(string page) =>
+        (page switch { "community" => NavCommunity, "appearance" => NavAppearance, "about" => NavAbout, _ => NavGeneral }).IsChecked = true;
+
     private void Navigate(object sender, RoutedEventArgs e)
     {
         if (AppearancePage is null)
             return;
         AppearancePage.Visibility = sender == NavAppearance ? Visibility.Visible : Visibility.Collapsed;
         GeneralPage.Visibility = sender == NavGeneral ? Visibility.Visible : Visibility.Collapsed;
+        CommunityPage.Visibility = sender == NavCommunity ? Visibility.Visible : Visibility.Collapsed;
         AboutPage.Visibility = sender == NavAbout ? Visibility.Visible : Visibility.Collapsed;
         Pages.ScrollToTop();
     }
@@ -674,15 +699,135 @@ public partial class SettingsWindow : Window
         UpdatePickerMarkers();
     }
 
-    // Windows 11 (22H2+) blurs what's behind the window live, on the GPU, at no cost to the app:
-    // the Settings get the same glass feel as the palette. Older Windows keeps the solid colors.
-    private bool acrylic;
+    // The Settings wear the palette's own glass (OverlayGlass): what's behind the window, captured with the
+    // window left out, blurred and bent at the edges, tuned by the same Glass and Prism sliders.
+    // Windows' acrylic was tried first: it only shows on the active window and can't follow those sliders.
+    // Without capture exclusion (old Windows) or in high contrast the window keeps solid colors.
+    private bool glassOn;
+    private bool glassBusy, sceneStale = true;
+    private long glassPrint;
+    private int glassQuiet;
+    private DateTime movedAt;
+    private readonly System.Windows.Threading.DispatcherTimer glassTimer = new() { Interval = GlassBusyInterval };
+    private readonly System.Windows.Threading.DispatcherTimer glassTune = new() { Interval = TimeSpan.FromMilliseconds(110) };
+    private static readonly TimeSpan GlassBusyInterval = TimeSpan.FromMilliseconds(100), GlassQuietInterval = TimeSpan.FromMilliseconds(400);
+    internal TimeSpan LastGlassTime { get; private set; } // test bench: cost of a full refraction of the window
+    internal TimeSpan LastTuneTime { get; private set; } // test bench: cost of a slider change
+
+    private void StartGlass()
+    {
+        if (SystemParameters.HighContrast)
+            return;
+        LocationChanged += (_, _) => { sceneStale = true; movedAt = DateTime.UtcNow; };
+        WindowGlass.SizeChanged += (_, _) => sceneStale = true;
+        WindowGlass.Refracted += UpdateWindowTint;
+        glassTimer.Tick += (_, _) => RefreshWindowGlass();
+        // the sliders move the window's glass too, but at most ~9 times a second: a whole window costs
+        // far more to refract than the palette
+        // A slider change rebuilds the glass from a fresh capture, the same path as opening the window:
+        // changing strength on a glass that already holds a scene left the window blank on screen.
+        glassTune.Tick += (_, _) =>
+        {
+            glassTune.Stop();
+            sceneStale = true;
+            RefreshWindowGlass();
+        };
+        Closed += (_, _) => { glassTimer.Stop(); glassTune.Stop(); };
+        glassTimer.Start();
+        RefreshWindowGlass();
+    }
+
+    private System.Drawing.Rectangle GlassBounds()
+    {
+        var corner = WindowGlass.PointToScreen(new Point(0, 0));
+        var dpi = VisualTreeHelper.GetDpi(WindowGlass);
+        return new System.Drawing.Rectangle((int)Math.Round(corner.X), (int)Math.Round(corner.Y),
+            (int)Math.Ceiling(WindowGlass.ActualWidth * dpi.DpiScaleX), (int)Math.Ceiling(WindowGlass.ActualHeight * dpi.DpiScaleY));
+    }
+
+    // Win11 windows have 8 px corners: the lens bends the edge on the same curve.
+    private OverlayGlass.Surface WholeWindow() => new(new Rect(0, 0, WindowGlass.ActualWidth, WindowGlass.ActualHeight), 8);
+
+    // Still: only what changed behind the window is refreshed, often while it changes, rarely when it doesn't.
+    // Moved: once it settles, the whole scene is captured again at the new place.
+    private async void RefreshWindowGlass()
+    {
+        if (glassBusy || !IsVisible || WindowState == WindowState.Minimized || WindowGlass.ActualWidth <= 0
+            || (DateTime.UtcNow - movedAt).TotalMilliseconds < 140)
+            return;
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        glassBusy = true;
+        try
+        {
+            if (sceneStale || WindowGlass.PatchArea(0) is not Int32Rect area)
+            {
+                sceneStale = false;
+                var (snapshot, print) = await OverlayGlass.CaptureBehindAsync(handle, GlassBounds());
+                if (snapshot is null)
+                {
+                    glassTimer.Stop(); // this Windows can't leave the window out of a capture: solid colors
+                    return;
+                }
+                if (!IsVisible)
+                    return;
+                glassPrint = print;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                WindowGlass.SetDesktop(null); // empty first, so strength and prism don't recompute the old scene
+                WindowGlass.SetStrength(glassStrength);
+                WindowGlass.SetPrism(prismStrength);
+                WindowGlass.SetDesktop(snapshot);
+                WindowGlass.Update(WholeWindow(), new OverlayGlass.Surface(Rect.Empty, 0));
+                LastGlassTime = clock.Elapsed;
+                if (!glassOn)
+                {
+                    glassOn = true;
+                    chromeColors = default;
+                    UpdateChrome();
+                }
+                return;
+            }
+            var bounds = GlassBounds();
+            var shot = await OverlayGlass.CaptureBehindRawAsync(handle,
+                new System.Drawing.Rectangle(bounds.X + area.X, bounds.Y + area.Y, area.Width, area.Height));
+            if (shot is null)
+                return;
+            if (shot.Fingerprint == glassPrint || sceneStale || !IsVisible)
+            {
+                OverlayGlass.Release(shot);
+                if (++glassQuiet == 6)
+                    glassTimer.Interval = GlassQuietInterval;
+                return;
+            }
+            glassPrint = shot.Fingerprint;
+            glassQuiet = 0;
+            glassTimer.Interval = GlassBusyInterval;
+            await WindowGlass.PatchAsync(shot, area);
+        }
+        finally
+        {
+            glassBusy = false;
+        }
+    }
+
+    // Like the palette: the style's background tints the glass, a little more over bright or busy backdrops.
+    // Settings carry more text than the palette, so the tint never goes below ~60% cover.
+    private void UpdateWindowTint()
+    {
+        if (!glassOn || Resources.MergedDictionaries.Count == 0)
+            return;
+        var canvas = CanvasColor();
+        var tint = WheelTheme.GlassTint(canvas, glassStrength, WindowGlass.PickerLight);
+        tint.A = Math.Max(tint.A, (byte)150);
+        var dictionary = Resources.MergedDictionaries[0];
+        if (dictionary["Canvas"] is SolidColorBrush current && current.Color == tint)
+            return;
+        dictionary["Canvas"] = new SolidColorBrush(tint);
+    }
+
+    private Color CanvasColor() => Mix(background, WheelTheme.Ink(background) == Colors.Black ? Colors.White : Colors.Black, .26);
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
-    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
-    private static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref Margins margins);
-    private struct Margins { public int Left, Right, Top, Bottom; }
 
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
@@ -698,22 +843,11 @@ public partial class SettingsWindow : Window
         const int GwlStyle = -16;
         const long WsSysMenu = 0x80000;
         SetWindowLongPtr(window, GwlStyle, new IntPtr(GetWindowLongPtr(window, GwlStyle).ToInt64() & ~WsSysMenu));
-        if (SystemParameters.HighContrast || Environment.OSVersion.Version.Build < 22621)
-            return;
-        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-        var source = System.Windows.Interop.HwndSource.FromHwnd(handle);
-        if (source?.CompositionTarget is null)
-            return;
+        int round = 2; // DWMWCP_ROUND: rounded corners like every Windows 11 window, also without a title bar
+        DwmSetWindowAttribute(window, 33, ref round, sizeof(int));
         int dark = WheelTheme.Ink(background) == Colors.White ? 1 : 0;
-        DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int)); // title bar in the theme's light or dark
-        var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-        int backdrop = 3; // acrylic
-        if (DwmExtendFrameIntoClientArea(handle, ref margins) != 0 || DwmSetWindowAttribute(handle, 38, ref backdrop, sizeof(int)) != 0)
-            return;
-        source.CompositionTarget.BackgroundColor = Colors.Transparent;
-        acrylic = true;
-        chromeColors = default;
-        UpdateChrome();
+        DwmSetWindowAttribute(window, 20, ref dark, sizeof(int)); // frame in the theme's light or dark
+        ContentRendered += (_, _) => StartGlass();
     }
 
     // No Windows title bar: the top strip of the window moves it, like the palette's header.
@@ -755,7 +889,7 @@ public partial class SettingsWindow : Window
 
         var ink = WheelTheme.Ink(background);
         bool light = ink == Colors.Black;
-        var canvas = Mix(background, light ? Colors.White : Colors.Black, .26);
+        var canvas = CanvasColor();
         var sidebar = Mix(canvas, Colors.Black, light ? .045 : .25);
         var panel = Mix(canvas, ink, .055);
         var raised = Mix(canvas, ink, .085);
@@ -764,13 +898,15 @@ public partial class SettingsWindow : Window
         var mark = TowardInk(accent, 4.5, panel, selection, hover);
         var action = TowardInk(accent, 3, canvas, panel);
 
-        // With the Windows 11 glass behind the window, the large surfaces let it show through.
-        byte A(double opacity) => acrylic ? (byte)Math.Round(255 * opacity) : (byte)255;
+        // Over the glass the canvas is the adaptive tint (UpdateWindowTint); sidebar and cards are thin
+        // layers on top of it, so the glass shows through all of them.
+        byte A(double opacity) => glassOn ? (byte)Math.Round(255 * opacity) : (byte)255;
         Resources.MergedDictionaries[0] = new ResourceDictionary
         {
-            ["Canvas"] = new SolidColorBrush(Color.FromArgb(A(.30), canvas.R, canvas.G, canvas.B)),
-            ["Sidebar"] = new SolidColorBrush(Color.FromArgb(A(.16), sidebar.R, sidebar.G, sidebar.B)),
-            ["Panel"] = new SolidColorBrush(Color.FromArgb(A(.46), panel.R, panel.G, panel.B)),
+            ["Base"] = new SolidColorBrush(canvas),
+            ["Canvas"] = new SolidColorBrush(glassOn ? Colors.Transparent : canvas),
+            ["Sidebar"] = new SolidColorBrush(Color.FromArgb(A(.22), sidebar.R, sidebar.G, sidebar.B)),
+            ["Panel"] = new SolidColorBrush(Color.FromArgb(A(.42), panel.R, panel.G, panel.B)),
             ["Raised"] = new SolidColorBrush(raised),
             ["Hover"] = new SolidColorBrush(hover),
             ["Selection"] = new SolidColorBrush(selection),
@@ -784,6 +920,7 @@ public partial class SettingsWindow : Window
                 light ? Color.FromRgb(157, 36, 61) : Color.FromRgb(255, 190, 208), 4.5, canvas, panel))
         };
         chromeColors = (background, accent);
+        UpdateWindowTint();
 
         Color TowardInk(Color color, double minimum, params Color[] surfaces)
         {
@@ -811,9 +948,39 @@ public partial class SettingsWindow : Window
         if (PlaneMarker is null || HueMarker is null)
             return;
         PlaneHue.Color = FromHsv(hue, 1, 1);
+        // the markers wear the color they point at
+        PlaneMarker.Fill = new SolidColorBrush(FromHsv(hue, saturation, value));
+        HueMarker.Fill = new SolidColorBrush(PlaneHue.Color);
         Canvas.SetLeft(PlaneMarker, saturation * Math.Max(0, ColorPlane.ActualWidth - PlaneMarker.Width));
         Canvas.SetTop(PlaneMarker, (1 - value) * Math.Max(0, ColorPlane.ActualHeight - PlaneMarker.Height));
-        Canvas.SetTop(HueMarker, hue / 360 * Math.Max(0, HueStrip.ActualHeight - HueMarker.Height));
+        Canvas.SetLeft(HueMarker, hue / 360 * Math.Max(0, HueStrip.ActualWidth - HueMarker.Width));
+    }
+
+    private static readonly string[] QuickColorValues =
+        { "#190D26", "#111214", "#F7F3FB", "#C77BFF", "#7444D0", "#38BDF8", "#4ADE80", "#CBFA43", "#FFB347", "#FF6B6B", "#F472B6" };
+
+    private void RenderQuickColors()
+    {
+        foreach (var hex in QuickColorValues)
+        {
+            WheelTheme.TryColor(hex, out var color);
+            var dot = new System.Windows.Shapes.Ellipse
+            {
+                Width = 24, Height = 24, Fill = new SolidColorBrush(color),
+                Stroke = new SolidColorBrush(Color.FromArgb(70, 255, 255, 255)), StrokeThickness = 1
+            };
+            var button = new Button { Content = dot, Padding = new Thickness(4), Margin = new Thickness(0, 0, 2, 2), ToolTip = hex };
+            button.SetResourceReference(StyleProperty, "Quiet");
+            button.Padding = new Thickness(4);
+            AutomationProperties.SetName(button, $"Use {hex}");
+            button.Click += (_, _) =>
+            {
+                (hue, saturation, value) = ToHsv(color);
+                SetColor(color);
+                WriteHex(color);
+            };
+            QuickColors.Children.Add(button);
+        }
     }
 
     private void PickStart(object sender, MouseButtonEventArgs e)
@@ -854,7 +1021,7 @@ public partial class SettingsWindow : Window
     {
         double vertical = Math.Clamp(point.Y / surface.ActualHeight, 0, 1);
         if (surface == HueStrip)
-            hue = vertical * 360;
+            hue = Math.Clamp(point.X / surface.ActualWidth, 0, 1) * 359.9;
         else
         {
             saturation = Math.Clamp(point.X / surface.ActualWidth, 0, 1);
@@ -927,15 +1094,21 @@ public partial class SettingsWindow : Window
     {
         ChangeShortcut.Content = capturing ? "Cancel" : "Change";
         Keycaps.Children.Clear();
+        // Keys like the installer's: light caps with an accent edge underneath, so they read as keys to press.
+        // While a new shortcut is being recorded they dim and pulse nothing: the status line says what to do.
         foreach (var label in shortcut.Labels())
         {
+            var text = new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, FontSize = 13 };
+            text.SetResourceReference(TextBlock.ForegroundProperty, "Base");
             var keycap = new Border
             {
-                Margin = new Thickness(5, 0, 0, 0), Padding = new Thickness(8, 4, 8, 4),
-                CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
-                Child = new TextBlock { Text = label }
+                Margin = new Thickness(6, 0, 0, 0), Padding = new Thickness(11, 4, 11, 5), MinWidth = 34,
+                CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(0, 0, 0, 3),
+                Opacity = capturing ? .4 : 1, Child = text
             };
-            keycap.SetResourceReference(Border.BorderBrushProperty, "Line");
+            text.HorizontalAlignment = HorizontalAlignment.Center;
+            keycap.SetResourceReference(Border.BackgroundProperty, "Ink");
+            keycap.SetResourceReference(Border.BorderBrushProperty, "AccentMark");
             Keycaps.Children.Add(keycap);
         }
     }

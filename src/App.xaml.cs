@@ -70,6 +70,7 @@ public partial class App : Application
             overlay?.ShowRecentResult();
         });
         menu.Opening += (_, _) => lastResult.Enabled = overlay?.HasRecentResult == true;
+        menu.Items.Add("Winky community", null, (_, _) => OpenSettings("community"));
         menu.Items.Add("Settings", null, (_, _) => OpenSettings());
         updateItem = menu.Items.Add("Check for updates", null, (_, _) => UpdateClicked());
         menu.Items.Add("Quit", null, (_, _) => Shutdown());
@@ -101,7 +102,7 @@ public partial class App : Application
             CheckForUpdates(manual: false);
         };
         updateTimer.Start();
-        presence.SetEnabled(theme.SharePresence);
+        presence.SetEnabled(theme.ShareUsage);
         if (registeredId is null)
             tray.ShowBalloonTip(4000, "Winky", "This shortcut is already in use. Open Winky from the system tray.", Forms.ToolTipIcon.Info);
 
@@ -298,10 +299,14 @@ public partial class App : Application
         overlay.OpenOnPointerMonitor();
     }
 
-    private void OpenSettings()
+    private void OpenSettings() => OpenSettings(null);
+
+    private void OpenSettings(string? page)
     {
         if (settings != null)
         {
+            if (page is not null)
+                settings.ShowPage(page);
             settings.Activate();
             return;
         }
@@ -309,6 +314,8 @@ public partial class App : Application
         bool returnToOverlay = overlay?.IsVisible == true;
         overlay?.Hide();
         settings = new SettingsWindow(theme, SaveSettings, presence);
+        if (page is not null)
+            settings.ShowPage(page);
         try
         {
             if (settings.ShowDialog() == true)
@@ -355,7 +362,7 @@ public partial class App : Application
             registeredId = replacement;
         }
         theme = candidate;
-        presence.SetEnabled(theme.SharePresence);
+        presence.SetEnabled(theme.ShareUsage);
         Upscaler.PreferCpu = candidate.UpscaleOnCpu;
         RefreshTrayIcon();
         return null;
