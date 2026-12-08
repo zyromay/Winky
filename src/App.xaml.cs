@@ -313,7 +313,7 @@ public partial class App : Application
 
         bool returnToOverlay = overlay?.IsVisible == true;
         overlay?.Hide();
-        settings = new SettingsWindow(theme, SaveSettings, presence);
+        settings = new SettingsWindow(theme, SaveSettings, presence) { PauseShortcut = PauseShortcut };
         if (page is not null)
             settings.ShowPage(page);
         try
@@ -329,6 +329,18 @@ public partial class App : Application
         }
         if (returnToOverlay)
             OpenOverlay();
+    }
+
+    // While Settings record a new shortcut the current one is let go, otherwise Windows hands its keys to the
+    // hotkey and Settings never see them (e.g. Shift + C can't be chosen again while it's the shortcut).
+    private void PauseShortcut(bool paused)
+    {
+        if (registeredId is not int id || messages is null)
+            return;
+        if (paused)
+            UnregisterHotKey(messages.Handle, id);
+        else if (!Register(id, theme.EffectiveShortcut))
+            registeredId = null; // taken meanwhile: the next save registers again
     }
 
     private bool Register(int id, OpeningShortcut shortcut) =>

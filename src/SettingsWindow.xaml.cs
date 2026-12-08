@@ -44,6 +44,16 @@ public partial class SettingsWindow : Window
             .Take(WheelTheme.MaxStyles).ToList();
         InitializeComponent();
         Resources.MergedDictionaries.Add(new ResourceDictionary());
+        // the global shortcut is only paused while this window records one
+        Closed += (_, _) => Capturing = false;
+        Deactivated += (_, _) =>
+        {
+            if (!Capturing)
+                return;
+            Capturing = false;
+            RenderShortcut();
+            UpdateStatus();
+        };
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         StartupSwitch.IsChecked = Startup.IsEnabled;
@@ -717,7 +727,10 @@ public partial class SettingsWindow : Window
     private void StartGlass()
     {
         if (SystemParameters.HighContrast)
+        {
+            Reveal();
             return;
+        }
         LocationChanged += (_, _) => { sceneStale = true; movedAt = DateTime.UtcNow; };
         WindowGlass.SizeChanged += (_, _) => sceneStale = true;
         WindowGlass.Refracted += UpdateWindowTint;
@@ -766,6 +779,7 @@ public partial class SettingsWindow : Window
                 if (snapshot is null)
                 {
                     glassTimer.Stop(); // this Windows can't leave the window out of a capture: solid colors
+                    Reveal();
                     return;
                 }
                 if (!IsVisible)
@@ -784,6 +798,7 @@ public partial class SettingsWindow : Window
                     chromeColors = default;
                     UpdateChrome();
                 }
+                RevealWhenDrawn();
                 return;
             }
             var bounds = GlassBounds();
@@ -847,7 +862,40 @@ public partial class SettingsWindow : Window
         DwmSetWindowAttribute(window, 33, ref round, sizeof(int));
         int dark = WheelTheme.Ink(background) == Colors.White ? 1 : 0;
         DwmSetWindowAttribute(window, 20, ref dark, sizeof(int)); // frame in the theme's light or dark
+        // Opening used to flash: an empty gray frame, then solid colors, then a glass made from a capture that
+        // still held the window itself (Windows' open animation ignores the capture exclusion), then the real
+        // glass. Now the window stays cloaked until its first glass is ready (the capture behind it is clean,
+        // since a cloaked window isn't drawn), and appears once, already finished.
+        int cloak = 1;
+        cloaked = DwmSetWindowAttribute(window, 13, ref cloak, sizeof(int)) == 0;
+        if (cloaked)
+        {
+            var safety = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+            safety.Tick += (_, _) => { safety.Stop(); Reveal(); };
+            safety.Start();
+        }
         ContentRendered += (_, _) => StartGlass();
+    }
+
+    private bool cloaked;
+
+    private void Reveal()
+    {
+        if (!cloaked)
+            return;
+        cloaked = false;
+        int cloak = 0;
+        DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(this).Handle, 13, ref cloak, sizeof(int));
+    }
+
+    // after the glass and the new colors have been drawn at least once
+    private async void RevealWhenDrawn()
+    {
+        if (!cloaked)
+            return;
+        await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+        await System.Threading.Tasks.Task.Delay(40);
+        Reveal();
     }
 
     // No Windows title bar: the top strip of the window moves it, like the palette's header.
@@ -1063,9 +1111,25 @@ public partial class SettingsWindow : Window
         return Color.FromRgb(Channel(r), Channel(g), Channel(b));
     }
 
+    // Set by the app: true while a new shortcut is being recorded. A registered global shortcut is swallowed by
+    // Windows before any window sees it, so recording the current one (or pressing it again) needs it paused.
+    internal Action<bool>? PauseShortcut { get; set; }
+
+    private bool Capturing
+    {
+        get => capturing;
+        set
+        {
+            if (capturing == value)
+                return;
+            capturing = value;
+            PauseShortcut?.Invoke(value);
+        }
+    }
+
     private void BeginCapture(object sender, RoutedEventArgs e)
     {
-        capturing = !capturing;
+        Capturing = !Capturing;
         RenderShortcut();
         UpdateStatus();
     }
@@ -1077,14 +1141,14 @@ public partial class SettingsWindow : Window
         e.Handled = true;
         Key key = e.Key == Key.System ? e.SystemKey : e.Key;
         if (key == Key.Escape)
-            capturing = false;
+            Capturing = false;
         else
         {
             var modifiers = Keyboard.Modifiers;
             if (!OpeningShortcut.MainKeyAllowed(key) || modifiers == ModifierKeys.None || modifiers.HasFlag(ModifierKeys.Windows))
                 return;
             shortcut = new OpeningShortcut((uint)modifiers, (uint)KeyInterop.VirtualKeyFromKey(key));
-            capturing = false;
+            Capturing = false;
         }
         RenderShortcut();
         UpdateStatus();
