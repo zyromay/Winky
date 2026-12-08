@@ -892,6 +892,14 @@ public partial class Overlay : Window
 
     private void ClosePalette(object sender, RoutedEventArgs e) => Hide();
 
+    // Repeating the same message (a second click on a disabled tool) shows it again instead of doing nothing.
+    private void Say(string text)
+    {
+        if (Hint.Text == text)
+            Hint.Text = DefaultHint;
+        Hint.Text = text;
+    }
+
     private void UpdateHintVisibility() =>
         Hint.Visibility = compact && Hint.Text == DefaultHint ? Visibility.Collapsed : Visibility.Visible;
 
@@ -1016,9 +1024,28 @@ public partial class Overlay : Window
         return Math.Round(Math.Clamp(1 + (unitsPerInch / 96 - 1) * 0.7, 1, 1.4), 2);
     }
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(System.Drawing.Point point, uint flags);
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint dpiX, out uint dpiY);
+
+    // The scale of the monitor the palette opens on, not of the one the window was on before.
+    private double DpiScaleOf(Forms.Screen screen)
+    {
+        var center = new System.Drawing.Point(screen.Bounds.X + screen.Bounds.Width / 2, screen.Bounds.Y + screen.Bounds.Height / 2);
+        try
+        {
+            if (GetDpiForMonitor(MonitorFromPoint(center, 2), 0, out uint dpiX, out _) == 0 && dpiX > 0)
+                return dpiX / 96.0;
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+        return VisualTreeHelper.GetDpi(this).DpiScaleX;
+    }
+
     private void ApplyPaletteSize(Forms.Screen screen)
     {
-        double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        double dpi = DpiScaleOf(screen);
         double scale = PaletteSize > 0 ? PaletteSize : AutoPaletteScale(screen, dpi);
         AppliedPaletteScale = scale;
         Transform transform = compact && scale != 1 ? new ScaleTransform(scale, scale) : Transform.Identity;
@@ -1199,7 +1226,7 @@ public partial class Overlay : Window
             if (checkedFiles.Count == 0)
             {
                 ClosePanel();
-                Hint.Text = "Select at least one file.";
+                Say("Select at least one file.");
                 if (mediaFiles.Count == 1)
                     InputReadyBadge.Focus();
                 else
@@ -1209,7 +1236,7 @@ public partial class Overlay : Window
             if (checkedFiles.Any(file => !IsSupportedFile(file)))
             {
                 ClosePanel();
-                Hint.Text = "A selected file is missing. Deselect it or add it again.";
+                Say("A selected file is missing. Deselect it or add it again.");
                 return;
             }
             if (currentFile is null)
@@ -1219,7 +1246,7 @@ public partial class Overlay : Window
                 ClosePanel();
                 toolWaitingForFile = null;
                 UpdateDropCue();
-                Hint.Text = reason;
+                Say(reason);
                 return;
             }
         }
