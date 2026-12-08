@@ -389,7 +389,18 @@
           </Thumb.Template>
          </Thumb>
         </DockPanel>
-        <Grid Margin="0,8,0,6" Height="48">
+        <!-- Pressing the drop row shrinks the whole row (surface, outline, icon, text) as one piece:
+             the button inside keeps still, otherwise only its border moved inside a box that didn't. -->
+        <Grid Margin="0,8,0,6" Height="48" RenderTransformOrigin="0.5,0.5">
+         <Grid.Style>
+          <Style TargetType="Grid">
+           <Style.Triggers>
+            <DataTrigger Binding="{Binding IsPressed, ElementName=CompactSource}" Value="True">
+             <Setter Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.975" ScaleY="0.96"/></Setter.Value></Setter>
+            </DataTrigger>
+           </Style.Triggers>
+          </Style>
+         </Grid.Style>
          <Border Background="{DynamicResource SourceSurface}" CornerRadius="10" IsHitTestVisible="False"/>
          <Border x:Name="CompactDropFill" Background="{DynamicResource Accent}" CornerRadius="10"
                  Opacity="0" IsHitTestVisible="False"/>
@@ -408,6 +419,7 @@
           <Button x:Name="CompactSource" Margin="0" Click="ChooseFile"
                   Style="{StaticResource PaletteCommand}" AutomationProperties.Name="{Binding Text, ElementName=CompactSourceTitle}"
                   ToolTip="{Binding Text, ElementName=HubTitle}">
+           <Button.RenderTransform><ScaleTransform/></Button.RenderTransform>
            <StackPanel x:Name="CompactSourceLabels" Margin="45,0,0,0">
             <TextBlock x:Name="CompactSourceTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
             <TextBlock x:Name="CompactSourceHelp" Opacity="0.90" FontSize="12" TextTrimming="CharacterEllipsis"/>
