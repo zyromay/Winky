@@ -27,6 +27,9 @@
     <Reference Include="System.IO.Compression.FileSystem" />
     <Reference Include="System.Net.Http" />
     <Reference Include="Microsoft.CSharp" />
+    <!-- JsonReaderWriterFactory: reads and writes Photoshop's plugin list (PS.json). -->
+    <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Xml.Linq" />
     <!-- Same allowed-key rules as the app. -->
     <Compile Include="..\src\OpeningShortcut.cs" Link="OpeningShortcut.cs" />
     <Resource Include="..\Assets\Brand\winky-gloss-icon-512.png" Link="Assets\icon.png" />

@@ -99,6 +99,16 @@ internal sealed class QuietUpdate : Window
             var extract = new Progress<double>(share => SetProgress(heading, "Replacing the app files…", 0.05 + share * 0.9));
             await Task.Run(() => Installer.Extract(folder, extract, CancellationToken.None));
             await Task.Run(() => Installer.RefreshVersion(folder));
+            // The Photoshop plugin follows the app (installed or updated), unless the user turned it off in the setup.
+            if (Installer.PhotoshopInstalled && Installer.PluginWanted)
+            {
+                SetProgress(heading, "Updating the Photoshop plugin…", 0.97);
+                try { await Task.Run(() => Installer.InstallPhotoshopPlugin(folder)); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+                {
+                    Installer.Log(error); // Winky itself is updated: a plugin problem doesn't stop it.
+                }
+            }
             SetProgress($"Winky {Installer.Version} is ready", "Starting Winky…", 1);
             Process.Start(new ProcessStartInfo(Path.Combine(folder, Installer.AppExe), "--updated") { WorkingDirectory = folder, UseShellExecute = false })?.Dispose();
             await Task.Delay(900);

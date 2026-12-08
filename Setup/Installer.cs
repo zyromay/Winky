@@ -10,6 +10,9 @@ using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Runtime.Serialization.Json;
+using System.Xml;
+using System.Xml.Linq;
 using Microsoft.Win32;
 
 namespace WinkySetup;
@@ -156,6 +159,7 @@ internal static class Installer
         foreach (string link in new[] { StartMenuLink, DesktopLink })
             if (File.Exists(link))
                 File.Delete(link);
+        RemovePhotoshopPlugin();
     }
 
     internal static string InstalledFolder()
@@ -272,61 +276,166 @@ internal static class Installer
 
     // ---- Photoshop plugin ----
 
-    internal enum PluginResult { Installed, ConfirmInCreativeCloud, Failed }
+    // Photoshop loads the UXP plugins listed in %APPDATA%\Adobe\UXP\PluginsInfo\v1\PS.json from
+    // %APPDATA%\Adobe\UXP\Plugins\External. Creative Cloud's installer (UPIA) writes exactly these two things, but it
+    // refuses (-631) whenever the Creative Cloud app isn't signed in, so the setup writes them itself: no Creative Cloud needed.
+    internal const string PluginId = "com.winky.photoshop";
+    private const string PluginPackage = "Winky-Photoshop.ccx";
+    private const string PluginChoice = "PhotoshopPlugin";
 
-    // Creative Cloud's plugin installer (UPIA). The setup may run as a 32-bit process: CommonProgramW6432 is the real folder.
-    internal static string PluginInstaller
+    private static string UxpFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Adobe", "UXP");
+    private static string PluginList => Path.Combine(UxpFolder, "PluginsInfo", "v1", "PS.json");
+    private static string ExternalPlugins => Path.Combine(UxpFolder, "Plugins", "External");
+
+    internal static bool PhotoshopInstalled
     {
         get
         {
-            string common = Environment.GetEnvironmentVariable("CommonProgramW6432")
-                ?? Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles);
-            string path = Path.Combine(common, @"Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe");
-            return File.Exists(path) ? path : null;
+            try
+            {
+                string programs = Environment.GetEnvironmentVariable("ProgramW6432") ?? Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                string adobe = Path.Combine(programs, "Adobe");
+                if (Directory.Exists(adobe) && Directory.EnumerateDirectories(adobe, "Adobe Photoshop*").Any())
+                    return true;
+                using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+                using var key = machine.OpenSubKey(@"SOFTWARE\Adobe\Photoshop");
+                return key is not null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                return false;
+            }
         }
     }
 
-    // Silent install works when the Creative Cloud app is signed in (otherwise UPIA answers -631).
-    // If it doesn't, the plugin is opened as with a double-click: Creative Cloud shows its own install window.
-    internal static async Task<PluginResult> InstallPhotoshopPlugin(string folder)
+    internal static bool PhotoshopRunning => Process.GetProcessesByName("Photoshop").Length > 0;
+
+    // The user's choice in the full setup; quiet updates follow it. Never asked (older installs) counts as yes.
+    internal static bool PluginWanted
     {
-        string plugin = Path.Combine(folder, "Winky-Photoshop.ccx");
-        if (PluginInstaller is not string upia || !File.Exists(plugin))
-            return PluginResult.Failed;
+        get
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(UninstallKey);
+            return key?.GetValue(PluginChoice) is not int choice || choice != 0;
+        }
+        set
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(UninstallKey);
+            key.SetValue(PluginChoice, value ? 1 : 0, RegistryValueKind.DWord);
+        }
+    }
+
+    // Installs or updates the plugin from the .ccx next to Winky.exe. Photoshop picks it up at its next start.
+    internal static void InstallPhotoshopPlugin(string folder)
+    {
+        string package = Path.Combine(folder, PluginPackage);
+        if (!File.Exists(package))
+            throw new FileNotFoundException($"{PluginPackage} is missing from the Winky folder.", package);
+        XElement manifest;
+        using (var zip = ZipFile.OpenRead(package))
+        {
+            var entry = zip.GetEntry("manifest.json") ?? throw new IOException("The Photoshop plugin has no manifest.");
+            using var stream = new MemoryStream();
+            using (var source = entry.Open())
+                source.CopyTo(stream);
+            manifest = ReadJson(stream.ToArray());
+        }
+        string version = manifest.Element("version")?.Value;
+        if (version is null || !Regex.IsMatch(version, @"^\d+(\.\d+){0,3}$"))
+            throw new IOException("The Photoshop plugin manifest has no valid version.");
+        string name = manifest.Element("name")?.Value ?? "Winky";
+        string minVersion = manifest.Element("host")?.Element("minVersion")?.Value ?? "25.0.0";
+
+        // Fresh copy of this version (ExtractToDirectory refuses paths outside the target), then drop older versions.
+        string folderName = $"{PluginId}_{version}";
+        string target = Path.Combine(ExternalPlugins, folderName);
+        if (Directory.Exists(target))
+            Directory.Delete(target, recursive: true);
+        Directory.CreateDirectory(ExternalPlugins);
+        ZipFile.ExtractToDirectory(package, target);
+        DeleteOldPluginFolders(keep: folderName);
+
+        var list = ReadPluginList();
+        static XElement Text(string key, string value) => new(key, new XAttribute("type", "string"), value);
+        list.Element("plugins")!.Add(new XElement("item", new XAttribute("type", "object"),
+            Text("hostMinVersion", minVersion),
+            Text("name", name),
+            Text("path", $"$localPlugins\\External\\{folderName}"),
+            Text("pluginId", PluginId),
+            Text("status", "enabled"),
+            Text("type", "uxp"),
+            Text("versionString", version)));
+        WritePluginList(list);
+    }
+
+    // Uninstall: takes Winky out of Photoshop's list and deletes its files. Other plugins are left alone.
+    internal static void RemovePhotoshopPlugin()
+    {
         try
         {
-            string output = await Task.Run(() =>
-            {
-                var start = new ProcessStartInfo(upia, $"/install \"{plugin}\"")
-                {
-                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
-                };
-                using var process = Process.Start(start);
-                var text = process.StandardOutput.ReadToEndAsync();
-                if (!process.WaitForExit(90_000))
-                {
-                    try { process.Kill(); } catch (InvalidOperationException) { }
-                    return "";
-                }
-                return text.Result;
-            });
-            if (Regex.IsMatch(output, @"success", RegexOptions.IgnoreCase) && !Regex.IsMatch(output, @"Failed to install"))
-                return PluginResult.Installed;
-            Log(new InvalidOperationException("Photoshop plugin: " + output.Trim()));
+            if (File.Exists(PluginList))
+                WritePluginList(ReadPluginList());
+            DeleteOldPluginFolders(keep: null);
         }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException)
         {
             Log(error);
         }
-        try
+    }
+
+    // JSON as XML (the .NET Framework mapping: <root type="object">, arrays of <item>), so unknown fields round-trip untouched.
+    private static XElement ReadJson(byte[] bytes)
+    {
+        using var reader = JsonReaderWriterFactory.CreateJsonReader(bytes, XmlDictionaryReaderQuotas.Max);
+        return XElement.Load(reader);
+    }
+
+    // Photoshop's list without Winky's entries (the caller re-adds the current one when installing).
+    private static XElement ReadPluginList()
+    {
+        XElement list = null;
+        if (File.Exists(PluginList))
         {
-            Process.Start(new ProcessStartInfo(plugin) { UseShellExecute = true })?.Dispose();
-            return PluginResult.ConfirmInCreativeCloud;
+            try { list = ReadJson(File.ReadAllBytes(PluginList)); }
+            catch (XmlException error) { Log(error); } // unreadable: Photoshop rebuilds the rest when it starts
         }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+        list ??= new XElement("root", new XAttribute("type", "object"));
+        var plugins = list.Element("plugins");
+        if (plugins is null || (string)plugins.Attribute("type") != "array")
         {
-            Log(error);
-            return PluginResult.Failed;
+            plugins?.Remove();
+            list.Add(plugins = new XElement("plugins", new XAttribute("type", "array")));
+        }
+        plugins.Elements().Where(item => item.Element("pluginId")?.Value == PluginId).Remove();
+        return list;
+    }
+
+    private static void WritePluginList(XElement list)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(PluginList)!);
+        string temporary = PluginList + ".winky-tmp";
+        using (var file = File.Create(temporary))
+        using (var writer = JsonReaderWriterFactory.CreateJsonWriter(file, new System.Text.UTF8Encoding(false), ownsStream: false))
+        {
+            list.WriteTo(writer);
+            writer.Flush();
+        }
+        if (File.Exists(PluginList))
+            File.Replace(temporary, PluginList, null);
+        else
+            File.Move(temporary, PluginList);
+    }
+
+    private static void DeleteOldPluginFolders(string keep)
+    {
+        if (!Directory.Exists(ExternalPlugins))
+            return;
+        foreach (string old in Directory.EnumerateDirectories(ExternalPlugins, PluginId + "_*"))
+        {
+            if (keep is not null && string.Equals(Path.GetFileName(old), keep, StringComparison.OrdinalIgnoreCase))
+                continue;
+            try { Directory.Delete(old, recursive: true); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Log(error); }
         }
     }
 
