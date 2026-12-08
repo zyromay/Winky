@@ -684,9 +684,20 @@ public partial class SettingsWindow : Window
     private static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref Margins margins);
     private struct Margins { public int Left, Right, Top, Bottom; }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
+        // Without the system menu Windows stops drawing its own caption buttons behind the glass;
+        // the window's buttons are ours. Minimize from the taskbar keeps working (WS_MINIMIZEBOX stays).
+        var window = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        const int GwlStyle = -16;
+        const long WsSysMenu = 0x80000;
+        SetWindowLongPtr(window, GwlStyle, new IntPtr(GetWindowLongPtr(window, GwlStyle).ToInt64() & ~WsSysMenu));
         if (SystemParameters.HighContrast || Environment.OSVersion.Version.Build < 22621)
             return;
         var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
@@ -704,6 +715,19 @@ public partial class SettingsWindow : Window
         chromeColors = default;
         UpdateChrome();
     }
+
+    // No Windows title bar: the top strip of the window moves it, like the palette's header.
+    private void DragFromTop(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ButtonState == MouseButtonState.Pressed && e.GetPosition(this).Y < 64)
+        {
+            try { DragMove(); } catch (InvalidOperationException) { }
+        }
+    }
+
+    private void MinimizeWindow(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void CloseWindow(object sender, RoutedEventArgs e) => Close();
 
     // 0 = Auto (from the monitor), otherwise a fixed zoom of the palette.
     private double paletteSize;

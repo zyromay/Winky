@@ -4,8 +4,33 @@
  xmlns:local="clr-namespace:Winky"
  Title="Settings · Winky" Width="900" Height="720" MinHeight="520" ResizeMode="CanMinimize"
  WindowStartupLocation="CenterScreen" Background="{DynamicResource Canvas}" Foreground="{DynamicResource Ink}"
- FontFamily="Segoe UI" FontSize="14" PreviewKeyDown="CaptureShortcut" UseLayoutRounding="True">
+ FontFamily="Segoe UI" FontSize="14" PreviewKeyDown="CaptureShortcut" UseLayoutRounding="True"
+ MouseLeftButtonDown="DragFromTop">
+ <!-- one piece like the palette: no Windows title bar, the window's own buttons sit inside it.
+      The frame stays a real Windows frame (rounded corners, shadow, glass behind it). -->
+ <WindowChrome.WindowChrome>
+  <WindowChrome CaptionHeight="0" GlassFrameThickness="-1" ResizeBorderThickness="0" UseAeroCaptionButtons="False"/>
+ </WindowChrome.WindowChrome>
  <Window.Resources>
+  <Style x:Key="WindowButton" TargetType="Button">
+   <Setter Property="Width" Value="34"/>
+   <Setter Property="Height" Value="34"/>
+   <Setter Property="Focusable" Value="True"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Border x:Name="Back" CornerRadius="9" Background="Transparent">
+       <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Back" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Back" Property="Background" Value="{DynamicResource Selection}"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
    <ControlTemplate x:Key="SwitchTemplate" TargetType="ToggleButton">
     <Grid>
      <Border x:Name="Track" CornerRadius="12" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="1"/>
@@ -242,7 +267,7 @@
   </Border>
 
   <ScrollViewer x:Name="Pages" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-   <Grid Margin="28,22,28,12">
+   <Grid Margin="28,50,28,12">
     <StackPanel x:Name="AppearancePage" SizeChanged="ResizeAppearance">
      <DockPanel Margin="0,0,0,16">
       <Button x:Name="CreateStyleButton" DockPanel.Dock="Right" VerticalAlignment="Center" Click="OpenStyleEditor"
@@ -518,5 +543,15 @@
     <TextBlock x:Name="Status" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" AutomationProperties.LiveSetting="Polite"/>
    </DockPanel>
   </Border>
+
+  <!-- the window's own buttons, drawn like the palette's -->
+  <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,10,0">
+   <Button Style="{StaticResource WindowButton}" Click="MinimizeWindow" ToolTip="Minimize" AutomationProperties.Name="Minimize">
+    <Path Data="M 1,6 H 13" Width="14" Height="12" Stroke="{DynamicResource Ink}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+   </Button>
+   <Button Style="{StaticResource WindowButton}" Click="CloseWindow" ToolTip="Close" Margin="2,0,0,0" AutomationProperties.Name="Close">
+    <Path Data="M 1,1 L 11,11 M 11,1 L 1,11" Width="12" Height="12" Stroke="{DynamicResource Ink}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+   </Button>
+  </StackPanel>
  </Grid>
 </Window>
