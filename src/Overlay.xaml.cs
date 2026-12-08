@@ -1146,7 +1146,7 @@ public partial class Overlay : Window
         var tool = tools[index];
         var button = new Button
         {
-            Style = (Style)FindResource(isPalette ? "PaletteCommand" : "Sector"),
+            Style = (Style)FindResource(isPalette ? "PaletteTool" : "Sector"),
             Tag = isPalette ? null : Slice(index)
         };
         AutomationProperties.SetName(button, tool.Label);

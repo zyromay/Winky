@@ -188,6 +188,23 @@
     </Trigger>
    </Style.Triggers>
   </Style>
+  <!-- The five tools: same look as PaletteCommand, but the clickable area fills the 1 px gaps above and below,
+       so the rows touch and the pointer is always on one of them while it moves down the list. -->
+  <Style x:Key="PaletteTool" TargetType="Button" BasedOn="{StaticResource PaletteCommand}">
+   <Setter Property="Margin" Value="0"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Border Background="Transparent" Padding="0,1">
+       <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+               BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+       </Border>
+      </Border>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
   <Style x:Key="FormatChip" TargetType="RadioButton" BasedOn="{StaticResource Chip}">
    <Setter Property="GroupName" Value="Format"/>
    <Style.Triggers>
