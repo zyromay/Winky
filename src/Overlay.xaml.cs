@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -3199,6 +3199,7 @@ public partial class Overlay : Window
             var timer = System.Diagnostics.Stopwatch.StartNew();
             var result = await BackgroundRemover.RemoveAsync(source, crop, destination, progress, cancellation.Token);
             lastPhotoshopTransfer = PhotoshopTransfer.FromCutout(source, sourceTime, result);
+            (Application.Current as App)?.PhotoshopBridge?.Offer(lastPhotoshopTransfer);
             return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {result.Size.Width} × {result.Size.Height} px · " +
                 $"{FormatDuration(timer.Elapsed.TotalSeconds)}{DeviceNote(result.OnGpu)}");
         }, cancellation, sourceSize is PixelSize measured ? Math.Max(1, BackgroundRemover.EstimateSeconds(measured)) : null, timedBar: true);
@@ -3651,6 +3652,7 @@ public partial class Overlay : Window
                     SetResultDetail("Preparing the Photoshop mask…");
                     photoshopPayload = await transfer.PrepareAsync();
                     data.SetText(photoshopPayload);
+                    (Application.Current as App)?.PhotoshopBridge?.Offer(transfer);
                 }
                 catch (Exception error) when (error is ConversionException or IOException or UnauthorizedAccessException
                     or NotSupportedException or OutOfMemoryException) { }

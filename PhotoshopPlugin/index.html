@@ -3,32 +3,84 @@
 <head>
   <meta charset="utf-8">
   <style>
-    body { padding: 14px 16px; margin: 0; }
-    .brand { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-    .brand img { width: 24px; height: 24px; }
-    .version { opacity: 0.6; margin-left: auto; }
+    :root {
+      --text: var(--uxp-host-text-color, #e6e6e6);
+      --muted: var(--uxp-host-text-color-secondary, #a8a8a8);
+      --line: var(--uxp-host-border-color, rgba(128, 128, 128, 0.35));
+      --size: var(--uxp-host-font-size, 12px);
+      --small: var(--uxp-host-font-size-smaller, 11px);
+      --winky: #c77bff;
+    }
+    body { margin: 0; padding: 12px 14px 10px; color: var(--text); font-size: var(--size); overflow-y: auto; }
+    .top { display: flex; flex-direction: row; align-items: center; margin-bottom: 12px; }
+    .logo { width: 22px; height: 22px; flex-shrink: 0; }
+    .name { font-size: 15px; font-weight: 700; margin-left: 8px; }
+    .connection { display: flex; flex-direction: row; align-items: center; margin-left: auto; color: var(--muted); font-size: var(--small); }
+    .dot { width: 7px; height: 7px; border-radius: 4px; margin-right: 6px; background-color: #8a8a8a; }
+    .dot.on { background-color: #4fd17b; }
+    .dot.wait { background-color: #f0b44c; }
+
+    .section { border-top: 1px solid var(--line); padding: 12px 0 14px; }
+    .label { font-size: var(--small); font-weight: 700; letter-spacing: 0.6px; color: var(--muted); margin-bottom: 8px; }
+    .target { display: flex; flex-direction: row; align-items: center; margin-bottom: 10px; }
+    .target .key { color: var(--muted); margin-right: 6px; flex-shrink: 0; }
+    .target .value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     sp-button { width: 100%; }
-    #status { display: block; margin-top: 10px; }
-    .dot { display: inline-block; width: 7px; height: 7px; border-radius: 4px; margin-right: 6px; background: #8a8a8a; }
-    .dot.on { background: #C77BFF; }
-    ol { margin: 10px 0 0 0; padding-left: 18px; }
+
+    .progress { margin-top: 10px; }
+    .track { height: 4px; border-radius: 2px; background-color: var(--line); overflow: hidden; }
+    .fill { height: 4px; width: 0; border-radius: 2px; background-color: var(--winky); }
+    .progress-row { display: flex; flex-direction: row; align-items: center; margin-top: 6px; }
+    .progress-text { color: var(--muted); font-size: var(--small); }
+    .cancel { margin-left: auto; color: var(--muted); font-size: var(--small); text-decoration: underline; cursor: pointer; }
+
+    .latest { display: flex; flex-direction: row; align-items: center; margin-bottom: 10px; }
+    .thumb { width: 56px; height: 56px; border-radius: 6px; border: 1px solid var(--line); object-fit: contain; flex-shrink: 0; background-color: #e2e2e2; }
+    .meta { margin-left: 10px; overflow: hidden; }
+    .meta .title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .meta .info { color: var(--muted); font-size: var(--small); margin-top: 3px; }
+    .empty { color: var(--muted); line-height: 1.45; }
+
+    .note { color: var(--muted); font-size: var(--small); line-height: 1.45; margin-top: 8px; }
+    .message { line-height: 1.45; margin-top: 8px; }
+    .message.error { color: #ff7b72; }
+    .message.done { color: #4fd17b; }
+    .hidden { display: none; }
+    .foot { color: var(--muted); font-size: var(--small); border-top: 1px solid var(--line); padding-top: 8px; margin-top: 6px; line-height: 1.45; }
   </style>
 </head>
 <body>
-  <div class="brand">
-    <img src="icons/plugin@2x.png" alt="">
-    <sp-heading size="XS">Winky</sp-heading>
-    <sp-detail class="version">2.0.0</sp-detail>
+  <div class="top">
+    <img class="logo" src="icons/brand.png" alt="">
+    <span class="name">Winky</span>
+    <div class="connection"><div id="dot" class="dot"></div><span id="connection">Looking for Winky</span></div>
   </div>
-  <sp-button id="paste" variant="accent">Paste from Winky</sp-button>
-  <sp-body id="status" size="S" aria-live="polite"><span id="dot" class="dot"></span><span id="message">Looking for Winky…</span></sp-body>
-  <sp-detail>
-    <ol>
-      <li>In Winky, run Remove background.</li>
-      <li>Click Copy for Photoshop.</li>
-      <li>Press Ctrl + V in your document.</li>
-    </ol>
-  </sp-detail>
+
+  <div class="section">
+    <div class="label">REMOVE BACKGROUND</div>
+    <div class="target"><span class="key">Layer</span><span id="layer" class="value">No document open</span></div>
+    <sp-button id="remove" variant="cta" disabled>Remove background</sp-button>
+    <div id="progress" class="progress hidden">
+      <div class="track"><div id="fill" class="fill"></div></div>
+      <div class="progress-row"><span id="step" class="progress-text">Reading the layer…</span><span id="cancel" class="cancel">Cancel</span></div>
+    </div>
+    <div class="note">Runs on your PC with Winky. Adds a layer mask you can paint on.</div>
+    <div id="message" class="message hidden" aria-live="polite"></div>
+  </div>
+
+  <div class="section">
+    <div class="label">FROM WINKY</div>
+    <div id="latest" class="hidden">
+      <div class="latest">
+        <img id="thumb" class="thumb" alt="">
+        <div class="meta"><div id="latestName" class="title"></div><div id="latestInfo" class="info"></div></div>
+      </div>
+      <sp-button id="add" variant="primary">Add to document</sp-button>
+    </div>
+    <div id="empty" class="empty">Remove a background in Winky and it shows up here, ready to add.</div>
+  </div>
+
+  <div class="foot">Ctrl + V pastes after Copy for Photoshop in Winky. · 2.1.0</div>
   <script src="index.js"></script>
 </body>
 </html>

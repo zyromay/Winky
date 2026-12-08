@@ -1,29 +1,70 @@
-const { app, constants, core, imaging } = require("photoshop");
+const { app, action, constants, core, imaging } = require("photoshop");
 const { storage, entrypoints } = require("uxp");
 
-// Protocol shared with Winky (src/PhotoshopTransfer.cs and src/PhotoshopShortcut.cs).
+// Protocol shared with Winky: src/PhotoshopTransfer.cs, src/PhotoshopShortcut.cs and src/PhotoshopBridge.cs.
 const clipboardHeader = "Winky Photoshop 2";
 const transferPath = /^file:\/\/\/[a-z]:\/(?:[^/?#\r\n]+\/)*Winky\/Photoshop\/[0-9a-f]{32}\/$/i;
 const readyFile = "ready-paste.txt";
 const requestFile = "request-paste.txt";
+const winkyFile = "winky-ready.txt";
+const latestFile = "latest.json";
+const previewFile = "latest-preview.png";
 const maxPixels = 50000000;
 
-const button = document.getElementById("paste");
-const dot = document.getElementById("dot");
-const message = document.getElementById("message");
+const $ = id => document.getElementById(id);
+const ui = {
+    dot: $("dot"), connection: $("connection"), layer: $("layer"), remove: $("remove"),
+    progress: $("progress"), fill: $("fill"), step: $("step"), cancel: $("cancel"),
+    latest: $("latest"), empty: $("empty"), thumb: $("thumb"), latestName: $("latestName"),
+    latestInfo: $("latestInfo"), add: $("add"), message: $("message")
+};
 
-function setStatus(text, connected) {
-    message.textContent = text;
-    if (connected !== undefined)
-        dot.className = connected ? "dot on" : "dot";
+let bridge = null;
+let winkyRunning = false;
+let busy = false;
+let latest = null;
+let latestStamp = 0;
+
+// ---- Messages ----
+
+function say(text, kind) {
+    ui.message.textContent = text || "";
+    ui.message.className = "message" + (kind ? " " + kind : "") + (text ? "" : " hidden");
 }
+
+function setProgress(value, text) {
+    ui.progress.className = value === null ? "progress hidden" : "progress";
+    if (value !== null)
+        ui.fill.style.width = Math.round(value * 100) + "%";
+    if (text)
+        ui.step.textContent = text;
+}
+
+function refreshUi() {
+    ui.dot.className = winkyRunning ? "dot on" : bridge ? "dot wait" : "dot";
+    ui.connection.textContent = winkyRunning ? "Winky connected" : "Start Winky";
+
+    const document = activeDocument();
+    const layers = document ? document.activeLayers : [];
+    ui.layer.textContent = !document ? "No document open"
+        : layers.length === 1 ? layers[0].name
+        : layers.length === 0 ? "No layer selected" : `${layers.length} layers selected`;
+    ui.remove.disabled = busy || !winkyRunning || !document || layers.length !== 1;
+    ui.add.disabled = busy || !latest;
+}
+
+function activeDocument() {
+    return app.documents.length ? app.activeDocument : null;
+}
+
+// ---- Transfers from Winky (photo + mask) ----
 
 function getTransferUrl(text) {
     const lines = text.trim().split(/\r?\n/);
     if (lines.length !== 2 || lines[0] !== clipboardHeader || !transferPath.test(lines[1]))
         throw new Error("In Winky, click Copy for Photoshop on a Remove background result.");
 
-    // The reference comes from the clipboard: accept only local transfers with the expected names.
+    // The reference can come from the clipboard: accept only local transfers with the expected names.
     const segments = lines[1].slice(8).split("/");
     if (!segments.every(segment => {
         const decoded = decodeURIComponent(segment);
@@ -35,19 +76,14 @@ function getTransferUrl(text) {
 
 function readMask(buffer) {
     if (buffer.byteLength < 8)
-        throw new Error("Incomplete mask. Copy it again from Winky.");
+        throw new Error("Incomplete mask. Try again from Winky.");
     const header = new DataView(buffer);
     const width = header.getUint32(0, true);
     const height = header.getUint32(4, true);
     const count = width * height;
     if (!width || !height || count > maxPixels || buffer.byteLength !== count + 8)
-        throw new Error("Invalid mask. Copy it again from Winky.");
+        throw new Error("Invalid mask. Try again from Winky.");
     return { width, height, pixels: new Uint8Array(buffer, 8, count) };
-}
-
-async function getTransfer() {
-    const content = await navigator.clipboard.getContent();
-    return readTransfer(typeof content?.["text/plain"] === "string" ? content["text/plain"] : "");
 }
 
 async function readTransfer(text) {
@@ -60,20 +96,36 @@ async function readTransfer(text) {
         return { photo, mask: readMask(buffer) };
     } catch (error) {
         console.error(error);
-        throw new Error("The transfer files are gone. Copy again from Winky.");
+        throw new Error("This cutout is no longer available. Run Remove background again in Winky.");
     }
 }
 
-async function insertTransfer(targetId, { photo, mask }) {
+async function maskImage(mask) {
+    return imaging.createImageDataFromBuffer(mask.pixels, {
+        width: mask.width,
+        height: mask.height,
+        components: 1,
+        chunky: false,
+        colorSpace: "Grayscale",
+        colorProfile: "Gray Gamma 2.2"
+    });
+}
+
+// Adds the full photo as a new layer with an editable mask, centered. Without a document, opens one at the photo's size.
+async function insertTransfer({ photo, mask }, layerName) {
     await core.executeAsModal(async ({ hostControl }) => {
-        const target = Array.from(app.documents).find(document => document.id === targetId);
+        let target = activeDocument();
         if (!target)
-            throw new Error("The target document was closed.");
+            target = await app.documents.add({
+                width: mask.width, height: mask.height, resolution: 72,
+                mode: constants.NewDocumentMode.RGB, fill: constants.DocumentFill.TRANSPARENT,
+                name: layerName.replace(/^Winky · /, "")
+            });
+        const targetId = target.id;
 
         const existingIds = new Set(Array.from(app.documents, document => document.id));
         const source = await app.open(photo);
-        const temporary = !existingIds.has(source.id);
-        if (temporary)
+        if (!existingIds.has(source.id))
             await hostControl.registerAutoCloseDocument(source.id);
 
         let pixels;
@@ -95,23 +147,13 @@ async function insertTransfer(targetId, { photo, mask }) {
                 applyAlpha: false
             });
             pixels = image.imageData;
-            maskData = await imaging.createImageDataFromBuffer(mask.pixels, {
-                width: mask.width,
-                height: mask.height,
-                components: 1,
-                chunky: false,
-                colorSpace: "Grayscale",
-                colorProfile: "Gray Gamma 2.2"
-            });
+            maskData = await maskImage(mask);
 
             app.activeDocument = target;
-            const history = await hostControl.suspendHistory({
-                documentID: targetId,
-                name: "Paste from Winky"
-            });
+            const history = await hostControl.suspendHistory({ documentID: targetId, name: "Add from Winky" });
             let committed = false;
             try {
-                const layer = await target.createLayer(constants.LayerKind.NORMAL, { name: "Winky · Photo" });
+                const layer = await target.createLayer(constants.LayerKind.NORMAL, { name: layerName });
                 await imaging.putPixels({
                     documentID: targetId,
                     layerID: layer.id,
@@ -137,43 +179,280 @@ async function insertTransfer(targetId, { photo, mask }) {
             maskData?.dispose();
             app.activeDocument = target;
         }
-    }, { commandName: "Paste from Winky" });
+    }, { commandName: "Add from Winky" });
 }
 
-let importing = false;
-
-async function paste(getSource) {
-    if (importing)
-        return;
-    if (!app.documents.length) {
-        setStatus("Open a Photoshop document first.");
-        return;
-    }
-
-    importing = true;
-    const targetId = app.activeDocument.id;
-    button.disabled = true;
-    setStatus("Adding the photo and its mask…");
+async function paste(getSource, layerName) {
+    if (busy)
+        return false;
+    busy = true;
+    refreshUi();
+    say("Adding the photo and its mask…");
     try {
-        await insertTransfer(targetId, await getSource());
-        setStatus("Done: photo added with an editable layer mask.");
+        await insertTransfer(await getSource(), layerName);
+        say("Added: photo with an editable layer mask.", "done");
         return true;
     } catch (error) {
         console.error(error);
-        setStatus(error?.message || "Couldn't import the photo.");
+        say(error?.message || "Couldn't add the photo.", "error");
         return false;
     } finally {
-        importing = false;
-        button.disabled = false;
+        busy = false;
+        refreshUi();
     }
 }
 
-button.addEventListener("click", () => paste(getTransfer));
+ui.add.addEventListener("click", () => {
+    if (latest)
+        paste(() => readTransfer(clipboardHeader + "\n" + latest.transfer), "Winky · " + baseName(latest.name));
+});
 
-let bridge;
-let polling = false;
-let timer;
-let lastHeartbeat = 0;
+// ---- Remove background on the active layer ----
+
+let job = null;
+
+function findLayer(layers, id) {
+    for (const layer of layers) {
+        if (layer.id === id)
+            return layer;
+        if (layer.layers) {
+            const found = findLayer(layer.layers, id);
+            if (found)
+                return found;
+        }
+    }
+    return null;
+}
+
+function newId() {
+    let id = "";
+    for (let i = 0; i < 32; i++)
+        id += Math.floor(Math.random() * 16).toString(16);
+    return id;
+}
+
+const stepProgress = {
+    "Reading the layer…": [0.18, "Sending the layer to Winky…"],
+    "Finding the subject…": [0.4, "Finding the subject…"],
+    "Refining edges…": [0.68, "Refining edges…"],
+    "Saving photo with background removed…": [0.84, "Building the mask…"],
+    "Building the mask…": [0.9, "Building the mask…"]
+};
+
+async function removeBackground() {
+    if (busy || !bridge)
+        return;
+    const document = activeDocument();
+    const layer = document?.activeLayers.length === 1 ? document.activeLayers[0] : null;
+    if (!layer)
+        return say("Select one layer first.", "error");
+    if (layer.kind !== constants.LayerKind.NORMAL && layer.kind !== constants.LayerKind.SMARTOBJECT)
+        return say("Select a pixel layer or a smart object.", "error");
+    if (layer.allLocked || (layer.pixelsLocked && !layer.isBackgroundLayer))
+        return say("Unlock the layer first.", "error");
+
+    busy = true;
+    const id = newId();
+    job = { id, documentId: document.id, layerId: layer.id, cancelled: false, started: Date.now() };
+    say("");
+    setProgress(0.04, "Reading the layer…");
+    refreshUi();
+    try {
+        let size;
+        await core.executeAsModal(async () => {
+            const image = await imaging.getPixels({
+                documentID: job.documentId,
+                layerID: job.layerId,
+                colorSpace: "RGB",
+                colorProfile: "sRGB IEC61966-2.1",
+                componentSize: 8,
+                applyAlpha: false
+            });
+            try {
+                const { width, height, components } = image.imageData;
+                if (width * height > maxPixels)
+                    throw new Error("This layer is too large (over 50 MP).");
+                const data = await image.imageData.getData({ chunky: true });
+                const buffer = new ArrayBuffer(16 + data.byteLength);
+                const header = new DataView(buffer);
+                "WKYR".split("").forEach((letter, i) => header.setUint8(i, letter.charCodeAt(0)));
+                header.setUint32(4, width, true);
+                header.setUint32(8, height, true);
+                header.setUint32(12, components, true);
+                new Uint8Array(buffer, 16).set(data);
+                size = { width, height, left: image.sourceBounds.left, top: image.sourceBounds.top };
+                const staged = await bridge.createFile(`cutout-${id}.tmp`, { overwrite: true });
+                await staged.write(buffer, { format: storage.formats.binary });
+                await bridge.renameEntry(staged, `cutout-${id}.raw`);
+            } finally {
+                image.imageData.dispose();
+            }
+        }, { commandName: "Read layer for Winky" });
+        job.size = size;
+        setProgress(0.12, "Sending the layer to Winky…");
+    } catch (error) {
+        console.error(error);
+        finishJob(/empty|bounds/i.test(String(error?.message)) ? "This layer is empty." : error?.message || "Couldn't read the layer.", "error");
+    }
+}
+
+async function checkJob() {
+    if (!job || !job.size || !bridge)
+        return;
+    const { id } = job;
+    const entry = async name => { try { return await bridge.getEntry(name); } catch (_) { return null; } };
+
+    const failure = await entry(`cutout-${id}.error`);
+    if (failure) {
+        const text = await failure.read();
+        await failure.delete();
+        return finishJob(job.cancelled ? "" : text || "Background removal failed.", "error");
+    }
+    const maskFile = await entry(`cutout-${id}.mask`);
+    if (maskFile) {
+        const buffer = await maskFile.read({ format: storage.formats.binary });
+        await maskFile.delete();
+        if (job.cancelled)
+            return finishJob("");
+        try {
+            setProgress(0.96, "Adding the mask…");
+            await applyMask(readMask(buffer));
+            finishJob("Done: background hidden with a layer mask.", "done");
+        } catch (error) {
+            console.error(error);
+            finishJob(error?.message || "Couldn't add the mask.", "error");
+        }
+        return;
+    }
+    const status = await entry(`cutout-${id}.status`);
+    if (status) {
+        const text = (await status.read()).trim();
+        const [value, label] = stepProgress[text] || [null, text];
+        if (value !== null)
+            setProgress(value, label);
+        return;
+    }
+    // Not picked up: Winky is closed or busy with another job.
+    const waiting = Date.now() - job.started;
+    if (await entry(`cutout-${id}.raw`) && waiting > 15000) {
+        try { await (await bridge.getEntry(`cutout-${id}.raw`)).delete(); } catch (_) { }
+        return finishJob("Winky didn't answer. Make sure it's running and try again.", "error");
+    }
+    if (waiting > 180000)
+        finishJob("Winky is taking too long. Try again.", "error");
+}
+
+async function applyMask(mask) {
+    const { documentId, layerId, size } = job;
+    if (mask.width !== size.width || mask.height !== size.height)
+        throw new Error("The mask doesn't match the layer. Try again.");
+    await core.executeAsModal(async ({ hostControl }) => {
+        const document = Array.from(app.documents).find(item => item.id === documentId);
+        if (!document)
+            throw new Error("The document was closed.");
+        let layer = findLayer(document.layers, layerId);
+        if (!layer)
+            throw new Error("The layer was deleted.");
+        app.activeDocument = document;
+        const history = await hostControl.suspendHistory({ documentID: documentId, name: "Remove background (Winky)" });
+        let committed = false;
+        let maskData;
+        try {
+            if (layer.isBackgroundLayer) {
+                // A background layer can't have a mask: turn it into a normal layer first, as Photoshop does.
+                await action.batchPlay([{
+                    _obj: "set",
+                    _target: [{ _ref: "layer", _property: "background" }],
+                    to: { _obj: "layer", opacity: { _unit: "percentUnit", _value: 100 }, mode: { _enum: "blendMode", _value: "normal" } },
+                    _options: { dialogOptions: "dontDisplay" }
+                }], {});
+                layer = document.activeLayers[0];
+            }
+            maskData = await maskImage(mask);
+            await imaging.putLayerMask({
+                documentID: documentId,
+                layerID: layer.id,
+                imageData: maskData,
+                targetBounds: { left: size.left, top: size.top },
+                replace: true
+            });
+            committed = true;
+        } finally {
+            maskData?.dispose();
+            await hostControl.resumeHistory(history, committed);
+        }
+    }, { commandName: "Remove background (Winky)" });
+}
+
+function finishJob(text, kind) {
+    job = null;
+    busy = false;
+    setProgress(null);
+    say(text, kind);
+    refreshUi();
+}
+
+ui.remove.addEventListener("click", removeBackground);
+ui.cancel.addEventListener("click", async () => {
+    if (!job)
+        return;
+    job.cancelled = true;
+    try {
+        await (await bridge.getEntry(`cutout-${job.id}.raw`)).delete();
+        finishJob("Cancelled.");
+    } catch (_) {
+        setProgress(1, "Cancelling…"); // Already in Winky: its answer is thrown away when it arrives.
+    }
+});
+
+// ---- Latest cutout from Winky ----
+
+function baseName(name) {
+    return String(name || "Photo").replace(/\.[^.]+$/, "");
+}
+
+function toBase64(bytes) {
+    const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 3) {
+        const a = bytes[i], b = bytes[i + 1], c = bytes[i + 2];
+        out += table[a >> 2] + table[((a & 3) << 4) | ((b ?? 0) >> 4)]
+            + (b === undefined ? "=" : table[((b & 15) << 2) | ((c ?? 0) >> 6)])
+            + (c === undefined ? "=" : table[c & 63]);
+    }
+    return out;
+}
+
+function ago(time) {
+    const minutes = Math.round((Date.now() - time) / 60000);
+    return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
+}
+
+async function checkLatest() {
+    let file;
+    try { file = await bridge.getEntry(latestFile); } catch (_) { return; }
+    const stamp = (await file.getMetadata()).dateModified.getTime();
+    if (stamp !== latestStamp) {
+        latestStamp = stamp;
+        try {
+            const data = JSON.parse(await file.read());
+            if (!transferPath.test(data.transfer))
+                return;
+            latest = data;
+            ui.latestName.textContent = baseName(data.name);
+            try {
+                const preview = await (await bridge.getEntry(previewFile)).read({ format: storage.formats.binary });
+                ui.thumb.src = "data:image/png;base64," + toBase64(new Uint8Array(preview));
+            } catch (_) { }
+            ui.latest.className = "";
+            ui.empty.className = "empty hidden";
+        } catch (error) { console.error(error); }
+    }
+    if (latest)
+        ui.latestInfo.textContent = `${latest.width} × ${latest.height} px · ${ago(latest.time)}`;
+}
+
+// ---- Bridge with Winky (Ctrl + V after Copy for Photoshop, status, requests) ----
 
 async function findBridge() {
     const data = await storage.localFileSystem.getDataFolder();
@@ -188,71 +467,84 @@ async function findBridge() {
     return storage.localFileSystem.getEntryWithUrl(`file:///${roaming}/Winky/PhotoshopShortcut/`);
 }
 
-async function pulseBridge() {
+let polling = false;
+let timer;
+let lastHeartbeat = 0;
+let lastCheck = 0;
+
+async function pulse() {
     if (polling)
         return;
-    if (!app.documents.length) {
-        setStatus("Open a document, then paste from Winky.", Boolean(bridge));
-        return;
-    }
     polling = true;
     try {
-        if (!bridge) {
+        if (!bridge)
             bridge = await findBridge();
-            if (!bridge)
-                return;
-            setStatus("Connected. After Copy for Photoshop, press Ctrl + V here.", true);
-        }
+        if (!bridge)
+            return;
         const now = Date.now();
+        // Always announce the panel, even without an open document: Winky only arms Ctrl + V when it sees this.
         if (now - lastHeartbeat >= 1500) {
             const heartbeat = await bridge.createFile(readyFile, { overwrite: true });
             await heartbeat.write(String(now));
             lastHeartbeat = now;
         }
-
-        if (importing)
-            return;
-        let request;
-        try { request = await bridge.getEntry(requestFile); }
-        catch (_) { return; }
-
-        const claimedName = `claimed-${now}-${Math.random().toString(36).slice(2)}.txt`;
-        try { await bridge.renameEntry(request, claimedName); }
-        catch (_) { return; } // Another panel may have taken the request already.
-
-        const claimed = await bridge.getEntry(claimedName);
-        try {
-            const text = await claimed.read();
-            const first = text.indexOf("\n");
-            const second = text.indexOf("\n", first + 1);
-            const expiry = Number(text.slice(0, first));
-            const id = text.slice(first + 1, second);
-            if (first > 0 && second > first && /^[0-9a-f]{32}$/.test(id) && Number.isFinite(expiry) && expiry >= Date.now()) {
-                const success = await paste(() => readTransfer(text.slice(second + 1)));
-                const reply = await bridge.createFile(`ack-${id}.txt`, { overwrite: true });
-                await reply.write(success ? "ok" : "error");
-            }
-        } finally {
-            await claimed.delete();
+        if (now - lastCheck >= 1000) {
+            lastCheck = now;
+            try {
+                const modified = (await (await bridge.getEntry(winkyFile)).getMetadata()).dateModified.getTime();
+                winkyRunning = Math.abs(now - modified) < 6000;
+            } catch (_) { winkyRunning = false; }
+            await checkLatest();
         }
-    } catch (_) {
-        if (!bridge)
-            setStatus("Start Winky and keep this panel open.", false);
+        await checkJob();
+        await checkPasteRequest(now);
+    } catch (error) {
+        console.error(error);
         bridge = null;
+        winkyRunning = false;
         lastHeartbeat = 0;
     } finally {
         polling = false;
+        refreshUi();
     }
 }
 
-function startShortcut() {
-    if (timer)
+async function checkPasteRequest(now) {
+    if (busy)
         return;
-    timer = setInterval(pulseBridge, 400);
-    void pulseBridge();
+    let request;
+    try { request = await bridge.getEntry(requestFile); }
+    catch (_) { return; }
+
+    const claimedName = `claimed-${now}-${Math.random().toString(36).slice(2)}.txt`;
+    try { await bridge.renameEntry(request, claimedName); }
+    catch (_) { return; } // Another panel may have taken the request already.
+
+    const claimed = await bridge.getEntry(claimedName);
+    try {
+        const text = await claimed.read();
+        const first = text.indexOf("\n");
+        const second = text.indexOf("\n", first + 1);
+        const expiry = Number(text.slice(0, first));
+        const id = text.slice(first + 1, second);
+        if (first > 0 && second > first && /^[0-9a-f]{32}$/.test(id) && Number.isFinite(expiry) && expiry >= Date.now()) {
+            const success = await paste(() => readTransfer(text.slice(second + 1)), "Winky · Photo");
+            const reply = await bridge.createFile(`ack-${id}.txt`, { overwrite: true });
+            await reply.write(success ? "ok" : "error");
+        }
+    } finally {
+        await claimed.delete();
+    }
 }
 
-function stopShortcut() {
+function start() {
+    if (timer)
+        return;
+    timer = setInterval(pulse, 400);
+    void pulse();
+}
+
+function stop() {
     if (timer)
         clearInterval(timer);
     timer = undefined;
@@ -261,7 +553,8 @@ function stopShortcut() {
 
 entrypoints.setup({
     panels: {
-        winkyPanel: { show: startShortcut, hide: stopShortcut, destroy: stopShortcut }
+        winkyPanel: { show: start, hide: stop, destroy: stop }
     }
 });
-startShortcut();
+refreshUi();
+start();

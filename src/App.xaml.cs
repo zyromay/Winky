@@ -19,6 +19,7 @@ public partial class App : Application
     private SettingsWindow? settings;
     private string? notifiedFile;
     private PhotoshopShortcut? photoshopShortcut;
+    internal PhotoshopBridge? PhotoshopBridge { get; private set; }
     private System.Threading.Mutex? instance;
     private Tutorial? tutorial;
     // Message a second Winky instance sends to the first one before closing (wParam: 0 open, 1 tour).
@@ -51,6 +52,7 @@ public partial class App : Application
         };
         WpfImageCodec.Install();
         photoshopShortcut = new PhotoshopShortcut(Dispatcher, message => Notify(message, null));
+        PhotoshopBridge = new PhotoshopBridge();
         Upscaler.PreferCpu = theme.UpscaleOnCpu;
         messages = new HwndSource(new HwndSourceParameters(MessageWindow) { ParentWindow = new IntPtr(-3) });
         messages.AddHook(OnMessage);
@@ -436,6 +438,7 @@ public partial class App : Application
         presence.Dispose();
         if (registeredId is int id && messages != null) UnregisterHotKey(messages.Handle, id);
         photoshopShortcut?.Dispose();
+        PhotoshopBridge?.Dispose();
         messages?.Dispose();
         tray?.Dispose();
         trayIcon?.Dispose();
