@@ -445,7 +445,7 @@
          <TextBlock x:Name="CompactDropFeedback" Text="Drop here" FontWeight="SemiBold" Foreground="{DynamicResource WheelInk}"
                     Margin="53,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
         </Grid>
-        <ScrollViewer x:Name="MediaPreviews" Visibility="Collapsed" Margin="0,0,0,5" MaxHeight="176"
+        <ScrollViewer x:Name="MediaPreviews" Visibility="Collapsed" Margin="0,0,0,5" MaxHeight="176" ScrollChanged="FadeMediaEdges"
                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
          <StackPanel x:Name="MediaTiles"/>
         </ScrollViewer>
@@ -765,7 +765,7 @@
   <Canvas x:Name="UpdateLayer">
    <Grid x:Name="UpdateNote" Width="244" Visibility="Collapsed" RenderTransformOrigin="0.88,1">
     <Grid.RenderTransform><ScaleTransform x:Name="UpdateNoteScale"/></Grid.RenderTransform>
-    <Border Padding="13,11,7,13" CornerRadius="13" BorderThickness="1.2"
+    <Border x:Name="UpdateNoteBody" Padding="13,11,7,13" CornerRadius="13" BorderThickness="1.2"
             Background="{DynamicResource PanelSurface}" BorderBrush="{DynamicResource GlassEdge}">
      <Border.Effect><DropShadowEffect BlurRadius="26" ShadowDepth="7" Direction="270" Opacity="0.45"/></Border.Effect>
      <DockPanel>

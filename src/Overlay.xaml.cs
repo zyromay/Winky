@@ -139,10 +139,33 @@ public partial class Overlay : Window
     private readonly System.Windows.Threading.DispatcherTimer glassRefresh = new() { Interval = TimeSpan.FromMilliseconds(33) }; // GlassIdleInterval
     private long glassFingerprint;
 
+    // Mixes the accent toward the ink color until it stands out from the background (contrast ratio of at least 1.9).
+    internal static Color Distinct(Color accent, Color background, Color ink)
+    {
+        static double Lum(Color c)
+        {
+            static double L(byte v) { double s = v / 255.0; return s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4); }
+            return 0.2126 * L(c.R) + 0.7152 * L(c.G) + 0.0722 * L(c.B);
+        }
+        static double Ratio(Color a, Color b) { double x = Lum(a) + 0.05, y = Lum(b) + 0.05; return Math.Max(x, y) / Math.Min(x, y); }
+        if (Ratio(accent, background) >= 1.9)
+            return accent;
+        for (double t = 0.1; t <= 1.0; t += 0.05)
+        {
+            var mixed = Color.FromRgb((byte)(accent.R + (ink.R - accent.R) * t), (byte)(accent.G + (ink.G - accent.G) * t), (byte)(accent.B + (ink.B - accent.B) * t));
+            if (Ratio(mixed, background) >= 1.9)
+                return mixed;
+        }
+        return ink;
+    }
+
     internal void ApplyTheme(WheelTheme theme)
     {
         WheelTheme.TryColor(theme.Background, out var background);
         WheelTheme.TryColor(theme.Accent, out var accent);
+        PaletteSize = theme.PaletteSize is >= .8 and <= 2 ? theme.PaletteSize : 0;
+        if (IsVisible)
+            ApplyPaletteSize(Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle));
         // The glass is always on (no option); only Windows high contrast turns it off.
         glassEnabled = !SystemParameters.HighContrast;
         // The layered window passes mouse input through pixels with zero alpha.
@@ -150,6 +173,9 @@ public partial class Overlay : Window
             : new SolidColorBrush(Color.FromArgb(glassEnabled ? (byte)45 : (byte)198, 18, 20, 24));
         GlassScene.Visibility = glassEnabled ? Visibility.Visible : Visibility.Collapsed;
         var ink = WheelTheme.Ink(background);
+        var logoAccent = accent;
+        // An accent that matches the background would hide every selected chip and tool: push it away from the background.
+        accent = Distinct(accent, background, ink);
         Resources["WheelInk"] = new SolidColorBrush(ink);
         Resources["Accent"] = new SolidColorBrush(accent);
         Resources["AccentInk"] = new SolidColorBrush(WheelTheme.Ink(accent));
@@ -171,10 +197,10 @@ public partial class Overlay : Window
         // Solid accent on the selected tool and chips, as in the website demo.
         Resources["AccentSurface"] = new SolidColorBrush(accent);
         // The Gloss icon follows the theme: the gradient comes from the accent color, the eyes from the background.
-        Resources["GlossIcon"] = GlossIcon.Create(accent, background);
-        logoColors = (accent, background);
+        Resources["GlossIcon"] = GlossIcon.Create(logoAccent, background);
+        logoColors = (logoAccent, background);
         if (PaletteTitle.Template?.FindName("PaletteLogo", PaletteTitle) is Image logo && logo.ReadLocalValue(Image.SourceProperty) != DependencyProperty.UnsetValue)
-            logo.Source = GlossIcon.CreateWinking(accent, background, logoWink); // keep the animated copy in the theme colors
+            logo.Source = GlossIcon.CreateWinking(logoAccent, background, logoWink); // keep the animated copy in the theme colors
         Resources["HubBackground"] = new SolidColorBrush(Tone(background, ink, 0.07));
         Resources["WheelEdge"] = new SolidColorBrush(glassEnabled ? WithAlpha(ink, 40) : Tone(background, Colors.Black, 0.30));
         Resources["ChipBackground"] = new SolidColorBrush(glassEnabled ? WithAlpha(background, 225) : Tone(background, ink, 0.05));
@@ -441,6 +467,8 @@ public partial class Overlay : Window
         Adapt(JobCard, GlassScene.StatusLight);
         Adapt(ResultCard, GlassScene.StatusLight);
         Adapt(HintCard, GlassScene.StatusLight);
+        Adapt(UpdateNoteBody, GlassScene.BubbleLight);
+        UpdateNoteArrow.Fill = UpdateNoteBody.Background;
         if (!compact)
         {
             var color = glassEnabled ? WheelTheme.GlassTint(glassBackground, GlassScene.Strength, GlassScene.PickerLight)
@@ -720,6 +748,7 @@ public partial class Overlay : Window
         {
             updateNoteTimer?.Stop();
             UpdateNote.Visibility = Visibility.Collapsed;
+            GlassScene.SetBubble(default);
             return false;
         }
         UpdateNote.Visibility = Visibility.Visible;
@@ -765,6 +794,10 @@ public partial class Overlay : Window
             UpdateNoteArrow.Data = Geometry.Parse(above ? "M 0,0 L 8,8 L 16,0 Z" : "M 0,8 L 8,0 L 16,8 Z");
             UpdateNote.RenderTransformOrigin = new Point(0.88, above ? 1 : 0);
         }
+        // glass behind the bubble, like the palette (final place, without the opening scale)
+        if (glassEnabled)
+            GlassScene.SetBubble(new OverlayGlass.Surface(
+                UpdateLayer.TransformToAncestor(Backdrop).TransformBounds(new Rect(left, top, width, height)), 13 * AppliedPaletteScale));
     }
 
     // The popup closes by itself after a few seconds (not while checking, and not while the pointer is on it).
@@ -953,12 +986,54 @@ public partial class Overlay : Window
             });
     }
 
+    // Palette size: chosen in Settings, or Auto (0) from the monitor. On a small screen with many pixels
+    // (a 13–15" laptop) Windows' own scaling still leaves the palette physically smaller than on a desktop
+    // monitor, so Auto grows it by how dense the screen is in Windows units per real inch.
+    internal double PaletteSize { get; set; }
+    internal double AppliedPaletteScale { get; private set; } = 1;
+
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateDC(string driver, string device, string? output, IntPtr data);
+    [DllImport("gdi32.dll")]
+    private static extern int GetDeviceCaps(IntPtr dc, int index);
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr dc);
+
+    internal static double AutoPaletteScale(Forms.Screen screen, double dpiScale)
+    {
+        double widthMm = 0;
+        var dc = CreateDC("DISPLAY", screen.DeviceName, null, IntPtr.Zero);
+        if (dc != IntPtr.Zero)
+        {
+            widthMm = GetDeviceCaps(dc, 4); // HORZSIZE, from the monitor's EDID
+            DeleteDC(dc);
+        }
+        if (widthMm < 150 || widthMm > 2000) // unknown or nonsense (projectors, some TVs): keep 100%
+            return 1;
+        double unitsPerInch = screen.Bounds.Width / dpiScale / (widthMm / 25.4);
+        // 96 units per inch is the size Windows designs for (a 24" 1080p monitor is ~92); laptops are seen a bit closer,
+        // so only part of the difference is made up.
+        return Math.Round(Math.Clamp(1 + (unitsPerInch / 96 - 1) * 0.7, 1, 1.4), 2);
+    }
+
+    private void ApplyPaletteSize(Forms.Screen screen)
+    {
+        double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        double scale = PaletteSize > 0 ? PaletteSize : AutoPaletteScale(screen, dpi);
+        AppliedPaletteScale = scale;
+        Transform transform = compact && scale != 1 ? new ScaleTransform(scale, scale) : Transform.Identity;
+        Wheel.LayoutTransform = transform;
+        UpdateLayer.LayoutTransform = transform;
+    }
+
     public void OpenOnPointerMonitor()
     {
         var cursor = Forms.Cursor.Position;
-        var bounds = Forms.Screen.FromPoint(cursor).Bounds;
+        var screen = Forms.Screen.FromPoint(cursor);
+        var bounds = screen.Bounds;
         if (!IsVisible)
         {
+            ApplyPaletteSize(screen);
             openingPointer = new Point(cursor.X, cursor.Y);
             UpdateLayoutForPanel();
             GlassScene.SetDesktop(glassEnabled ? OverlayGlass.CaptureDesktop(bounds) : null);
@@ -1578,7 +1653,8 @@ public partial class Overlay : Window
             check.Unchecked += (_, _) => ChangePreviewCheck(check, file);
             previewChecks.Add(file, check);
 
-            var thumbnail = new Grid { Width = 32, Height = 32, Margin = new Thickness(0, 0, 8, 0) };
+            // same column as the round "Add files" icon above: circle at 10, name at 45
+            var thumbnail = new Grid { Width = 32, Height = 32, Margin = new Thickness(0, 0, 3, 0) };
             thumbnail.Children.Add(PreviewArtwork(file));
             DockPanel.SetDock(thumbnail, Dock.Left);
             DockPanel.SetDock(check, Dock.Right);
@@ -1612,12 +1688,36 @@ public partial class Overlay : Window
             row.Children.Add(label);
             var tile = new Border
             {
-                Padding = new Thickness(5, 4, 4, 4), Margin = new Thickness(0, 0, 0, 4),
+                Padding = new Thickness(10, 4, 4, 4), Margin = new Thickness(0, 0, 0, 4),
                 CornerRadius = new CornerRadius(10), Child = row
             };
             tile.SetResourceReference(Border.BackgroundProperty, "SourceSurface");
             MediaTiles.Children.Add(tile);
         }
+    }
+
+    // Rows that scroll under the top or bottom edge fade out softly instead of being cut by a hard line.
+    private void FadeMediaEdges(object sender, ScrollChangedEventArgs e)
+    {
+        double height = MediaPreviews.ActualHeight;
+        if (height <= 0)
+            return;
+        const double fade = 22;
+        bool top = MediaPreviews.VerticalOffset > 0.5;
+        bool bottom = MediaPreviews.VerticalOffset < MediaPreviews.ScrollableHeight - 0.5;
+        if (!top && !bottom)
+        {
+            MediaPreviews.OpacityMask = null;
+            return;
+        }
+        double edge = Math.Min(0.45, fade / height);
+        var mask = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        mask.GradientStops.Add(new GradientStop(Color.FromArgb(top ? (byte)0 : (byte)255, 0, 0, 0), 0));
+        mask.GradientStops.Add(new GradientStop(Colors.Black, top ? edge : 0));
+        mask.GradientStops.Add(new GradientStop(Colors.Black, bottom ? 1 - edge : 1));
+        mask.GradientStops.Add(new GradientStop(Color.FromArgb(bottom ? (byte)0 : (byte)255, 0, 0, 0), 1));
+        mask.Freeze();
+        MediaPreviews.OpacityMask = mask;
     }
 
     // Removes a single file from the list; the last one left becomes the selected file.

@@ -403,6 +403,21 @@
      </Border>
      <Border Style="{StaticResource Card}" Margin="0,12,0,0">
       <DockPanel>
+       <StackPanel x:Name="SizeChoices" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+        <RadioButton Style="{StaticResource Period}" Content="Auto" Tag="0" GroupName="PaletteSize" Checked="PaletteSizeChanged" AutomationProperties.Name="Automatic size"/>
+        <RadioButton Style="{StaticResource Period}" Content="100%" Tag="1" GroupName="PaletteSize" Checked="PaletteSizeChanged"/>
+        <RadioButton Style="{StaticResource Period}" Content="115%" Tag="1.15" GroupName="PaletteSize" Checked="PaletteSizeChanged"/>
+        <RadioButton Style="{StaticResource Period}" Content="130%" Tag="1.3" GroupName="PaletteSize" Checked="PaletteSizeChanged"/>
+        <RadioButton Style="{StaticResource Period}" Content="150%" Tag="1.5" GroupName="PaletteSize" Checked="PaletteSizeChanged"/>
+       </StackPanel>
+       <StackPanel VerticalAlignment="Center">
+        <TextBlock Text="Palette size" FontWeight="SemiBold"/>
+        <TextBlock x:Name="PaletteSizeHelp" Text="Auto makes it bigger on small screens" Foreground="{DynamicResource Muted}" FontSize="12.5" TextWrapping="Wrap"/>
+       </StackPanel>
+      </DockPanel>
+     </Border>
+     <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+      <DockPanel>
        <ToggleButton x:Name="StartupSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}"
                      AutomationProperties.Name="Start Winky with Windows"/>
        <StackPanel VerticalAlignment="Center">

@@ -48,6 +48,10 @@ public partial class SettingsWindow : Window
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         StartupSwitch.IsChecked = Startup.IsEnabled;
         PresenceSwitch.IsChecked = theme.SharePresence;
+        paletteSize = theme.PaletteSize;
+        foreach (RadioButton choice in SizeChoices.Children)
+            choice.IsChecked = Math.Abs(double.Parse((string)choice.Tag, System.Globalization.CultureInfo.InvariantCulture) - paletteSize) < .01;
+        Loaded += (_, _) => ShowPaletteSizeHelp();
         PresenceSwitch.IsEnabled = presence?.IsConfigured == true;
         if (presence is not null)
         {
@@ -670,6 +674,56 @@ public partial class SettingsWindow : Window
         UpdatePickerMarkers();
     }
 
+    // Windows 11 (22H2+) blurs what's behind the window live, on the GPU, at no cost to the app:
+    // the Settings get the same glass feel as the palette. Older Windows keeps the solid colors.
+    private bool acrylic;
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref Margins margins);
+    private struct Margins { public int Left, Right, Top, Bottom; }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        if (SystemParameters.HighContrast || Environment.OSVersion.Version.Build < 22621)
+            return;
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        var source = System.Windows.Interop.HwndSource.FromHwnd(handle);
+        if (source?.CompositionTarget is null)
+            return;
+        int dark = WheelTheme.Ink(background) == Colors.White ? 1 : 0;
+        DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int)); // title bar in the theme's light or dark
+        var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+        int backdrop = 3; // acrylic
+        if (DwmExtendFrameIntoClientArea(handle, ref margins) != 0 || DwmSetWindowAttribute(handle, 38, ref backdrop, sizeof(int)) != 0)
+            return;
+        source.CompositionTarget.BackgroundColor = Colors.Transparent;
+        acrylic = true;
+        chromeColors = default;
+        UpdateChrome();
+    }
+
+    // 0 = Auto (from the monitor), otherwise a fixed zoom of the palette.
+    private double paletteSize;
+
+    private void PaletteSizeChanged(object sender, RoutedEventArgs e)
+    {
+        paletteSize = double.Parse((string)((FrameworkElement)sender).Tag, System.Globalization.CultureInfo.InvariantCulture);
+        ShowPaletteSizeHelp();
+    }
+
+    private void ShowPaletteSizeHelp()
+    {
+        if (!IsLoaded)
+            return;
+        var screen = System.Windows.Forms.Screen.FromHandle(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        double auto = Overlay.AutoPaletteScale(screen, VisualTreeHelper.GetDpi(this).DpiScaleX);
+        PaletteSizeHelp.Text = paletteSize > 0 ? "Same size on every screen"
+            : $"Bigger on small screens · {auto * 100:0}% on this one";
+    }
+
     private void UpdateChrome()
     {
         if (chromeColors == (background, accent))
@@ -686,11 +740,13 @@ public partial class SettingsWindow : Window
         var mark = TowardInk(accent, 4.5, panel, selection, hover);
         var action = TowardInk(accent, 3, canvas, panel);
 
+        // With the Windows 11 glass behind the window, the large surfaces let it show through.
+        byte A(double opacity) => acrylic ? (byte)Math.Round(255 * opacity) : (byte)255;
         Resources.MergedDictionaries[0] = new ResourceDictionary
         {
-            ["Canvas"] = new SolidColorBrush(canvas),
-            ["Sidebar"] = new SolidColorBrush(sidebar),
-            ["Panel"] = new SolidColorBrush(panel),
+            ["Canvas"] = new SolidColorBrush(Color.FromArgb(A(.30), canvas.R, canvas.G, canvas.B)),
+            ["Sidebar"] = new SolidColorBrush(Color.FromArgb(A(.16), sidebar.R, sidebar.G, sidebar.B)),
+            ["Panel"] = new SolidColorBrush(Color.FromArgb(A(.46), panel.R, panel.G, panel.B)),
             ["Raised"] = new SolidColorBrush(raised),
             ["Hover"] = new SolidColorBrush(hover),
             ["Selection"] = new SolidColorBrush(selection),
@@ -883,7 +939,7 @@ public partial class SettingsWindow : Window
             return;
         }
         string? error = saveSettings(new WheelTheme(FormatHex(background), FormatHex(accent), shortcut, upscaleOnCpu,
-            styles.Count > 0 ? styles.ToArray() : null, glassStrength, prismStrength, PresenceSwitch.IsChecked == true));
+            styles.Count > 0 ? styles.ToArray() : null, glassStrength, prismStrength, PresenceSwitch.IsChecked == true, paletteSize));
         if (error is null)
             DialogResult = true;
         else
