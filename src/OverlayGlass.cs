@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -26,11 +27,12 @@ internal sealed class OverlayGlass : FrameworkElement
     // in a pooled buffer; the UI thread copies it into one WriteableBitmap per surface that's reused frame
     // after frame. A new frozen bitmap per frame (as before) meant ~100 MB/s of garbage while dragging and
     // full garbage collections that froze the palette.
-    private sealed record GlassImage(byte[] Pixels, int Width, int Height);
+    private sealed record GlassImage(byte[] Pixels, int Width, int Height, double Luminance);
     private readonly object frameSync = new();
     private readonly GlassImage?[] frames = new GlassImage?[4];
     private readonly bool[] framesDirty = new bool[4];
     private readonly WriteableBitmap?[] bitmaps = new WriteableBitmap?[4];
+    private readonly double[] lights = new double[4];
 
     private GlassImage? pickerGlass { set => Store(0, value); }
     private GlassImage? panelGlass { set => Store(1, value); }
@@ -67,12 +69,14 @@ internal sealed class OverlayGlass : FrameworkElement
             if (image is null)
             {
                 bitmaps[slot] = null;
+                lights[slot] = 0;
                 continue;
             }
             var bitmap = bitmaps[slot];
             if (bitmap is null || bitmap.PixelWidth != image.Width || bitmap.PixelHeight != image.Height)
                 bitmaps[slot] = bitmap = new WriteableBitmap(image.Width, image.Height, 96, 96, PixelFormats.Bgra32, null);
             bitmap.WritePixels(new Int32Rect(0, 0, image.Width, image.Height), image.Pixels, image.Width * 4, 0);
+            lights[slot] = image.Luminance;
             System.Buffers.ArrayPool<byte>.Shared.Return(image.Pixels);
         }
     }
@@ -81,7 +85,9 @@ internal sealed class OverlayGlass : FrameworkElement
     {
         if (bitmap is null)
             return;
-        dc.PushClip(new RectangleGeometry(surface.Bounds, surface.Radius, surface.Radius));
+        var clip = new RectangleGeometry(surface.Bounds, surface.Radius, surface.Radius);
+        clip.Freeze();
+        dc.PushClip(clip);
         dc.DrawImage(bitmap, surface.Bounds);
         dc.Pop();
     }
@@ -95,11 +101,10 @@ internal sealed class OverlayGlass : FrameworkElement
 
     // Brightness (0–1) of what shows through the center of each surface: the overlay uses it
     // to darken or lighten the tint just enough to keep text readable, like Apple's glass does.
-    private double pickerLight, panelLight, statusLight, bubbleLight;
-    internal double? PickerLight => bitmaps[0] is null ? null : pickerLight;
-    internal double? PanelLight => bitmaps[1] is null ? null : panelLight;
-    internal double? StatusLight => bitmaps[2] is null ? null : statusLight;
-    internal double? BubbleLight => bitmaps[3] is null ? null : bubbleLight;
+    internal double? PickerLight => bitmaps[0] is null ? null : lights[0];
+    internal double? PanelLight => bitmaps[1] is null ? null : lights[1];
+    internal double? StatusLight => bitmaps[2] is null ? null : lights[2];
+    internal double? BubbleLight => bitmaps[3] is null ? null : lights[3];
     internal event Action? Refracted;
 
     // Glass strength chosen in Settings (0 = subtle, 1 = strong): lens, blur, light and colors.
@@ -117,12 +122,12 @@ internal sealed class OverlayGlass : FrameworkElement
             if (prism == Prism)
                 return;
             Prism = prism;
-            if (desktop is not null && pixels is not null)
+            if (desktop is not null && pixels is not null && frost is not null && soft is not null)
             {
-                pickerGlass = Refract(picker, out pickerLight);
-                panelGlass = Refract(panel, out panelLight);
-                statusGlass = Refract(status, out statusLight);
-                bubbleGlass = Refract(bubble, out bubbleLight);
+                pickerGlass = Refract(picker);
+                panelGlass = Refract(panel);
+                statusGlass = Refract(status);
+                bubbleGlass = Refract(bubble);
                 Redraw();
             }
         }
@@ -136,12 +141,21 @@ internal sealed class OverlayGlass : FrameworkElement
             if (strength == Strength)
                 return;
             Strength = strength;
-            if (desktop is not null)
+            if (frostStale && Strength < .8 && pixels is not null)
             {
-                pixels = null;
-                frost = null;
-                Update(picker, panel, status);
+                frost = Blurred(FrostStep, Math.Max(1, (int)Math.Round(4 * scale)), 3, out frostWidth, out frostHeight);
+                frostStale = false;
             }
+            if (desktop is not null && pixels is not null && frost is not null && soft is not null)
+            {
+                pickerGlass = Refract(picker);
+                panelGlass = Refract(panel);
+                statusGlass = Refract(status);
+                bubbleGlass = Refract(bubble);
+                Redraw();
+            }
+            else if (desktop is not null)
+                Update(picker, panel, status);
         }
     }
 
@@ -228,6 +242,8 @@ internal sealed class OverlayGlass : FrameworkElement
 
     private static RawCapture? CaptureRaw(System.Drawing.Rectangle bounds)
     {
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            return null;
         lock (captureSync)
         {
             try
@@ -235,26 +251,36 @@ internal sealed class OverlayGlass : FrameworkElement
                 if (captureBitmap is null || captureBitmap.Width != bounds.Width || captureBitmap.Height != bounds.Height)
                 {
                     captureBitmap?.Dispose();
+                    captureBitmap = null;
                     captureBitmap = new System.Drawing.Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
                 }
                 using (var graphics = System.Drawing.Graphics.FromImage(captureBitmap))
                     graphics.CopyFromScreen(bounds.Location, System.Drawing.Point.Empty, bounds.Size);
                 var data = captureBitmap.LockBits(new System.Drawing.Rectangle(System.Drawing.Point.Empty, bounds.Size),
                     System.Drawing.Imaging.ImageLockMode.ReadOnly, captureBitmap.PixelFormat);
+                byte[]? buffer = null;
                 try
                 {
                     int rowBytes = bounds.Width * 4;
-                    var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(rowBytes * bounds.Height);
-                    for (int y = 0; y < bounds.Height; y++)
-                        System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * data.Stride, buffer, y * rowBytes, rowBytes);
+                    int totalBytes = rowBytes * bounds.Height;
+                    buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(totalBytes);
+                    if (data.Stride == rowBytes)
+                        System.Runtime.InteropServices.Marshal.Copy(data.Scan0, buffer, 0, totalBytes);
+                    else
+                        for (int y = 0; y < bounds.Height; y++)
+                            System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * data.Stride, buffer, y * rowBytes, rowBytes);
                     long hash = 17;
                     for (int y = 0; y < bounds.Height; y += 6)
                         for (int x = y % 12; x < bounds.Width; x += 12)
                             hash = hash * 31 + (BitConverter.ToInt32(buffer, y * rowBytes + x * 4) & 0xFFFFFF);
-                    return new RawCapture(buffer, bounds.Width, bounds.Height, hash);
+                    var result = new RawCapture(buffer, bounds.Width, bounds.Height, hash);
+                    buffer = null;
+                    return result;
                 }
                 finally
                 {
+                    if (buffer is not null)
+                        System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
                     captureBitmap.UnlockBits(data);
                 }
             }
@@ -270,6 +296,8 @@ internal sealed class OverlayGlass : FrameworkElement
     private static BitmapSource? CaptureDesktop(System.Drawing.Rectangle bounds, out long fingerprint)
     {
         fingerprint = 0;
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            return null;
         try
         {
             using var bitmap = new System.Drawing.Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
@@ -295,7 +323,7 @@ internal sealed class OverlayGlass : FrameworkElement
                 bitmap.UnlockBits(data);
             }
         }
-        catch (System.ComponentModel.Win32Exception)
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or ArgumentException)
         {
             return null;
         }
@@ -308,6 +336,7 @@ internal sealed class OverlayGlass : FrameworkElement
             desktop = snapshot;
             pixels = null;
             frost = null;
+            soft = null;
             pickerGlass = null;
             panelGlass = null;
             statusGlass = null;
@@ -324,6 +353,7 @@ internal sealed class OverlayGlass : FrameworkElement
             desktop = snapshot;
             pixels = null;
             frost = null;
+            soft = null;
             Update(picker, panel, status);
         }
     }
@@ -377,22 +407,37 @@ internal sealed class OverlayGlass : FrameworkElement
                 if (pixels is null || frost is null || soft is null || area.X + area.Width > sceneWidth || area.Y + area.Height > sceneHeight
                     || capture.Width < area.Width || capture.Height < area.Height)
                     return false;
+                // Keep the blur halo, but only copy and filter rows that actually changed.
+                int first = area.Height, last = -1;
                 for (int y = 0; y < area.Height; y++)
-                    Buffer.BlockCopy(capture.Pixels, y * capture.Width * 4, pixels, ((area.Y + y) * sceneWidth + area.X) * 4, area.Width * 4);
+                {
+                    var src = capture.Pixels.AsSpan(y * capture.Width * 4, area.Width * 4);
+                    var dst = pixels.AsSpan(((area.Y + y) * sceneWidth + area.X) * 4, area.Width * 4);
+                    if (src.SequenceEqual(dst)) continue;
+                    first = Math.Min(first, y);
+                    last = y;
+                    src.CopyTo(dst);
+                }
+                if (last < first) return false;
+                area = new Int32Rect(area.X, area.Y + first, area.Width, last - first + 1);
             }
             finally
             {
                 Release(capture);
             }
-            BlurArea(frost, frostWidth, frostHeight, FrostStep, Math.Max(1, (int)Math.Round(4 * scale)), 3, area);
+            if (Strength >= .8)
+                frostStale = true;
+            else
+                BlurArea(frost, frostWidth, frostHeight, FrostStep, Math.Max(1, (int)Math.Round(4 * scale)), 3, area);
             BlurArea(soft, softWidth, softHeight, SoftStep, Math.Max(1, (int)Math.Round(1.5 * scale)), 2, area);
             Surface p, q, r, u;
             lock (surfaceSync)
                 (p, q, r, u) = (picker, panel, status, bubble);
-            pickerGlass = Refract(p, out pickerLight, fast);
-            panelGlass = Refract(q, out panelLight, fast);
-            statusGlass = Refract(r, out statusLight, fast);
-            bubbleGlass = Refract(u, out bubbleLight, fast);
+            int step = fast ? DragStep(p, q, r) : 1;
+            pickerGlass = Refract(p, fast, step);
+            panelGlass = Refract(q, fast, step);
+            statusGlass = Refract(r, fast, step);
+            bubbleGlass = Refract(u, fast);
             return true;
         }
     }
@@ -413,47 +458,63 @@ internal sealed class OverlayGlass : FrameworkElement
         var pool = System.Buffers.ArrayPool<float>.Shared;
         var a = pool.Rent(w * h * 3);
         var t = pool.Rent(w * h * 3);
-        System.Threading.Tasks.Parallel.For(0, h, Workers, y =>
+        try
         {
-            for (int x = 0; x < w; x++)
+            System.Threading.Tasks.Parallel.For(0, h, Workers, [MethodImpl(MethodImplOptions.AggressiveOptimization)] (y) =>
             {
-                float r = 0, g = 0, b = 0; int n = 0;
-                int cy = y + y0, cx = x + x0;
-                for (int sy = cy * step; sy < Math.Min(sceneHeight, (cy + 1) * step); sy++)
-                    for (int sx = cx * step; sx < Math.Min(sceneWidth, (cx + 1) * step); sx++)
-                    {
-                        int i = (sy * sceneWidth + sx) * 4;
-                        b += pixels![i]; g += pixels[i + 1]; r += pixels[i + 2]; n++;
-                    }
-                int o = (y * w + x) * 3;
-                a[o] = b / n; a[o + 1] = g / n; a[o + 2] = r / n;
+                for (int x = 0; x < w; x++)
+                {
+                    float r = 0, g = 0, b = 0; int n = 0;
+                    int cy = y + y0, cx = x + x0;
+                    for (int sy = cy * step; sy < Math.Min(sceneHeight, (cy + 1) * step); sy++)
+                        for (int sx = cx * step; sx < Math.Min(sceneWidth, (cx + 1) * step); sx++)
+                        {
+                            int i = (sy * sceneWidth + sx) * 4;
+                            b += pixels![i]; g += pixels[i + 1]; r += pixels[i + 2]; n++;
+                        }
+                    int o = (y * w + x) * 3;
+                    a[o] = b / n; a[o + 1] = g / n; a[o + 2] = r / n;
+                }
+            });
+            for (int pass = 0; pass < passes; pass++)
+            {
+                BoxBlur(a, t, w, h, radius, true);
+                BoxBlur(t, a, w, h, radius, false);
             }
-        });
-        for (int pass = 0; pass < passes; pass++)
-        {
-            BoxBlur(a, t, w, h, radius, true);
-            BoxBlur(t, a, w, h, radius, false);
+            int wx0 = Math.Max(0, changedLeft - pad), wx1 = Math.Min(width, changedRight + pad);
+            int wy0 = Math.Max(0, changedTop - pad), wy1 = Math.Min(height, changedBottom + pad);
+            for (int y = wy0; y < wy1; y++)
+                Array.Copy(a, ((y - y0) * w + (wx0 - x0)) * 3, target, (y * width + wx0) * 3, (wx1 - wx0) * 3);
         }
-        int wx0 = Math.Max(0, changedLeft - pad), wx1 = Math.Min(width, changedRight + pad);
-        int wy0 = Math.Max(0, changedTop - pad), wy1 = Math.Min(height, changedBottom + pad);
-        for (int y = wy0; y < wy1; y++)
-            Array.Copy(a, ((y - y0) * w + (wx0 - x0)) * 3, target, (y * width + wx0) * 3, (wx1 - wx0) * 3);
-        pool.Return(a);
-        pool.Return(t);
+        finally
+        {
+            pool.Return(a);
+            pool.Return(t);
+        }
     }
 
     internal void Update(Surface picker, Surface panel, Surface status = default)
     {
+        if (desktop is null || ActualWidth <= 0 || ActualHeight <= 0)
+            return;
+
+        // Fast path: avoid contending on lock (sync) during background Patch/Follow when geometry is unchanged.
+        double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        double newScale = Math.Min(dpi, MaxSceneSide / Math.Max(ActualWidth, ActualHeight));
+        int width = Math.Max(1, (int)Math.Ceiling(ActualWidth * newScale));
+        int height = Math.Max(1, (int)Math.Ceiling(ActualHeight * newScale));
+        lock (surfaceSync)
+        {
+            if (pixels is not null && width == sceneWidth && height == sceneHeight && newScale == scale
+                && picker == this.picker && panel == this.panel && status == this.status)
+                return;
+        }
+
         lock (sync)
         {
             if (desktop is null || ActualWidth <= 0 || ActualHeight <= 0)
                 return;
 
-            // at the screen's real resolution (Windows scaling included), otherwise edges come out jagged
-            double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
-            double newScale = Math.Min(dpi, MaxSceneSide / Math.Max(ActualWidth, ActualHeight));
-            int width = Math.Max(1, (int)Math.Ceiling(ActualWidth * newScale));
-            int height = Math.Max(1, (int)Math.Ceiling(ActualHeight * newScale));
             bool rebuild = pixels is null || width != sceneWidth || height != sceneHeight || newScale != scale;
             if (rebuild)
             {
@@ -464,13 +525,13 @@ internal sealed class OverlayGlass : FrameworkElement
             }
 
             if (rebuild || picker != this.picker)
-                pickerGlass = Refract(picker, out pickerLight);
+                pickerGlass = Refract(picker);
             if (rebuild || panel != this.panel)
-                panelGlass = Refract(panel, out panelLight);
+                panelGlass = Refract(panel);
             if (rebuild || status != this.status)
-                statusGlass = Refract(status, out statusLight);
+                statusGlass = Refract(status);
             if (rebuild)
-                bubbleGlass = Refract(bubble, out bubbleLight);
+                bubbleGlass = Refract(bubble);
             if (!rebuild && picker == this.picker && panel == this.panel && status == this.status)
                 return;
 
@@ -485,6 +546,11 @@ internal sealed class OverlayGlass : FrameworkElement
     // The updates bubble: glass like the palette, recomputed only when it moves, appears or goes away.
     internal void SetBubble(Surface surface)
     {
+        lock (surfaceSync)
+        {
+            if (surface == bubble)
+                return;
+        }
         lock (sync)
         {
             if (surface == bubble)
@@ -493,22 +559,18 @@ internal sealed class OverlayGlass : FrameworkElement
                 bubble = surface;
             if (desktop is null || pixels is null)
                 return;
-            bubbleGlass = Refract(surface, out bubbleLight);
+            bubbleGlass = Refract(surface);
             Redraw();
         }
     }
 
-    // While the palette is dragged: the glass already computed moves with it at once, without waiting for a
-    // patch in progress, and the next capture refreshes what shows through. False when a size changed,
-    // which needs a real Update.
-    // moved: false when nothing changed place. The glass must then not be refracted again: a refraction
-    // retints the palette, the new tint runs a layout pass, and that pass lands here once more, so
-    // following it anyway kept the glass math spinning ~400 times a second while dragging.
-    internal bool Move(Surface picker, Surface panel, Surface status, out bool moved)
+    // Move the lens and its cached desktop sample together in the same WPF frame.
+    // Never queue a wait on the UI thread behind a capture or a large refraction.
+    internal bool Move(Surface picker, Surface panel, Surface status, out bool needsFollow)
     {
         static bool SameSize(Surface a, Surface b) => a.IsVisible == b.IsVisible &&
             (!a.IsVisible || (Math.Abs(a.Bounds.Width - b.Bounds.Width) < .5 && Math.Abs(a.Bounds.Height - b.Bounds.Height) < .5));
-        moved = false;
+        needsFollow = false;
         lock (surfaceSync)
         {
             if (pixels is null || !SameSize(picker, this.picker) || !SameSize(panel, this.panel) || !SameSize(status, this.status))
@@ -517,7 +579,26 @@ internal sealed class OverlayGlass : FrameworkElement
                 return true;
             (this.picker, this.panel, this.status) = (picker, panel, status);
         }
-        moved = true;
+        if (System.Threading.Monitor.TryEnter(sync))
+        {
+            try
+            {
+                // Bound the work even at high DPI. Only the blurred background is
+                // sampled at lower density, never the WPF controls or the released lens.
+                int step = DragStep(picker, panel, status);
+                pickerGlass = Refract(picker, true, step);
+                panelGlass = Refract(panel, true, step);
+                statusGlass = Refract(status, true, step);
+                Present();
+            }
+            finally
+            {
+                System.Threading.Monitor.Exit(sync);
+            }
+            Refracted?.Invoke();
+        }
+        else
+            needsFollow = true;
         InvalidateVisual();
         return true;
     }
@@ -549,10 +630,11 @@ internal sealed class OverlayGlass : FrameworkElement
                         Surface p, q, r, u;
                         lock (surfaceSync)
                             (p, q, r, u) = (picker, panel, status, bubble);
-                        pickerGlass = Refract(p, out pickerLight, light);
-                        panelGlass = Refract(q, out panelLight, light);
-                        statusGlass = Refract(r, out statusLight, light);
-                        bubbleGlass = Refract(u, out bubbleLight, light);
+                        int step = light ? DragStep(p, q, r) : 1;
+                        pickerGlass = Refract(p, light, step);
+                        panelGlass = Refract(q, light, step);
+                        statusGlass = Refract(r, light, step);
+                        bubbleGlass = Refract(u, light);
                         return true;
                     }
                 });
@@ -566,10 +648,10 @@ internal sealed class OverlayGlass : FrameworkElement
         }
     }
 
-    // The glass math leaves two cores free, so the UI and WPF's render thread never wait for it.
+    // Small glass patches lose time to scheduling when split over too many workers.
     private static readonly System.Threading.Tasks.ParallelOptions Workers = new()
     {
-        MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2)
+        MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount - 2, 1, 6)
     };
 
     protected override void OnRender(DrawingContext dc)
@@ -606,11 +688,14 @@ internal sealed class OverlayGlass : FrameworkElement
     // and "soft" (1/2, light, the almost clear transparency of Apple's glass). The center blends between them with the slider.
     private const int FrostStep = 4, SoftStep = 2;
     private int frostWidth, frostHeight, softWidth, softHeight;
+    // At clarity 1 Look only reads soft. Rebuild frost once if the slider later drops.
+    private bool frostStale;
     private float[]? frost;
     private float[]? soft;
 
     private void BuildFrost()
     {
+        frostStale = false;
         frost = Blurred(FrostStep, Math.Max(1, (int)Math.Round(4 * scale)), 3, out frostWidth, out frostHeight);
         soft = Blurred(SoftStep, Math.Max(1, (int)Math.Round(1.5 * scale)), 2, out softWidth, out softHeight);
     }
@@ -620,7 +705,7 @@ internal sealed class OverlayGlass : FrameworkElement
         int w = width = Math.Max(1, sceneWidth / step);
         height = Math.Max(1, sceneHeight / step);
         var a = new float[width * height * 3];
-        System.Threading.Tasks.Parallel.For(0, height, Workers, y =>
+        System.Threading.Tasks.Parallel.For(0, height, Workers, [MethodImpl(MethodImplOptions.AggressiveOptimization)] (y) =>
         {
             for (int x = 0; x < w; x++)
             {
@@ -635,50 +720,67 @@ internal sealed class OverlayGlass : FrameworkElement
                 a[o] = b / n; a[o + 1] = g / n; a[o + 2] = r / n;
             }
         });
-        var t = new float[a.Length];
-        for (int pass = 0; pass < passes; pass++)
+        var pool = System.Buffers.ArrayPool<float>.Shared;
+        var t = pool.Rent(a.Length);
+        try
         {
-            BoxBlur(a, t, width, height, radius, true);
-            BoxBlur(t, a, width, height, radius, false);
+            for (int pass = 0; pass < passes; pass++)
+            {
+                BoxBlur(a, t, width, height, radius, true);
+                BoxBlur(t, a, width, height, radius, false);
+            }
+        }
+        finally
+        {
+            pool.Return(t);
         }
         return a;
     }
 
     private static void BoxBlur(float[] source, float[] target, int width, int height, int radius, bool horizontal)
     {
-        // running sum along each line, edges clamped; plain index arithmetic so it stays in the hot loop
+        // Fused 3-channel running sum along each line: single memory pass instead of 3 separate passes.
         int lines = horizontal ? height : width, length = horizontal ? width : height;
         int stride = horizontal ? 3 : width * 3, last = length - 1;
         float norm = 1f / (2 * radius + 1);
-        System.Threading.Tasks.Parallel.For(0, lines, Workers, line =>
+        System.Threading.Tasks.Parallel.For(0, lines, Workers, [MethodImpl(MethodImplOptions.AggressiveOptimization)] (line) =>
         {
             int start = horizontal ? line * width * 3 : line * 3;
-            for (int c = 0; c < 3; c++)
+            float sumB = 0, sumG = 0, sumR = 0;
+            for (int k = -radius; k <= radius; k++)
             {
-                int origin = start + c;
-                float sum = 0;
-                for (int k = -radius; k <= radius; k++)
-                    sum += source[origin + Math.Clamp(k, 0, last) * stride];
-                for (int k = 0; k < length; k++)
-                {
-                    target[origin + k * stride] = sum * norm;
-                    int add = Math.Min(k + radius + 1, last), remove = Math.Max(k - radius, 0);
-                    sum += source[origin + add * stride] - source[origin + remove * stride];
-                }
+                int index = start + Math.Clamp(k, 0, last) * stride;
+                sumB += source[index];
+                sumG += source[index + 1];
+                sumR += source[index + 2];
+            }
+            for (int k = 0; k < length; k++)
+            {
+                int dst = start + k * stride;
+                target[dst] = sumB * norm;
+                target[dst + 1] = sumG * norm;
+                target[dst + 2] = sumR * norm;
+                int add = start + Math.Min(k + radius + 1, last) * stride;
+                int remove = start + Math.Max(k - radius, 0) * stride;
+                sumB += source[add] - source[remove];
+                sumG += source[add + 1] - source[remove + 1];
+                sumR += source[add + 2] - source[remove + 2];
             }
         });
     }
 
     // Bilinear interpolation of the three channels at a point of the blurred scene.
-    private static void Bilinear3(float[] buffer, int width, int height, int step, double x, double y,
-        out double blue, out double green, out double red)
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Bilinear3(float[] buffer, int width, int height, int step, float x, float y,
+        out float blue, out float green, out float red)
     {
-        x = Math.Clamp(x / step - .5, 0, width - 1);
-        y = Math.Clamp(y / step - .5, 0, height - 1);
+        x = Math.Clamp(x / step - .5f, 0f, width - 1);
+        y = Math.Clamp(y / step - .5f, 0f, height - 1);
         int left = (int)x, top = (int)y;
         int right = Math.Min(left + 1, width - 1), bottom = Math.Min(top + 1, height - 1);
-        double h = x - left, v = y - top;
-        double w00 = (1 - h) * (1 - v), w10 = h * (1 - v), w01 = (1 - h) * v, w11 = h * v;
+        float h = x - left, v = y - top;
+        float invH = 1f - h, invV = 1f - v;
+        float w00 = invH * invV, w10 = h * invV, w01 = invH * v, w11 = h * v;
         int i00 = (top * width + left) * 3, i10 = (top * width + right) * 3;
         int i01 = (bottom * width + left) * 3, i11 = (bottom * width + right) * 3;
         blue = buffer[i00] * w00 + buffer[i10] * w10 + buffer[i01] * w01 + buffer[i11] * w11;
@@ -687,10 +789,22 @@ internal sealed class OverlayGlass : FrameworkElement
     }
 
     // Glass color at a point of the scene: blend between frosted and clear (clarity 0 → frosted, 1 → clear).
-    private void Look(double x, double y, double clarity, out double blue, out double green, out double red)
+    // Skip whichever level has zero weight (at clarity >= 1 — the entire dispersive bevel — only soft is sampled).
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private void Look(float x, float y, float clarity, out float blue, out float green, out float red)
     {
-        Bilinear3(frost!, frostWidth, frostHeight, FrostStep, x, y, out double fb, out double fg, out double fr);
-        Bilinear3(soft!, softWidth, softHeight, SoftStep, x, y, out double sb, out double sg, out double sr);
+        if (clarity >= 1f)
+        {
+            Bilinear3(soft!, softWidth, softHeight, SoftStep, x, y, out blue, out green, out red);
+            return;
+        }
+        if (clarity <= 0f)
+        {
+            Bilinear3(frost!, frostWidth, frostHeight, FrostStep, x, y, out blue, out green, out red);
+            return;
+        }
+        Bilinear3(frost!, frostWidth, frostHeight, FrostStep, x, y, out float fb, out float fg, out float fr);
+        Bilinear3(soft!, softWidth, softHeight, SoftStep, x, y, out float sb, out float sg, out float sr);
         blue = fb + (sb - fb) * clarity;
         green = fg + (sg - fg) * clarity;
         red = fr + (sr - fr) * clarity;
@@ -699,45 +813,46 @@ internal sealed class OverlayGlass : FrameworkElement
     // Spectrum samples: t = -1 red … +1 violet, with their weight on R, G and B (normalized Gaussians,
     // a bit of red in violet too). With zero dispersion the sum gives back the original color.
     private const int SpectrumSamples = 9;
-    private static readonly double[] SpectrumT = new double[SpectrumSamples];
-    private static readonly double[,] SpectrumWeight = BuildSpectrum();
+    private static readonly float[] SpectrumT = new float[SpectrumSamples];
+    private static readonly float[] SpectrumWeight = BuildSpectrum();
     // Light version for dragging: red, green and violet only, each channel still adding up to 1.
-    private static readonly double[] FastSpectrumT = { -1, 0, 1 };
-    private static readonly double[,] FastSpectrumWeight = BuildFastSpectrum();
+    private static readonly float[] FastSpectrumT = { -1f, 0f, 1f };
+    private static readonly float[] FastSpectrumWeight = BuildFastSpectrum();
 
-    private static double[,] BuildFastSpectrum()
+    private static float[] BuildFastSpectrum()
     {
         int[] picks = { 0, SpectrumSamples / 2, SpectrumSamples - 1 };
-        var weight = new double[picks.Length, 3];
+        var weight = new float[picks.Length * 3];
         for (int c = 0; c < 3; c++)
         {
             double sum = 0;
             foreach (int k in picks)
-                sum += SpectrumWeight[k, c];
+                sum += SpectrumWeight[k * 3 + c];
             for (int j = 0; j < picks.Length; j++)
-                weight[j, c] = SpectrumWeight[picks[j], c] / sum;
+                weight[j * 3 + c] = (float)(SpectrumWeight[picks[j] * 3 + c] / sum);
         }
         return weight;
     }
 
-    private static double[,] BuildSpectrum()
+    private static float[] BuildSpectrum()
     {
-        var weight = new double[SpectrumSamples, 3]; // B, G, R like the pixels
+        var temp = new double[SpectrumSamples * 3]; // B, G, R like the pixels
         var sum = new double[3];
         for (int k = 0; k < SpectrumSamples; k++)
         {
             double t = -1 + 2.0 * k / (SpectrumSamples - 1);
-            SpectrumT[k] = t;
+            SpectrumT[k] = (float)t;
             static double Bell(double t, double center, double width) => Math.Exp(-Math.Pow((t - center) / width, 2));
-            weight[k, 2] = Bell(t, -.7, .45) + .3 * Bell(t, 1, .25);
-            weight[k, 1] = Bell(t, 0, .42);
-            weight[k, 0] = Bell(t, .7, .45);
+            temp[k * 3 + 2] = Bell(t, -.7, .45) + .3 * Bell(t, 1, .25);
+            temp[k * 3 + 1] = Bell(t, 0, .42);
+            temp[k * 3] = Bell(t, .7, .45);
             for (int c = 0; c < 3; c++)
-                sum[c] += weight[k, c];
+                sum[c] += temp[k * 3 + c];
         }
+        var weight = new float[SpectrumSamples * 3];
         for (int k = 0; k < SpectrumSamples; k++)
             for (int c = 0; c < 3; c++)
-                weight[k, c] /= sum[c];
+                weight[k * 3 + c] = (float)(temp[k * 3 + c] / sum[c]);
         return weight;
     }
 
@@ -750,11 +865,11 @@ internal sealed class OverlayGlass : FrameworkElement
         internal required byte[] Alpha;
     }
 
-    private readonly System.Collections.Generic.Dictionary<(int Width, int Height, double Radius, double Strength), Shape> shapes = new();
+    private readonly System.Collections.Generic.Dictionary<(int Width, int Height, double Radius, double Strength, double Scale), Shape> shapes = new();
 
-    private Shape ShapeFor(int width, int height, double radius, double bevel, double clarity)
+    private Shape ShapeFor(int width, int height, double radius, double bevel, double clarity, double scale)
     {
-        var key = (width, height, radius, Strength);
+        var key = (width, height, radius, Strength, scale);
         if (shapes.TryGetValue(key, out var cached))
             return cached;
         if (shapes.Count > 12)
@@ -767,7 +882,11 @@ internal sealed class OverlayGlass : FrameworkElement
             Light = new float[count], Clarity = new float[count], Alpha = new byte[count]
         };
         double halfWidth = width / 2.0, halfHeight = height / 2.0;
-        double rimWidth = 1.6 * scale;
+        double rimWidth = 2.2 * scale;
+        // A wide bevel reaches past the center of the rounded corner. Continue
+        // the normals around an inset arc instead of snapping to the nearest side.
+        double innerRadius = Math.Min(radius * .65, Math.Min(halfWidth, halfHeight) - bevel);
+        double extension = Math.Max(0, bevel + innerRadius - radius);
         const double lightX = -.6, lightY = -.8;
         System.Threading.Tasks.Parallel.For(0, height, Workers, row =>
         {
@@ -786,32 +905,37 @@ internal sealed class OverlayGlass : FrameworkElement
                 if (shape.Alpha[i] == 0)
                     continue;
 
-                double normalX = 0, normalY = 0;
-                if (cornerLength > 0)
+                // Flat center needs no normal, bend or spectral sampling.
+                if (edge >= bevel)
                 {
-                    normalX = Math.CopySign(cornerX / cornerLength, x);
-                    normalY = Math.CopySign(cornerY / cornerLength, y);
+                    shape.Clarity[i] = (float)clarity;
+                    continue;
                 }
-                else if (dx >= dy)
-                    normalX = Math.Sign(x);
-                else
-                    normalY = Math.Sign(y);
 
-                // lens profile: d = 0 on the outline, 1 where the curve ends; circular-arc height
-                double d = Math.Clamp(Math.Max(0, edge) / bevel, 0, 1);
-                double heightProfile = Math.Sqrt(1 - (1 - d) * (1 - d));
-                double drop = 1 - heightProfile; // 1 on the outline, 0 on the flat part
+                double d = Math.Max(0, edge) / bevel;
+                double nx = Math.Max(0, dx + extension * d);
+                double ny = Math.Max(0, dy + extension * d);
+                double length = Math.Sqrt(nx * nx + ny * ny);
+                double normalX = length > 0 ? Math.CopySign(nx / length, x) : 0;
+                double normalY = length > 0 ? Math.CopySign(ny / length, y) : 0;
 
-                // light: thin highlight on the outline (sides facing the light and the opposite side) and a glow inside the curve
-                double facing = Math.Max(0, -(normalX * lightX + normalY * lightY));
-                double backFacing = Math.Max(0, normalX * lightX + normalY * lightY);
-                double rim = edge < rimWidth ? Math.Pow(1 - Math.Max(0, edge) / rimWidth, 1.5) : 0;
-                double specular = rim * (.35 + .65 * Math.Pow(facing, 2) + .55 * Math.Pow(backFacing, 2));
-                double innerGlow = Math.Pow(drop, 3) * (.10 + .22 * facing + .12 * backFacing);
+                double drop = 1 - Math.Sqrt(d * (2 - d));
+                double incidence = normalX * lightX + normalY * lightY;
+                double along = (x / halfWidth + y / halfHeight) * .5;
+                double glint = incidence * incidence * incidence * incidence;
+                double reflection = Math.Clamp(.14 + .48 * along * along + .58 * glint, 0, 1);
+                double rim = Math.Max(0, 1 - Math.Max(0, edge) / rimWidth);
+                // Keep the reflection close to the outline even with a wide, strongly dispersive lens.
+                double distance = Math.Max(0, edge) / scale;
+                double lip = Math.Max(0, 1 - Math.Abs(distance - 2.4) / 3.2);
+                double trough = Math.Max(0, 1 - Math.Abs(distance - 6) / 5);
+                double gloss = Math.Max(0, 1 - distance / 16);
+                double light = rim * (.24 + reflection) + lip * lip * (.08 + .49 * reflection)
+                    + gloss * gloss * reflection * .22 - trough * trough * (.24 - .12 * reflection);
                 shape.NormalX[i] = (float)normalX;
                 shape.NormalY[i] = (float)normalY;
                 shape.Drop[i] = (float)drop;
-                shape.Light[i] = (float)Math.Clamp((specular + innerGlow) * (.7 + .6 * Strength), 0, 1);
+                shape.Light[i] = (float)Math.Clamp(light * (.65 + .55 * Strength), -.22, 1);
                 // inside the curve the view is sharper (less frost), blended smoothly with the center
                 shape.Clarity[i] = (float)(clarity + (1 - clarity) * Math.Min(1, drop * 1.6));
             }
@@ -821,116 +945,163 @@ internal sealed class OverlayGlass : FrameworkElement
     }
 
     // Glass modeled on Apple's: the surface is a slab whose edge is rounded like a convex lens.
-    // Edge height = circular arc; where the surface drops, light bends inward and the image
-    // is compressed against the outline (offset = 1 − height). The center is almost clear, slightly blurred.
+    // Where the surface drops, light bends inward and the image
+    // is compressed against the outline at the shoulder. The center is almost clear, slightly blurred.
     // On the outline a thin highlight on two opposite sides (light from the top left, bounce at the bottom right)
     // and an inner glow; dispersion separates wavelengths where the lens bends most.
     // fast: while dragging, 3 wavelengths instead of 9 (the rainbow edge can't be told apart in motion
     // and it's most of the work); the full spectrum comes back when the palette is released.
-    private GlassImage? Refract(Surface surface, out double luminance, bool fast = false)
+    private int DragStep(Surface p, Surface q, Surface r)
     {
-        luminance = 0;
+        static double Pixels(Surface s) => s.IsVisible ? s.Bounds.Width * s.Bounds.Height : 0;
+        double area = (Pixels(p) + Pixels(q) + Pixels(r)) * scale * scale;
+        return Math.Max(1, (int)Math.Ceiling(Math.Sqrt(area / 160_000)));
+    }
+
+    private GlassImage? Refract(Surface surface, bool fast = false, int step = 1)
+    {
         if (!surface.IsVisible || pixels is null || frost is null || soft is null)
             return null;
 
         var bounds = surface.Bounds;
         int left = (int)Math.Round(bounds.Left * scale);
         int top = (int)Math.Round(bounds.Top * scale);
-        int width = Math.Max(1, (int)Math.Round(bounds.Width * scale));
-        int height = Math.Max(1, (int)Math.Round(bounds.Height * scale));
+        double density = scale / step;
+        int width = Math.Max(1, (int)Math.Round(bounds.Width * density));
+        int height = Math.Max(1, (int)Math.Round(bounds.Height * density));
         double halfWidth = width / 2.0, halfHeight = height / 2.0;
-        double radius = Math.Min(surface.Radius * scale, Math.Min(halfWidth, halfHeight));
-        double bevel = Math.Min((18 + 22 * Strength) * scale, Math.Min(halfWidth, halfHeight) * .45);
-        double maxBend = bevel * (1.1 + 1.2 * Strength);
+        double radius = Math.Min(surface.Radius * density, Math.Min(halfWidth, halfHeight));
+        double bevel = Math.Min((18 + 22 * Strength) * density, Math.Min(halfWidth, halfHeight) * .45);
+        float maxBend = (float)(bevel * step * (1.1 + 1.2 * Strength));
         double clarity = Math.Clamp(Strength * 1.25, 0, 1);
-        double saturationBoost = 1 + .25 * Strength;
-        double dispersion = .9 * Prism;
+        float saturationBoost = (float)(1 + .25 * Strength);
+        // A broad light source fixed in the scene. The reflection travels along the lip as the palette moves.
+        float tilt = (float)Math.Clamp((bounds.X + bounds.Width * .5) * scale / sceneWidth - .5, -.5, .5);
+        float prism = (float)Prism;
+        float dispersion = (float)(.9 * Prism);
+        float verticalTilt = (float)((bounds.Y + bounds.Height * .5) * scale / sceneHeight - .5);
+        // Below half a pixel the blur already covers the full spread.
+        float spectralThreshold = dispersion > 0 ? .5f / (dispersion * maxBend) : float.PositiveInfinity;
         System.Threading.Interlocked.Increment(ref Refractions);
-        var shape = ShapeFor(width, height, radius, bevel, clarity);
+        var shape = ShapeFor(width, height, radius, bevel, clarity, density);
         var glass = System.Buffers.ArrayPool<byte>.Shared.Rent(width * height * 4);
-        var rowLight = new double[height];
-        var rowCount = new int[height];
+        var samples = fast ? FastSpectrumT : SpectrumT;
+        var weight = fast ? FastSpectrumWeight : SpectrumWeight;
+        double totalLight = 0;
+        int totalCount = 0;
+        var lightSync = new object();
 
         // Rows are independent: they're computed on all cores but two, so the glass follows the palette while dragging.
-        System.Threading.Tasks.Parallel.For(0, height, Workers, row =>
-        {
-            double lightSum = 0; int lightCount = 0;
-            for (int column = 0; column < width; column++)
+        System.Threading.Tasks.Parallel.For(0, height, Workers,
+            () => (Sum: 0.0, Count: 0),
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)] (row, _, local) =>
             {
-                int i = row * width + column;
-                byte alpha = shape.Alpha[i];
-                if (alpha == 0)
+                float py = top + row * step + (step - 1) * .5f;
+                bool sampleRow = (row & 3) == 0;
+                for (int column = 0; column < width; column++)
                 {
-                    // pooled buffer: whatever was there before must not show through the corners
-                    System.Runtime.CompilerServices.Unsafe.As<byte, int>(ref glass[i * 4]) = 0;
-                    continue;
-                }
-                double normalX = shape.NormalX[i], normalY = shape.NormalY[i], drop = shape.Drop[i];
-                double localClarity = shape.Clarity[i], light = shape.Light[i];
-                double bend = -maxBend * drop;
-                double px = left + column, py = top + row;
-                double blue = 0, green = 0, red = 0;
-                if (dispersion > 0 && drop > .002)
-                {
-                    double spread = maxBend * drop * dispersion * .5;
-                    var samples = fast ? FastSpectrumT : SpectrumT;
-                    var weight = fast ? FastSpectrumWeight : SpectrumWeight;
-                    for (int k = 0; k < samples.Length; k++)
+                    int i = row * width + column;
+                    byte alpha = shape.Alpha[i];
+                    if (alpha == 0)
                     {
-                        double b = bend - spread * samples[k];
-                        Look(px + normalX * b, py + normalY * b, localClarity, out double kb, out double kg, out double kr);
-                        blue += weight[k, 0] * kb;
-                        green += weight[k, 1] * kg;
-                        red += weight[k, 2] * kr;
+                        // pooled buffer: whatever was there before must not show through the corners
+                        System.Runtime.CompilerServices.Unsafe.As<byte, int>(ref glass[i * 4]) = 0;
+                        continue;
                     }
-                }
-                else
-                    Look(px + normalX * bend, py + normalY * bend, localClarity, out blue, out green, out red);
+                    float normalX = shape.NormalX[i], normalY = shape.NormalY[i], drop = shape.Drop[i];
+                    float localClarity = shape.Clarity[i], light = shape.Light[i];
+                    float bend = -maxBend * drop;
+                    float px = left + column * step + (step - 1) * .5f;
+                    float blue = 0f, green = 0f, red = 0f;
+                    float uniformity = 0;
+                    if (drop > spectralThreshold)
+                    {
+                        float spread = maxBend * drop * dispersion * .5f;
+                        float firstB = 0, firstG = 0, firstR = 0;
+                        for (int k = 0; k < samples.Length; k++)
+                        {
+                            float b = bend - spread * samples[k];
+                            Look(px + normalX * b, py + normalY * b, localClarity, out float kb, out float kg, out float kr);
+                            // A flat field gives all wavelengths the same colour. Reuse
+                            // the existing samples to fade out the extra glint on texture.
+                            if (drop > .36f)
+                            {
+                                if (k == 0)
+                                {
+                                    firstB = kb; firstG = kg; firstR = kr;
+                                    uniformity = 1;
+                                }
+                                else if (k == samples.Length / 2 || k == samples.Length - 1)
+                                {
+                                    float delta = Math.Max(Math.Abs(kb - firstB),
+                                        Math.Max(Math.Abs(kg - firstG), Math.Abs(kr - firstR)));
+                                    uniformity = Math.Min(uniformity, 1 - delta / 25f);
+                                }
+                            }
+                            int wIndex = k * 3;
+                            blue += weight[wIndex] * kb;
+                            green += weight[wIndex + 1] * kg;
+                            red += weight[wIndex + 2] * kr;
+                        }
+                    }
+                    else
+                        Look(px + normalX * bend, py + normalY * bend, localClarity, out blue, out green, out red);
 
-                blue += (255 - blue) * light;
-                green += (255 - green) * light;
-                red += (255 - red) * light;
-                double gray = (Math.Clamp(blue, 0, 255) + Math.Clamp(green, 0, 255) + Math.Clamp(red, 0, 255)) / 3.0;
-                int index = i * 4;
-                glass[index] = (byte)Math.Clamp(gray + (Math.Clamp(blue, 0, 255) - gray) * saturationBoost, 0, 255);
-                glass[index + 1] = (byte)Math.Clamp(gray + (Math.Clamp(green, 0, 255) - gray) * saturationBoost, 0, 255);
-                glass[index + 2] = (byte)Math.Clamp(gray + (Math.Clamp(red, 0, 255) - gray) * saturationBoost, 0, 255);
-                if (drop == 0 && (row & 3) == 0 && (column & 3) == 0)
+                    // Signed reflection: a narrow bright lip and a dark inner trough.
+                    if (light != 0)
+                    {
+                        if (light > 0)
+                            light = Math.Min(1, light * (1 + tilt * normalX));
+                        float gain = 1 - Math.Abs(light);
+                        float highlight = 255 * Math.Max(light, 0);
+                        blue = blue * gain + highlight;
+                        green = green * gain + highlight;
+                        red = red * gain + highlight;
+                    }
+                    if (uniformity > 0)
+                    {
+                        // Dispersion of the reflected light on the lip only. The two
+                        // complementary glints move with the angle of the surface.
+                        float along = normalY * (column / (float)width - .5f - tilt * .55f)
+                            - normalX * (row / (float)height - .5f - verticalTilt * .55f);
+                        float arc = Math.Min(1, along * along * 5);
+                        float offset = drop - .60f + .07f * along;
+                        float power = prism * uniformity * (.14f + .43f * arc) * Math.Min(1, (drop - .36f) * 16);
+                        static float Band(float x) => Math.Max(0, 1 - x * x * 64);
+                        float warm = power * Band(offset + .085f);
+                        float cool = power * Band(offset - .065f);
+                        red += (255 - red) * warm + (86 - red) * cool;
+                        green += (192 - green) * warm + (202 - green) * cool;
+                        blue += (72 - blue) * warm + (255 - blue) * cool;
+                    }
+                    float gray = (blue + green + red) * (1f / 3f);
+                    int index = i * 4;
+                    glass[index] = (byte)Math.Clamp(gray + (blue - gray) * saturationBoost, 0f, 255f);
+                    glass[index + 1] = (byte)Math.Clamp(gray + (green - gray) * saturationBoost, 0f, 255f);
+                    glass[index + 2] = (byte)Math.Clamp(gray + (red - gray) * saturationBoost, 0f, 255f);
+                    if (drop == 0f && sampleRow && (column & 3) == 0)
+                    {
+                        // quadratic mean: bright areas weigh more, they're the ones that cover white text
+                        double luma = (.0722 * glass[index] + .7152 * glass[index + 1] + .2126 * glass[index + 2]) * (1.0 / 255.0);
+                        local.Sum += luma * luma;
+                        local.Count++;
+                    }
+                    glass[index + 3] = alpha;
+                }
+                return local;
+            },
+            local =>
+            {
+                if (local.Count == 0)
+                    return;
+                lock (lightSync)
                 {
-                    // quadratic mean: bright areas weigh more, they're the ones that cover white text
-                    double luma = (.0722 * glass[index] + .7152 * glass[index + 1] + .2126 * glass[index + 2]) / 255;
-                    lightSum += luma * luma;
-                    lightCount++;
+                    totalLight += local.Sum;
+                    totalCount += local.Count;
                 }
-                glass[index + 3] = alpha;
-            }
-            rowLight[row] = lightSum;
-            rowCount[row] = lightCount;
-        });
+            });
 
-        double totalLight = 0; int totalCount = 0;
-        for (int row = 0; row < height; row++)
-        {
-            totalLight += rowLight[row];
-            totalCount += rowCount[row];
-        }
-        luminance = totalCount > 0 ? Math.Sqrt(totalLight / totalCount) : 0;
-        return new GlassImage(glass, width, height);
-    }
-    private byte Sample(double x, double y, int channel)
-    {
-        x = Math.Clamp(x, 0, sceneWidth - 1);
-        y = Math.Clamp(y, 0, sceneHeight - 1);
-        int left = (int)x;
-        int top = (int)y;
-        int right = Math.Min(left + 1, sceneWidth - 1);
-        int bottom = Math.Min(top + 1, sceneHeight - 1);
-        double horizontal = x - left;
-        double vertical = y - top;
-        double a = Pixel(left, top) * (1 - horizontal) + Pixel(right, top) * horizontal;
-        double b = Pixel(left, bottom) * (1 - horizontal) + Pixel(right, bottom) * horizontal;
-        return (byte)(a * (1 - vertical) + b * vertical);
-
-        byte Pixel(int column, int row) => pixels![(row * sceneWidth + column) * 4 + channel];
+        double luminance = totalCount > 0 ? Math.Sqrt(totalLight / totalCount) : 0;
+        return new GlassImage(glass, width, height, luminance);
     }
 }

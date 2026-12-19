@@ -17,9 +17,9 @@ internal static class Startup
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-                return key?.GetValue(Name) is string;
+                return key?.GetValue(Name) is string value && !string.IsNullOrWhiteSpace(value);
             }
-            catch (Exception error) when (error is System.Security.SecurityException or UnauthorizedAccessException)
+            catch (Exception error) when (error is System.Security.SecurityException or UnauthorizedAccessException or IOException)
             {
                 return false;
             }
@@ -29,14 +29,22 @@ internal static class Startup
     // Returns false if Windows refused the change.
     internal static bool Set(bool enabled)
     {
-        if (enabled == IsEnabled)
-            return true;
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+            if (key is null)
+                return false;
             if (enabled)
-                key.SetValue(Name, $"\"{Environment.ProcessPath}\" --background");
-            else
+            {
+                string? exe = Environment.ProcessPath;
+                if (string.IsNullOrEmpty(exe))
+                    return false;
+                string expected = $"\"{exe}\" --background";
+                if (string.Equals(key.GetValue(Name) as string, expected, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                key.SetValue(Name, expected);
+            }
+            else if (IsEnabled)
                 key.DeleteValue(Name, throwOnMissingValue: false);
             return true;
         }

@@ -75,7 +75,7 @@ internal sealed class ResultPreview : Window
             System.Windows.Automation.AutomationProperties.SetName(photo, title);
             var scroll = new ScrollViewer
             {
-                Background = Checkerboard(),
+                Background = CheckerboardBrush,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalContentAlignment = HorizontalAlignment.Center,
@@ -85,7 +85,12 @@ internal sealed class ResultPreview : Window
             // rounded frame around each picture, like the palette's cards
             var frame = new Border { CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), Child = scroll };
             frame.SetResourceReference(Border.BorderBrushProperty, "WheelBorder");
-            scroll.SizeChanged += (_, e) => scroll.Clip = new RectangleGeometry(new Rect(e.NewSize), 11, 11);
+            scroll.SizeChanged += (_, e) =>
+            {
+                var clip = new RectangleGeometry(new Rect(e.NewSize), 11, 11);
+                clip.Freeze();
+                scroll.Clip = clip;
+            };
             panel.Children.Add(frame);
             scroll.SizeChanged += (_, _) => Resize((scroll, photo));
             return (scroll, photo);
@@ -120,12 +125,18 @@ internal sealed class ResultPreview : Window
         return upright;
     }
 
-    private static Brush Checkerboard()
+    private static readonly Brush CheckerboardBrush = CreateCheckerboard();
+
+    private static Brush CreateCheckerboard()
     {
         var squares = new DrawingGroup();
         squares.Children.Add(new GeometryDrawing(Brushes.Gainsboro, null, new RectangleGeometry(new Rect(0, 0, 20, 20))));
         squares.Children.Add(new GeometryDrawing(Brushes.WhiteSmoke, null, new RectangleGeometry(new Rect(0, 0, 10, 10))));
         squares.Children.Add(new GeometryDrawing(Brushes.WhiteSmoke, null, new RectangleGeometry(new Rect(10, 10, 10, 10))));
-        return new DrawingBrush(squares) { TileMode = TileMode.Tile, ViewportUnits = BrushMappingMode.Absolute, Viewport = new Rect(0, 0, 20, 20) };
+        squares.Freeze();
+        var brush = new DrawingBrush(squares) { TileMode = TileMode.Tile, ViewportUnits = BrushMappingMode.Absolute, Viewport = new Rect(0, 0, 20, 20) };
+        RenderOptions.SetCachingHint(brush, CachingHint.Cache);
+        brush.Freeze();
+        return brush;
     }
 }

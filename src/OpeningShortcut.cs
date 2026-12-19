@@ -4,11 +4,22 @@ using System.Windows.Input;
 
 namespace Winky;
 
-internal sealed record OpeningShortcut(uint Modifiers, uint VirtualKey)
+internal sealed record OpeningShortcut(uint Modifiers, uint VirtualKey, bool AltGr = false)
 {
     internal static readonly OpeningShortcut Default = new(6, 0x20);
 
-    internal bool IsValid => (Modifiers & 7) != 0 && (Modifiers & ~7u) == 0 &&
+    // Windows reports AltGr as Ctrl+Alt. Keep the physical key for display only.
+    internal static OpeningShortcut Capture(Key key, ModifierKeys modifiers, bool rightAlt)
+    {
+        bool altGr = rightAlt && (modifiers & (ModifierKeys.Alt | ModifierKeys.Control)) ==
+            (ModifierKeys.Alt | ModifierKeys.Control);
+        return new OpeningShortcut((uint)modifiers, (uint)KeyInterop.VirtualKeyFromKey(key), altGr);
+    }
+
+    internal bool SameBinding(OpeningShortcut other) =>
+        Modifiers == other.Modifiers && VirtualKey == other.VirtualKey;
+
+    internal bool IsValid => (!AltGr || (Modifiers & 3) == 3) && VirtualKey <= 255 && (Modifiers & 7) != 0 && (Modifiers & ~7u) == 0 &&
         MainKeyAllowed(KeyInterop.KeyFromVirtualKey((int)VirtualKey));
 
     internal static bool MainKeyAllowed(Key key) => key is
@@ -21,9 +32,10 @@ internal sealed record OpeningShortcut(uint Modifiers, uint VirtualKey)
 
     internal IEnumerable<string> Labels()
     {
-        if ((Modifiers & 2) != 0) yield return "Ctrl";
+        if (AltGr) yield return "AltGr";
+        else if ((Modifiers & 2) != 0) yield return "Ctrl";
         if ((Modifiers & 4) != 0) yield return "Shift";
-        if ((Modifiers & 1) != 0) yield return "Alt";
+        if (!AltGr && (Modifiers & 1) != 0) yield return "Alt";
         var key = KeyInterop.KeyFromVirtualKey((int)VirtualKey);
         yield return key switch
         {

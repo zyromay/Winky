@@ -24,19 +24,36 @@ public partial class App : Application
     private Tutorial? tutorial;
     // Message a second Winky instance sends to the first one before closing (wParam: 0 open, 1 tour).
     private const int ActivateMessage = 0x8000 + 0x57;
+    private const int YouTubeMessage = 0x8000 + 0x58;
+    private string? pendingVideo;
     private const string MessageWindow = "Winky";
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        var options = StartupOptions.Parse(e.Args);
+        var video = YouTubeLink.Parse(e.Args);
+        if (e.Args is ["--youtube", ..] && video is null)
+        {
+            Shutdown();
+            return;
+        }
+        var options = StartupOptions.Parse(video is null ? e.Args : Array.Empty<string>());
         // Single instance: with the Start menu shortcut and autostart, a second copy
         // couldn't register the shortcut and would add a second tray icon.
         instance = new System.Threading.Mutex(true, @"Local\Winky.Instance", out bool first);
         if (!first)
         {
-            IntPtr running = FindWindowEx(new IntPtr(-3), IntPtr.Zero, null, MessageWindow);
-            if (running != IntPtr.Zero)
+            // The first instance may still be starting between mutex creation and HwndSource.
+            IntPtr running = IntPtr.Zero;
+            for (int attempt = 0; attempt < 40; attempt++)
+            {
+                running = FindWindowEx(new IntPtr(-3), IntPtr.Zero, null, MessageWindow);
+                if (running != IntPtr.Zero) break;
+                System.Threading.Thread.Sleep(50);
+            }
+            if (running != IntPtr.Zero && video != null)
+                PostMessage(running, YouTubeMessage, YouTubeLink.Pack(video.AsSpan(0, 6)), YouTubeLink.Pack(video.AsSpan(6)));
+            else if (running != IntPtr.Zero)
                 PostMessage(running, ActivateMessage, new IntPtr(options.Tutorial ? 1 : 0), IntPtr.Zero);
             instance.Dispose();
             instance = null;
@@ -54,11 +71,21 @@ public partial class App : Application
         photoshopShortcut = new PhotoshopShortcut(Dispatcher, message => Notify(message, null));
         PhotoshopBridge = new PhotoshopBridge();
         Upscaler.PreferCpu = theme.UpscaleOnCpu;
+        BackgroundRemover.PreferCpu = theme.EffectiveCutoutOnCpu;
         messages = new HwndSource(new HwndSourceParameters(MessageWindow) { ParentWindow = new IntPtr(-3) });
         messages.AddHook(OnMessage);
         // The setup passes the chosen shortcut: it is saved as from Settings, so existing styles are kept.
         if (options.Shortcut is { IsValid: true } chosen && chosen != theme.EffectiveShortcut)
-            SaveSettings(theme with { Shortcut = chosen });
+        {
+            // Persist the setup choice even if the old instance hasn't released it yet.
+            theme = theme with { Shortcut = chosen };
+            try { theme.Save(); }
+            catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
+            {
+                LogError(error);
+                MessageBox.Show("Winky could not save your shortcut. Please save it again in Settings.", "Winky");
+            }
+        }
         if (registeredId is null && Register(1, theme.EffectiveShortcut)) registeredId = 1;
 
         menu = new Forms.ContextMenuStrip();
@@ -87,13 +114,19 @@ public partial class App : Application
         tray.DoubleClick += (_, _) => OpenOverlay();
         tray.BalloonTipClicked += (_, _) =>
         {
-            if (balloonAction is { } action)
+            var action = balloonAction;
+            string? file = notifiedFile;
+            balloonAction = null;
+            notifiedFile = null;
+            if (action is not null)
                 action();
-            else if (notifiedFile is string file)
+            else if (file is not null)
                 Overlay.RevealOutput(file);
         };
         tray.BalloonTipClosed += (_, _) =>
         {
+            if (Environment.TickCount64 - balloonShownAt < 250)
+                return;
             notifiedFile = null;
             balloonAction = null;
         };
@@ -109,8 +142,13 @@ public partial class App : Application
             tray.ShowBalloonTip(4000, "Winky", "This shortcut is already in use. Open Winky from the system tray.", Forms.ToolTipIcon.Info);
 
         if (options.Updated)
+        {
+            Updater.CleanOldDownloads();
             Notify($"Winky is now version {Updater.Current}. Shortcut and settings are the same.", null, Forms.ToolTipIcon.Info);
-        if (options.Tutorial)
+        }
+        if (video != null)
+            OpenVideo(video);
+        else if (options.Tutorial)
             StartTutorial();
         else if (!options.Background)
             OpenOverlay();
@@ -118,14 +156,23 @@ public partial class App : Application
 
     internal string ShortcutText => theme.EffectiveShortcut.ToString();
 
+    private static readonly object logLock = new();
+    private const long MaxLogBytes = 512 * 1024;
+
     internal static void LogError(Exception error)
     {
-        try
+        lock (logLock)
         {
-            System.IO.Directory.CreateDirectory(AppPaths.LocalData);
-            System.IO.File.AppendAllText(System.IO.Path.Combine(AppPaths.LocalData, "errors.log"), $"{DateTime.Now:s} {error}{Environment.NewLine}");
+            try
+            {
+                System.IO.Directory.CreateDirectory(AppPaths.LocalData);
+                string path = System.IO.Path.Combine(AppPaths.LocalData, "errors.log");
+                if (System.IO.File.Exists(path) && new System.IO.FileInfo(path).Length > MaxLogBytes)
+                    System.IO.File.WriteAllText(path, "");
+                System.IO.File.AppendAllText(path, $"{DateTime.Now:s} {error}{Environment.NewLine}");
+            }
+            catch (Exception) { }
         }
-        catch (Exception) { }
     }
 
     internal void StartTutorial()
@@ -153,13 +200,16 @@ public partial class App : Application
     private UpdateStage updateStage = UpdateStage.None;
     private double updateProgress;
     private Action? balloonAction;
+    private long balloonShownAt;
 
     private bool OverlayShown => overlay?.IsVisible == true;
 
     // One place for the update icon in the palette and the tray item.
     private void ShowUpdateState()
     {
-        var version = readyUpdate?.Version ?? availableRelease?.Version ?? Updater.Current;
+        var version = updateStage is UpdateStage.Available or UpdateStage.Downloading or UpdateStage.Ready
+            ? readyUpdate?.Version ?? availableRelease?.Version ?? Updater.Current
+            : Updater.Current;
         overlay?.ShowUpdate(updateStage, version, updateProgress);
         if (updateItem is null)
             return;
@@ -193,26 +243,37 @@ public partial class App : Application
         var before = updateStage;
         updateStage = UpdateStage.Checking;
         ShowUpdateState();
-        var check = await Updater.CheckAsync();
-        if (check.Newer is { } release)
+        try
         {
-            availableRelease = release;
-            readyUpdate = await System.Threading.Tasks.Task.Run(() => Updater.Downloaded(release));
-            updateStage = readyUpdate is null ? UpdateStage.Available : UpdateStage.Ready;
-            ShowUpdateState();
-            if (!OverlayShown)
+            var check = await Updater.CheckAsync();
+            if (check.Newer is { } release)
             {
-                Notify(readyUpdate is null ? $"Winky {release.Version} is available. Click here to download it."
-                                           : $"Winky {release.Version} is downloaded. Click here to install it.", null, Forms.ToolTipIcon.Info);
-                balloonAction = readyUpdate is null ? DownloadUpdate : InstallUpdate;
+                availableRelease = release;
+                readyUpdate = await System.Threading.Tasks.Task.Run(() => Updater.Downloaded(release));
+                updateStage = readyUpdate is null ? UpdateStage.Available : UpdateStage.Ready;
+                ShowUpdateState();
+                if (!OverlayShown)
+                {
+                    Notify(readyUpdate is null ? $"Winky {release.Version} is available. Click here to download it."
+                                               : $"Winky {release.Version} is downloaded. Click here to install it.",
+                        null, Forms.ToolTipIcon.Info, readyUpdate is null ? DownloadUpdate : InstallUpdate);
+                }
+                return;
             }
-            return;
+            if (check.Reached)
+                availableRelease = null;
+            // A quiet daily check that can't reach the server leaves the icon as it was.
+            updateStage = check.Reached ? UpdateStage.UpToDate : manual ? UpdateStage.Failed : before;
+            ShowUpdateState();
+            if (manual && !OverlayShown)
+                Notify(check.Reached ? $"Winky {Updater.Current} is up to date." : "Couldn't check for updates. Try again later.", null, Forms.ToolTipIcon.Info);
         }
-        // A quiet daily check that can't reach the server leaves the icon as it was.
-        updateStage = check.Reached ? UpdateStage.UpToDate : manual ? UpdateStage.Failed : before;
-        ShowUpdateState();
-        if (manual && !OverlayShown)
-            Notify(check.Reached ? $"Winky {Updater.Current} is up to date." : "Couldn't check for updates. Try again later.", null, Forms.ToolTipIcon.Info);
+        catch (Exception error)
+        {
+            LogError(error);
+            updateStage = manual ? UpdateStage.Failed : before;
+            ShowUpdateState();
+        }
     }
 
     private async void DownloadUpdate()
@@ -222,27 +283,33 @@ public partial class App : Application
         updateStage = UpdateStage.Downloading;
         updateProgress = 0;
         ShowUpdateState();
-        var progress = new Progress<double>(share =>
+        try
         {
-            updateProgress = share;
+            var progress = new Progress<double>(share =>
+            {
+                updateProgress = share;
+                ShowUpdateState();
+            });
+            readyUpdate = await Updater.DownloadAsync(release, progress);
+            if (readyUpdate is null)
+            {
+                updateStage = UpdateStage.Available;
+                ShowUpdateState();
+                overlay?.ShowUpdateNote("The download didn't finish", "Check your connection and try again.");
+                if (!OverlayShown)
+                    Notify("The update download didn't finish. Try again from the update icon.", null, Forms.ToolTipIcon.Warning);
+                return;
+            }
+            updateStage = UpdateStage.Ready;
             ShowUpdateState();
-        });
-        readyUpdate = await Updater.DownloadAsync(release, progress);
-        if (readyUpdate is null)
+            if (!OverlayShown)
+                Notify($"Winky {release.Version} is downloaded. Click here to install it.", null, Forms.ToolTipIcon.Info, InstallUpdate);
+        }
+        catch (Exception error)
         {
+            LogError(error);
             updateStage = UpdateStage.Available;
             ShowUpdateState();
-            overlay?.ShowUpdateNote("The download didn't finish", "Check your connection and try again.");
-            if (!OverlayShown)
-                Notify("The update download didn't finish. Try again from the update icon.", null, Forms.ToolTipIcon.Warning);
-            return;
-        }
-        updateStage = UpdateStage.Ready;
-        ShowUpdateState();
-        if (!OverlayShown)
-        {
-            Notify($"Winky {release.Version} is downloaded. Click here to install it.", null, Forms.ToolTipIcon.Info);
-            balloonAction = InstallUpdate;
         }
     }
 
@@ -271,16 +338,26 @@ public partial class App : Application
     internal void Notify(string message, string? file) =>
         Notify(message, file, file is null ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
 
-    private void Notify(string message, string? file, Forms.ToolTipIcon icon)
+    private void Notify(string message, string? file, Forms.ToolTipIcon icon, Action? onClick = null)
     {
         if (tray is null)
             return;
-        balloonAction = null;
+        balloonAction = onClick;
         notifiedFile = file;
+        balloonShownAt = Environment.TickCount64;
         tray.ShowBalloonTip(5000, "Winky", message, icon);
     }
 
     internal bool ArmPhotoshopShortcut(string payload) => photoshopShortcut?.Arm(payload) == true;
+
+    private void OpenVideo(string id)
+    {
+        pendingVideo = id;
+        OpenOverlay();
+        if (settings != null) return;
+        pendingVideo = null;
+        overlay!.SetDownloadLink("https://www.youtube.com/watch?v=" + id);
+    }
 
     private void OpenOverlay()
     {
@@ -329,7 +406,9 @@ public partial class App : Application
         {
             settings = null;
         }
-        if (returnToOverlay)
+        if (pendingVideo != null)
+            OpenVideo(pendingVideo);
+        else if (returnToOverlay)
             OpenOverlay();
     }
 
@@ -351,12 +430,12 @@ public partial class App : Application
     private string? SaveSettings(WheelTheme candidate)
     {
         int? newId = null;
-        if (registeredId is null || candidate.EffectiveShortcut != theme.EffectiveShortcut)
+        if (registeredId is null || !candidate.EffectiveShortcut.SameBinding(theme.EffectiveShortcut))
         {
             int id = registeredId == 1 ? 2 : 1;
             if (Register(id, candidate.EffectiveShortcut))
                 newId = id;
-            else if (candidate.EffectiveShortcut != theme.EffectiveShortcut)
+            else
                 return "This shortcut is unavailable. Try a different key combination.";
         }
 
@@ -378,6 +457,7 @@ public partial class App : Application
         theme = candidate;
         presence.SetEnabled(theme.ShareUsage);
         Upscaler.PreferCpu = candidate.UpscaleOnCpu;
+        BackgroundRemover.PreferCpu = candidate.EffectiveCutoutOnCpu;
         RefreshTrayIcon();
         return null;
     }
@@ -413,16 +493,23 @@ public partial class App : Application
 
     private IntPtr OnMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (message == YouTubeMessage)
+        {
+            handled = true;
+            if (YouTubeLink.Unpack(wParam, lParam) is string id)
+                OpenVideo(id);
+            return IntPtr.Zero;
+        }
         if (message == ActivateMessage)
         {
             handled = true;
-            if (wParam.ToInt32() == 1)
+            if (wParam == (IntPtr)1)
                 StartTutorial();
             else
                 OpenOverlay();
             return IntPtr.Zero;
         }
-        if (message == 0x0312 && wParam.ToInt32() == registeredId)
+        if (message == 0x0312 && registeredId is int hotkeyId && wParam == (IntPtr)hotkeyId)
         {
             handled = true;
             if (overlay?.IsVisible == true)
@@ -435,12 +522,17 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        updateTimer.Stop();
+        tutorial?.Stop();
+        tutorial = null;
         presence.Dispose();
         if (registeredId is int id && messages != null) UnregisterHotKey(messages.Handle, id);
         photoshopShortcut?.Dispose();
         PhotoshopBridge?.Dispose();
         messages?.Dispose();
         tray?.Dispose();
+        tray = null;
+        updateItem = null;
         trayIcon?.Dispose();
         menu?.Dispose();
         instance?.Dispose();

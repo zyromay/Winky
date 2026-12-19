@@ -17,7 +17,6 @@ internal sealed class PhotoshopShortcut : IDisposable
     private readonly Action<string> notify;
     private readonly HookProc callback;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(25) };
-    private readonly HashSet<uint> photoshop = new();
     // Folder the Winky plugin (2.0+) polls; it finds it next to its own data in roaming AppData.
     private readonly string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         AppPaths.Name, "PhotoshopShortcut");
@@ -27,6 +26,7 @@ internal sealed class PhotoshopShortcut : IDisposable
     private long expires;
     private long refreshAt;
     private long feedbackDeadline;
+    private long swallowUntil;
     private bool ready;
     private bool pressed;
     private bool swallowRelease;
@@ -53,6 +53,7 @@ internal sealed class PhotoshopShortcut : IDisposable
         if (hook == IntPtr.Zero)
             hook = SetWindowsHookEx(LowLevelKeyboard, callback, GetModuleHandle(null), 0);
 
+        timer.Interval = TimeSpan.FromMilliseconds(25);
         timer.Start();
         return true;
     }
@@ -73,6 +74,9 @@ internal sealed class PhotoshopShortcut : IDisposable
             pending = null;
             swallowRelease = false;
         }
+        if (swallowRelease && now >= swallowUntil)
+            swallowRelease = false;
+
         if (pending is not null)
         {
             // Some environments don't deliver hooks: also watch the physical key's edge.
@@ -81,8 +85,23 @@ internal sealed class PhotoshopShortcut : IDisposable
                 TryDispatch();
             pressed = down;
         }
-        if (pending is null && acknowledgement is null && !swallowRelease)
-            Dispose();
+        if (pending is null && !swallowRelease)
+        {
+            UnhookKeyboard();
+            if (acknowledgement is not null)
+                timer.Interval = TimeSpan.FromMilliseconds(300);
+            else
+                Dispose();
+        }
+    }
+
+    private void UnhookKeyboard()
+    {
+        if (hook != IntPtr.Zero)
+        {
+            UnhookWindowsHookEx(hook);
+            hook = IntPtr.Zero;
+        }
     }
 
     private void Refresh()
@@ -90,30 +109,16 @@ internal sealed class PhotoshopShortcut : IDisposable
         try
         {
             var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(Path.Combine(folder, "ready-paste.txt"));
-            ready = age >= TimeSpan.Zero && age < TimeSpan.FromSeconds(4);
+            ready = age >= TimeSpan.FromSeconds(-2) && age < TimeSpan.FromSeconds(4);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { ready = false; }
-
-        photoshop.Clear();
-        if (!ready)
-            return;
-        try
-        {
-            foreach (var process in Process.GetProcessesByName("Photoshop"))
-            {
-                using (process)
-                    photoshop.Add((uint)process.Id);
-            }
-        }
-        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
     }
 
     private bool TryDispatch()
     {
         if (pending is not string payload || !ready || Environment.TickCount64 >= expires)
             return false;
-        GetWindowThreadProcessId(GetForegroundWindow(), out uint process);
-        if (!photoshop.Contains(process))
+        if (!IsPhotoshopForeground())
         {
             pending = null;
             return false;
@@ -124,10 +129,21 @@ internal sealed class PhotoshopShortcut : IDisposable
         return true;
     }
 
-    private bool IsPhotoshopForeground()
+    // Check only the active foreground window's process instead of enumerating every process on the system.
+    private static bool IsPhotoshopForeground()
     {
-        GetWindowThreadProcessId(GetForegroundWindow(), out uint process);
-        return process != 0 && photoshop.Contains(process);
+        GetWindowThreadProcessId(GetForegroundWindow(), out uint processId);
+        if (processId == 0)
+            return false;
+        try
+        {
+            using var process = Process.GetProcessById((int)processId);
+            return string.Equals(process.ProcessName, "Photoshop", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
     }
 
     private IntPtr OnKey(int code, IntPtr message, IntPtr data)
@@ -140,15 +156,17 @@ internal sealed class PhotoshopShortcut : IDisposable
                 pending = null;
             if (key != KeyV)
                 return CallNextHookEx(IntPtr.Zero, code, message, data);
-            if (swallowRelease && kind is KeyDown or KeyUp or SystemKeyUp)
+            if (swallowRelease && Environment.TickCount64 < swallowUntil && kind is KeyDown or KeyUp or SystemKeyUp)
             {
                 if (kind is KeyUp or SystemKeyUp)
                     swallowRelease = false;
                 return new IntPtr(1);
             }
+            swallowRelease = false;
             if (kind == KeyDown && PasteModifiers() && TryDispatch())
             {
                 swallowRelease = true;
+                swallowUntil = Environment.TickCount64 + 1000;
                 return new IntPtr(1);
             }
         }
@@ -157,6 +175,7 @@ internal sealed class PhotoshopShortcut : IDisposable
 
     private void SendRequest(string payload)
     {
+        CleanOldAcknowledgements();
         string staged = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
         string id = Guid.NewGuid().ToString("N");
         try
@@ -176,6 +195,18 @@ internal sealed class PhotoshopShortcut : IDisposable
         {
             Upscaler.Delete(staged);
         }
+    }
+
+    private void CleanOldAcknowledgements()
+    {
+        try
+        {
+            var cutoff = DateTime.UtcNow.AddMinutes(-5);
+            foreach (string file in Directory.EnumerateFiles(folder, "ack-*.txt"))
+                if (File.GetLastWriteTimeUtc(file) < cutoff)
+                    Upscaler.Delete(file);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     private void CheckAcknowledgement(long now)
@@ -210,11 +241,7 @@ internal sealed class PhotoshopShortcut : IDisposable
         ready = false;
         swallowRelease = false;
         timer.Stop();
-        if (hook != IntPtr.Zero)
-        {
-            UnhookWindowsHookEx(hook);
-            hook = IntPtr.Zero;
-        }
+        UnhookKeyboard();
     }
 
     private static bool PasteModifiers() =>

@@ -92,7 +92,6 @@ public partial class Overlay : Window
     private const int BackgroundTool = 2;
     private const int UpscaleTool = 3;
     private const int ConvertTool = 4;
-    private bool quietHint;
     private int activeTool = ConvertTool;
     private int jobTool = ConvertTool;
     private int? toolWaitingForFile;
@@ -120,6 +119,13 @@ public partial class Overlay : Window
     private CancellationTokenSource? jobCancellation;
     private CancellationTokenSource? browserImport;
     private CancellationTokenSource? backgroundWarmup;
+    private CancellationTokenSource? upscaleWarmup;
+    private bool panelImageInvalid;
+    private int inspectRevision;
+    private System.Drawing.Rectangle currentScreenBounds;
+    private WheelTheme? appliedTheme;
+    private bool appliedHighContrast;
+    private readonly Dictionary<string, (long Ticks, BitmapSource Image)> previewThumbs = new(StringComparer.OrdinalIgnoreCase);
     private bool IsVideoPanel => (activeTool is CompressTool or ConvertTool) && SelectionHasVideo && !IsMixedBatch;
     private PixelSize? sourceSize;
     private int panelRevision;
@@ -136,7 +142,7 @@ public partial class Overlay : Window
     private readonly System.Windows.Threading.DispatcherTimer copyReset = new() { Interval = TimeSpan.FromSeconds(1.6) };
     // The glass comes from a screen capture: with the palette open it refreshes now and then,
     // otherwise it would show windows that are gone (colored smudges over a white window).
-    private readonly System.Windows.Threading.DispatcherTimer glassRefresh = new() { Interval = TimeSpan.FromMilliseconds(33) }; // GlassIdleInterval
+    private readonly System.Windows.Threading.DispatcherTimer glassRefresh = new() { Interval = GlassIdleInterval };
     private long glassFingerprint;
 
     // Mixes the accent toward the ink color until it stands out from the background (contrast ratio of at least 1.9).
@@ -159,51 +165,79 @@ public partial class Overlay : Window
         return ink;
     }
 
+    private static SolidColorBrush FrozenBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
     internal void ApplyTheme(WheelTheme theme)
     {
+        bool highContrast = SystemParameters.HighContrast;
+        if (theme == appliedTheme && highContrast == appliedHighContrast)
+        {
+            if (IsVisible)
+                ApplyPaletteSize(Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle));
+            return;
+        }
+        appliedTheme = theme;
+        appliedHighContrast = highContrast;
+
         WheelTheme.TryColor(theme.Background, out var background);
         WheelTheme.TryColor(theme.Accent, out var accent);
         PaletteSize = theme.PaletteSize is >= .8 and <= 2 ? theme.PaletteSize : 0;
         if (IsVisible)
             ApplyPaletteSize(Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle));
         // The glass is always on (no option); only Windows high contrast turns it off.
-        glassEnabled = !SystemParameters.HighContrast;
+        glassEnabled = !highContrast;
         // The layered window passes mouse input through pixels with zero alpha.
         Background = compact ? Brushes.Transparent
-            : new SolidColorBrush(Color.FromArgb(glassEnabled ? (byte)45 : (byte)198, 18, 20, 24));
+            : FrozenBrush(Color.FromArgb(glassEnabled ? (byte)45 : (byte)198, 18, 20, 24));
         GlassScene.Visibility = glassEnabled ? Visibility.Visible : Visibility.Collapsed;
         var ink = WheelTheme.Ink(background);
         var logoAccent = accent;
         // An accent that matches the background would hide every selected chip and tool: push it away from the background.
         accent = Distinct(accent, background, ink);
-        Resources["WheelInk"] = new SolidColorBrush(ink);
-        Resources["Accent"] = new SolidColorBrush(accent);
-        Resources["AccentInk"] = new SolidColorBrush(WheelTheme.Ink(accent));
-        Resources["WheelBorder"] = new SolidColorBrush(WithAlpha(ink, glassEnabled ? (byte)94 : (byte)84));
-        Resources["SectorFill"] = new SolidColorBrush(glassEnabled ? WithAlpha(background, 44) : background);
+        Resources["WheelInk"] = FrozenBrush(ink);
+        Resources["Accent"] = FrozenBrush(accent);
+        Resources["AccentInk"] = FrozenBrush(WheelTheme.Ink(accent));
+        Resources["WheelBorder"] = FrozenBrush(WithAlpha(ink, glassEnabled ? (byte)94 : (byte)84));
+        Resources["SectorFill"] = FrozenBrush(glassEnabled ? WithAlpha(background, 44) : background);
         bool light = ink == Colors.Black;
         glassBackground = background;
         GlassScene.SetStrength(theme.GlassStrength);
         GlassScene.SetPrism(theme.PrismStrength);
         var edge = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-        edge.GradientStops.Add(new GradientStop(WithAlpha(Colors.White, 224), 0));
-        edge.GradientStops.Add(new GradientStop(WithAlpha(Colors.White, 78), .42));
-        edge.GradientStops.Add(new GradientStop(WithAlpha(ink, 42), .66));
-        edge.GradientStops.Add(new GradientStop(WithAlpha(accent, 173), 1));
+        // Two opposing reflections fade out on the straight sides of the lens.
+        edge.GradientStops.Add(new GradientStop(WithAlpha(Colors.White, 245), 0));
+        edge.GradientStops.Add(new GradientStop(WithAlpha(Colors.White, 108), .18));
+        edge.GradientStops.Add(new GradientStop(WithAlpha(Colors.White, 24), .43));
+        edge.GradientStops.Add(new GradientStop(WithAlpha(ink, 32), .61));
+        edge.GradientStops.Add(new GradientStop(WithAlpha(Tone(Colors.White, accent, .35), 110), .85));
+        edge.GradientStops.Add(new GradientStop(WithAlpha(Tone(Colors.White, accent, .45), 222), 1));
         edge.Freeze();
         Resources["GlassEdge"] = glassEnabled ? edge : Resources["WheelBorder"];
-        Resources["SourceSurface"] = new SolidColorBrush(WithAlpha(light ? Colors.White : Colors.Black, glassEnabled ? (byte)105 : (byte)34));
-        Resources["PanelSurface"] = new SolidColorBrush(background);
+        // The drop target shares the refracted desktop behind the palette.
+        // Keep a thin highlight here instead of stacking opaque hover and drop fills.
+        Resources["SourceSurface"] = FrozenBrush(glassEnabled ? WithAlpha(ink, 24)
+            : WithAlpha(light ? Colors.White : Colors.Black, 34));
+        var drop = new LinearGradientBrush(WithAlpha(ink, 29), WithAlpha(ink, 5), 72);
+        drop.GradientStops.Add(new GradientStop(WithAlpha(accent, 12), .6));
+        drop.Freeze();
+        Resources["DropGlass"] = glassEnabled ? drop : Resources["SourceSurface"];
+        Resources["DropEdge"] = FrozenBrush(WithAlpha(ink, glassEnabled ? (byte)45 : (byte)84));
+        Resources["PanelSurface"] = FrozenBrush(background);
         // Solid accent on the selected tool and chips, as in the website demo.
-        Resources["AccentSurface"] = new SolidColorBrush(accent);
+        Resources["AccentSurface"] = FrozenBrush(accent);
         // The Gloss icon follows the theme: the gradient comes from the accent color, the eyes from the background.
         Resources["GlossIcon"] = GlossIcon.Create(logoAccent, background);
         logoColors = (logoAccent, background);
         if (PaletteTitle.Template?.FindName("PaletteLogo", PaletteTitle) is Image logo && logo.ReadLocalValue(Image.SourceProperty) != DependencyProperty.UnsetValue)
             logo.Source = GlossIcon.CreateWinking(logoAccent, background, logoWink); // keep the animated copy in the theme colors
-        Resources["HubBackground"] = new SolidColorBrush(Tone(background, ink, 0.07));
-        Resources["WheelEdge"] = new SolidColorBrush(glassEnabled ? WithAlpha(ink, 40) : Tone(background, Colors.Black, 0.30));
-        Resources["ChipBackground"] = new SolidColorBrush(glassEnabled ? WithAlpha(background, 225) : Tone(background, ink, 0.05));
+        Resources["HubBackground"] = glassEnabled ? Resources["DropGlass"] : FrozenBrush(Tone(background, ink, 0.07));
+        Resources["WheelEdge"] = FrozenBrush(glassEnabled ? WithAlpha(ink, 40) : Tone(background, Colors.Black, 0.30));
+        Resources["ChipBackground"] = FrozenBrush(glassEnabled ? WithAlpha(background, 225) : Tone(background, ink, 0.05));
         sectorTintOpacity = WheelTheme.Ink(Tone(background, accent, 0.22)) == ink ? 0.22
             : WheelTheme.Ink(Tone(background, accent, 0.08)) == ink ? 0.08 : 0;
 
@@ -218,9 +252,9 @@ public partial class Overlay : Window
         var rim = new LinearGradientBrush(WithAlpha(accent, 176), WithAlpha(accent, 20), 45);
         rim.GradientStops.Insert(1, new GradientStop(WithAlpha(accent, 80), 0.56));
         rim.Freeze();
-        Resources["AuraRim"] = glassEnabled
-            ? new LinearGradientBrush(WithAlpha(Colors.White, 164), WithAlpha(accent, 38), 145)
-            : rim;
+        var glassRim = new LinearGradientBrush(WithAlpha(Colors.White, 164), WithAlpha(accent, 38), 145);
+        glassRim.Freeze();
+        Resources["AuraRim"] = glassEnabled ? glassRim : rim;
         SetAuraOpacity();
         UpdateGlass();
         AdaptTint();
@@ -315,11 +349,11 @@ public partial class Overlay : Window
         var picker = compact ? GlassSurface(PaletteFace, PaletteRadius) : GlassSurface(WheelGlass, double.PositiveInfinity);
         var panel = GlassSurface(ToolPanel, PanelRadius);
         var status = GlassSurface(StatusCard, StatusRadius);
-        // dragging: move the glass with the palette this frame, the capture loop refreshes its content
-        if (paletteDragging && GlassScene.Move(picker, panel, status, out bool moved))
+        // Use the cached scene immediately. Live screen updates continue independently.
+        if (paletteDragging && GlassScene.Move(picker, panel, status, out bool needsFollow))
         {
-            if (moved)
-                GlassScene.Follow(); // ...and recomputes it for the new place in the background
+            if (needsFollow)
+                GlassScene.Follow();
             return;
         }
         GlassScene.Update(picker, panel, status);
@@ -334,19 +368,19 @@ public partial class Overlay : Window
         }
     }
 
-    // Only the area behind the glass (plus room for blur and lens) is captured again, ~30 times a second
-    // while something underneath is moving (a page scrolling moves in the glass too), backing off to
-    // ~8 times a second when the screen stays the same, so an idle palette costs almost nothing.
+    // Refresh small patches at display cadence during motion. Full-screen fallback
+    // stays capped; back off quickly once the desktop stops changing.
     // Capture and computation overlap: the next capture starts while the last one is being turned into glass,
     // but there's never more than one of each in flight, so a slow PC just refreshes less often.
     // While dragging, two things run apart: the glass moves with the palette on every frame (Move, then
     // Follow re-refracts it at the new spot from the scene already there), and captures keep refreshing the
     // scene around the palette as fast as they can (~60 a second), so a video underneath keeps playing in it.
     // The wider margin while dragging covers where the palette is going before the next capture lands.
-    private const int GlassPatchMargin = 48, GlassDragMargin = 96, GlassQuietAfter = 6;
-    private static readonly TimeSpan GlassIdleInterval = TimeSpan.FromMilliseconds(33), GlassQuietInterval = TimeSpan.FromMilliseconds(120),
-        GlassDragInterval = TimeSpan.FromMilliseconds(10); // timer granularity makes this ~16 ms
+    private const int GlassPatchMargin = 48, GlassDragMargin = 96;
+    private static readonly TimeSpan GlassIdleInterval = TimeSpan.FromMilliseconds(32),
+        GlassQuietInterval = TimeSpan.FromMilliseconds(64), GlassDragInterval = TimeSpan.FromMilliseconds(15);
     private int glassQuietCount;
+    private bool glassMotion, refineGlass;
     private bool glassCapturing, glassPatching;
     private (OverlayGlass.RawCapture Shot, Int32Rect Area)? pendingPatch;
 
@@ -386,7 +420,7 @@ public partial class Overlay : Window
                 glassRefresh.Stop(); // Windows without capture exclusion: keep the capture taken when opening
             return;
         }
-        if (!IsVisible || !NoteGlassChange(shot.Fingerprint))
+        if (!IsVisible || !NoteGlassChange(shot.Fingerprint, smallPatch: (long)patch.Width * patch.Height <= 500_000))
         {
             OverlayGlass.Release(shot);
             return;
@@ -400,10 +434,14 @@ public partial class Overlay : Window
             while (pendingPatch is { } next)
             {
                 pendingPatch = null;
-                bool fast = paletteDragging;
+                bool fast = paletteDragging || glassMotion;
+                refineGlass = fast;
                 await GlassScene.PatchAsync(next.Shot, next.Area, fast);
-                if (fast && !paletteDragging)
-                    GlassScene.Follow(fast: false); // released meanwhile: back to the full glass
+                if (fast && !paletteDragging && !glassMotion)
+                {
+                    refineGlass = false;
+                    GlassScene.Follow(fast: false);
+                }
             }
         }
         finally
@@ -439,18 +477,34 @@ public partial class Overlay : Window
 
     // False when the screen behind is the same as last time; after a few of those in a row the
     // refresh slows down, and it speeds up again as soon as something changes.
-    private bool NoteGlassChange(long fingerprint)
+    private bool NoteGlassChange(long fingerprint, bool smallPatch = false)
     {
         if (fingerprint == glassFingerprint)
         {
-            if (++glassQuietCount == GlassQuietAfter && !paletteDragging)
-                glassRefresh.Interval = GlassQuietInterval;
+            if (paletteDragging) return false;
+            if (glassQuietCount >= 5) return false;
+            if (++glassQuietCount == 3)
+            {
+                glassMotion = false;
+                glassRefresh.Interval = GlassIdleInterval;
+                if (refineGlass && !glassPatching)
+                {
+                    refineGlass = false;
+                    GlassScene.Follow(fast: false);
+                }
+            }
+            else if (glassQuietCount == 5)
+                glassRefresh.Interval = smallPatch ? GlassQuietInterval : TimeSpan.FromMilliseconds(120);
             return false;
         }
+        // Use the existing three-sample drag renderer for sustained motion only.
+        // An isolated change gets full quality immediately.
+        glassMotion = smallPatch && glassQuietCount < 3 && glassFingerprint != 0;
         glassFingerprint = fingerprint;
-        if (glassQuietCount >= GlassQuietAfter && !paletteDragging)
-            glassRefresh.Interval = GlassIdleInterval;
         glassQuietCount = 0;
+        var interval = paletteDragging || glassMotion ? GlassDragInterval : GlassIdleInterval;
+        if (glassRefresh.Interval != interval)
+            glassRefresh.Interval = interval;
         return true;
     }
 
@@ -553,14 +607,17 @@ public partial class Overlay : Window
 
     private void MovePaletteDrag(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
     {
+        // Coalesce mouse events before shifting either the content or the lens.
         draggedPalettePosition = Mouse.GetPosition(Backdrop) - paletteDragOffset;
-        UpdatePalettePlacement();
         RequestGlass();
     }
 
     private void EndPaletteDrag(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
     {
+        UpdatePalettePlacement();
+        UpdateGlass();
         paletteDragging = false;
+        glassMotion = refineGlass = false;
         glassQuietCount = 0;
         glassRefresh.Interval = GlassIdleInterval;
         if (!glassCapturing)
@@ -645,6 +702,8 @@ public partial class Overlay : Window
     {
         CompositionTarget.Rendering -= GlassFrame;
         glassQueued = false;
+        if (!IsVisible) return;
+        UpdatePalettePlacement();
         UpdateGlass();
     }
 
@@ -752,6 +811,8 @@ public partial class Overlay : Window
             return false;
         }
         UpdateNote.Visibility = Visibility.Visible;
+        // Measure once with Canvas's natural constraint so PlaceUpdateNote never invalidates layout inside LayoutUpdated.
+        UpdateNote.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         PlaceUpdateNote();
         if (SystemParameters.ClientAreaAnimation)
         {
@@ -773,15 +834,16 @@ public partial class Overlay : Window
         var iconTop = UpdateButton.TranslatePoint(new Point(UpdateButton.ActualWidth / 2, 0), UpdateLayer);
         var iconBottom = UpdateButton.TranslatePoint(new Point(UpdateButton.ActualWidth / 2, UpdateButton.ActualHeight), UpdateLayer);
         var face = PaletteFace.IsVisible ? PaletteFace.TranslatePoint(new Point(PaletteFace.ActualWidth, 0), UpdateLayer) : new Point(iconTop.X + 30, iconTop.Y);
-        double width = UpdateNote.Width;
-        UpdateNote.Measure(new Size(width, double.PositiveInfinity));
-        double height = UpdateNote.DesiredSize.Height;
+        double width = UpdateNote.ActualWidth > 0 ? UpdateNote.ActualWidth : UpdateNote.Width;
+        double height = UpdateNote.ActualHeight > 0 ? UpdateNote.ActualHeight : UpdateNote.DesiredSize.Height;
+        if (height <= 0)
+            return;
         double left = Math.Max(8, Math.Min(UpdateLayer.ActualWidth - width - 8, face.X - width));
         bool above = face.Y - 8 - height >= 8;
         double top = above ? face.Y - 8 - height : iconBottom.Y + 7;
-        if (Canvas.GetLeft(UpdateNote) != left)
+        if (Math.Abs(Canvas.GetLeft(UpdateNote) - left) > 0.25 || double.IsNaN(Canvas.GetLeft(UpdateNote)))
             Canvas.SetLeft(UpdateNote, left);
-        if (Canvas.GetTop(UpdateNote) != top)
+        if (Math.Abs(Canvas.GetTop(UpdateNote) - top) > 0.25 || double.IsNaN(Canvas.GetTop(UpdateNote)))
             Canvas.SetTop(UpdateNote, top);
         double side = Math.Max(12, left + width - iconTop.X - 8);
         var arrow = above ? new Thickness(0, 0, side, -7) : new Thickness(0, -7, side, 0);
@@ -910,6 +972,7 @@ public partial class Overlay : Window
         GlassScene.Refracted += AdaptTint;
         LayoutUpdated += (_, _) =>
         {
+            if (paletteDragging && glassQueued) return;
             UpdatePalettePlacement();
             UpdateGlass();
             PlaceUpdateNote();
@@ -928,25 +991,52 @@ public partial class Overlay : Window
             statusSeen = !IsVisible;
             if (!IsVisible)
             {
+                if (paletteDragging && !glassCapturing)
+                    OverlayGlass.IncludeInCapture(new WindowInteropHelper(this).Handle);
                 browserImport?.Cancel();
                 glassRefresh.Stop();
+                updateNoteTimer?.Stop();
+                hintTimeout.Stop();
+                UpdateArcSpin.BeginAnimation(RotateTransform.AngleProperty, null);
+                ProgressSpin.BeginAnimation(RotateTransform.AngleProperty, null);
                 GlassScene.SetDesktop(null);
                 openingPointer = null;
                 draggedPalettePosition = null;
                 paletteDragging = false;
                 StopSizeEstimate();
                 if (!converting)
+                {
                     backgroundWarmup?.Cancel();
+                    upscaleWarmup?.Cancel();
+                }
                 ResetAura();
                 RefreshToolHighlight();
+                // Release the file handle on any local video so Windows Explorer can move/rename/delete it while hidden.
+                if (VideoPreview.Source is not null)
+                {
+                    VideoPreview.Close();
+                    VideoPreview.Source = null;
+                }
+            }
+            else
+            {
+                if (updateStage == UpdateStage.Checking && SystemParameters.ClientAreaAnimation)
+                    UpdateArcSpin.BeginAnimation(RotateTransform.AngleProperty,
+                        new DoubleAnimation(0, 360, TimeSpan.FromSeconds(0.9)) { RepeatBehavior = RepeatBehavior.Forever });
+                if (converting && Animated)
+                    ProgressSpin.BeginAnimation(RotateTransform.AngleProperty,
+                        new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(900)) { RepeatBehavior = RepeatBehavior.Forever });
+                if (UpdateNote.Visibility == Visibility.Visible)
+                    RestartUpdateNoteTimer();
+                if (previewSource is { IsFile: true } videoUri &&
+                    VideoExtensions.Contains(System.IO.Path.GetExtension(videoUri.LocalPath)))
+                {
+                    VideoPreview.Source = videoUri;
+                    if (!previewPaused)
+                        VideoPreview.Play();
+                }
             }
             TutorialMoment?.Invoke(IsVisible ? Winky.TutorialMoment.Shown : Winky.TutorialMoment.Hidden);
-            if (VideoPreview.Source is null)
-                return;
-            if (IsVisible && !previewPaused)
-                VideoPreview.Play();
-            else
-                VideoPreview.Pause();
         };
         ToolPanel.IsVisibleChanged += (_, _) =>
         {
@@ -989,7 +1079,7 @@ public partial class Overlay : Window
                 hintTimeout.Stop();
                 if (compact && Hint.Text != DefaultHint)
                     hintTimeout.Start();
-                if (Animated && IsVisible && !quietHint)
+                if (Animated && IsVisible)
                     Hint.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(180)));
             });
     }
@@ -1058,19 +1148,27 @@ public partial class Overlay : Window
         var cursor = Forms.Cursor.Position;
         var screen = Forms.Screen.FromPoint(cursor);
         var bounds = screen.Bounds;
-        if (!IsVisible)
+        var handle = new WindowInteropHelper(this).EnsureHandle();
+        bool monitorChanged = IsVisible && bounds != currentScreenBounds;
+        if (!IsVisible || monitorChanged)
         {
+            currentScreenBounds = bounds;
+            draggedPalettePosition = null;
             ApplyPaletteSize(screen);
             openingPointer = new Point(cursor.X, cursor.Y);
             UpdateLayoutForPanel();
-            GlassScene.SetDesktop(glassEnabled ? OverlayGlass.CaptureDesktop(bounds) : null);
+            if (monitorChanged)
+                SetWindowPos(handle, new IntPtr(-1), bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x0010);
+            BitmapSource? snapshot = !glassEnabled ? null
+                : IsVisible ? OverlayGlass.CaptureBehind(handle, bounds, out _) : OverlayGlass.CaptureDesktop(bounds);
+            GlassScene.SetDesktop(snapshot);
+            glassMotion = refineGlass = false;
             glassFingerprint = 0;
             glassQuietCount = 0;
             glassRefresh.Interval = GlassIdleInterval;
             if (glassEnabled)
                 glassRefresh.Start();
         }
-        var handle = new WindowInteropHelper(this).EnsureHandle();
         SetWindowPos(handle, new IntPtr(-1), bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x0010);
         if (!IsVisible)
         {
@@ -1164,15 +1262,6 @@ public partial class Overlay : Window
         if (isPalette)
         {
             var row = new DockPanel();
-            var key = new Border
-            {
-                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(5, 1, 5, 1), Margin = new Thickness(8, 0, 0, 0),
-                Child = new TextBlock { Text = (index + 1).ToString(), FontSize = 10 }
-            };
-            key.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding(nameof(Button.Foreground)) { Source = button });
-            DockPanel.SetDock(key, Dock.Right);
-            row.Children.Add(key);
             icon.Margin = new Thickness(0, 0, 10, 0);
             row.Children.Add(icon);
             row.Children.Add(label);
@@ -1346,7 +1435,7 @@ public partial class Overlay : Window
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.Escape && jobCancellation is not null)
+        if (e.Key == Key.Escape && jobCancellation is { IsCancellationRequested: false })
         {
             CancelJob(sender, e);
             e.Handled = true;
@@ -1392,7 +1481,7 @@ public partial class Overlay : Window
                 e.Handled = true;
             }
             else if (e.Key == Key.Enter &&
-                (Keyboard.FocusedElement is TextBox || ActionButton.IsKeyboardFocused || CopyActionButton.IsKeyboardFocused))
+                (Keyboard.FocusedElement is TextBox or RadioButton || ActionButton.IsKeyboardFocused || CopyActionButton.IsKeyboardFocused))
             {
                 RunPanelAction(CopyActionButton.IsKeyboardFocused ? CopyActionButton : ActionButton, e);
                 e.Handled = true;
@@ -1608,20 +1697,26 @@ public partial class Overlay : Window
 
     private async void InspectFiles(string[] files)
     {
+        int revision = inspectRevision;
         foreach (string file in files.Distinct(StringComparer.OrdinalIgnoreCase))
         {
+            if (revision != inspectRevision)
+                return;
             if (!Converter.IsImage(file) || fileTraits.ContainsKey(file))
                 continue;
             var traits = await Converter.InspectAsync(file);
-            if (!mediaFiles.Contains(file, StringComparer.OrdinalIgnoreCase))
+            if (revision != inspectRevision || !mediaFiles.Contains(file, StringComparer.OrdinalIgnoreCase))
                 continue;
             fileTraits[file] = traits;
+            if (converting)
+                continue;
+            bool isCurrent = string.Equals(currentFile, file, StringComparison.OrdinalIgnoreCase);
             if (!traits.Readable)
             {
                 // A damaged file says so on its own row and the tools stay off, instead of failing after a click.
                 if (mediaFiles.Count > 1)
                     RenderMediaPreviews();
-                else if (currentFile == file)
+                else if (isCurrent)
                     HubHint.Text = FileDetail(file);
                 UpdateMediaSectors();
                 UpdateDropCue();
@@ -1631,7 +1726,7 @@ public partial class Overlay : Window
                     Hint.Text = reason;
                 }
             }
-            else if (ToolPanel.IsVisible && currentFile == file)
+            else if (ToolPanel.IsVisible && isCurrent)
                 ApplyTraitsToPanel();
         }
     }
@@ -1758,6 +1853,7 @@ public partial class Overlay : Window
         mediaFiles.Remove(file);
         checkedFiles.Remove(file);
         fileTraits.Remove(file);
+        previewThumbs.Remove(file);
         if (mediaFiles.Count == 0)
         {
             ResetWheel();
@@ -1780,20 +1876,30 @@ public partial class Overlay : Window
         {
             try
             {
+                long ticks = File.GetLastWriteTimeUtc(file).Ticks;
                 BitmapSource image;
-                if (Converter.KindOf(file) == "svg")
-                    image = Converter.RenderSvg(file, null, 64);
+                if (previewThumbs.TryGetValue(file, out var cached) && cached.Ticks == ticks)
+                    image = cached.Image;
                 else
                 {
-                    var thumbnail = new BitmapImage();
-                    thumbnail.BeginInit();
-                    thumbnail.UriSource = new Uri(file);
-                    thumbnail.DecodePixelWidth = 64;
-                    thumbnail.CacheOption = BitmapCacheOption.OnLoad;
-                    thumbnail.EndInit();
-                    image = thumbnail;
+                    if (Converter.KindOf(file) == "svg")
+                        image = Converter.RenderSvg(file, null, 64);
+                    else
+                    {
+                        var thumbnail = new BitmapImage();
+                        thumbnail.BeginInit();
+                        thumbnail.UriSource = new Uri(file);
+                        thumbnail.DecodePixelWidth = 64;
+                        thumbnail.CacheOption = BitmapCacheOption.OnLoad;
+                        thumbnail.EndInit();
+                        thumbnail.Freeze();
+                        image = thumbnail;
+                    }
+                    previewThumbs[file] = (ticks, image);
                 }
-                circle.Fill = new ImageBrush(image) { Stretch = Stretch.UniformToFill };
+                var brush = new ImageBrush(image) { Stretch = Stretch.UniformToFill };
+                brush.Freeze();
+                circle.Fill = brush;
                 return artwork;
             }
             catch (Exception error) when (error is IOException or NotSupportedException or ArgumentException or
@@ -1920,7 +2026,8 @@ public partial class Overlay : Window
     private void ShowResultActions(bool previous = false, bool celebrate = false)
     {
         bool file = File.Exists(lastOutput);
-        string? name = System.IO.Path.GetFileName(lastOutput);
+        string? trimmed = lastOutput?.TrimEnd('\\', '/');
+        string? name = System.IO.Path.GetFileName(trimmed) is { Length: > 0 } leaf ? leaf : lastOutput;
         ResultLabel.Text = previous ? $"Previous: {name}" : name;
         ResultCheckBadge.Visibility = previous ? Visibility.Collapsed : Visibility.Visible;
         if (previous)
@@ -1947,9 +2054,11 @@ public partial class Overlay : Window
     {
         browserImport?.Cancel();
         ClosePanel();
+        inspectRevision++;
         mediaFiles.Clear();
         checkedFiles.Clear();
         fileTraits.Clear();
+        previewThumbs.Clear();
         RenderMediaPreviews();
         ClearPreview();
         currentFile = null;
@@ -2019,8 +2128,10 @@ public partial class Overlay : Window
         // A single file the tool can't handle: the tool is disabled (as for videos) instead of
         // turning on and then answering with an error.
         CompressTool when SingleKind is "svg" or "gif" or "ico" => "Use Convert for SVG, GIF, or ICO files.",
-        BackgroundTool when SingleKind is "svg" => "Background removal does not support SVG files. Use Convert first.",
-        UpscaleTool when SingleKind is "svg" => "SVGs scale without losing quality. Use Convert to export at a larger size.",
+        BackgroundTool when SingleKind is "svg" || (IsBatch && !batchFiles.Any(BackgroundRemover.Supports)) =>
+            "Background removal does not support SVG files. Use Convert first.",
+        UpscaleTool when SingleKind is "svg" || (IsBatch && !batchFiles.Any(Upscaler.Supports)) =>
+            "SVGs scale without losing quality. Use Convert to export at a larger size.",
         _ => null
     };
 
@@ -2036,8 +2147,10 @@ public partial class Overlay : Window
     private void UsePanelFor(int tool)
     {
         backgroundWarmup?.Cancel();
+        upscaleWarmup?.Cancel();
         StopSizeEstimate();
         panelRevision++;
+        panelImageInvalid = false;
         activeTool = tool;
         Hint.Text = DefaultHint;
         RefreshToolHighlight();
@@ -2166,7 +2279,7 @@ public partial class Overlay : Window
         if (needsFfmpeg && SizeEstimate.IsVisible)
             SizeEstimate.Text = "No size estimate";
         bool validFactor = activeTool != UpscaleTool || FactorChoices.Children.OfType<RadioButton>().Any(chip => chip.IsEnabled);
-        ActionButton.IsEnabled = setup is null && !needsFfmpeg && validFactor;
+        ActionButton.IsEnabled = setup is null && !needsFfmpeg && validFactor && !panelImageInvalid;
     }
 
     private static T? Selected<T>(Panel choices) where T : class =>
@@ -2383,9 +2496,14 @@ public partial class Overlay : Window
         RunJob(copy, $"Compressing to {target.ToUpperInvariant()}", async () =>
         {
             var result = await Converter.CompressAsync(source, target, quality, size, destination, cancellation.Token);
-            int saved = (int)Math.Round(100 * (1 - (double)result.After / result.Before));
-            return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {Converter.FormatBytes(result.Before)} → " +
-                $"{Converter.FormatBytes(result.After)} (−{Math.Max(1, saved)}%)");
+            string summary = $"{System.IO.Path.GetFileName(result.Output)} · {Converter.FormatBytes(result.Before)} → {Converter.FormatBytes(result.After)}";
+            if (result.Before > 0)
+            {
+                int saved = (int)Math.Round(100 * (1 - (double)result.After / result.Before));
+                if (saved > 0)
+                    summary += $" (−{saved}%)";
+            }
+            return (result.Output, summary);
         }, cancellation);
     }
 
@@ -2461,9 +2579,11 @@ public partial class Overlay : Window
         else if (activeTool == BackgroundTool)
         {
             bool crop = cropToSubject;
+            var model = cutoutModel;
             StartBatchExport("png", "-no-background", "Photo",
                 async (source, destination, token) =>
-                    await BackgroundRemover.RemoveAsync(source, crop, destination, null, token, overwrite: false));
+                    await BackgroundRemover.RemoveAsync(source, crop, destination, null, token, overwrite: false, model: model),
+                skip: source => !BackgroundRemover.Supports(source));
         }
         else if (activeTool == UpscaleTool)
         {
@@ -2473,7 +2593,8 @@ public partial class Overlay : Window
             var model = upscaleModel;
             StartBatchExport(target, $"-x{factor}", "Photo",
                 async (source, destination, token) =>
-                    await Upscaler.UpscaleAsync(source, factor, target, destination, model, null, token, overwrite: false));
+                    await Upscaler.UpscaleAsync(source, factor, target, destination, model, null, token, overwrite: false),
+                skip: source => !Upscaler.Supports(source));
         }
         else
             StartPhotoBatch();
@@ -2918,7 +3039,7 @@ public partial class Overlay : Window
             var result = await Converter.ExportVideoAsync(source, target, quality, compress, destination,
                 progress, cancellation.Token);
             string summary = System.IO.Path.GetFileName(result.Output);
-            if (compress)
+            if (compress && result.Before > 0)
             {
                 int saved = (int)Math.Round(100 * (1 - (double)result.After / result.Before));
                 summary += $" · {Converter.FormatBytes(result.Before)} → {Converter.FormatBytes(result.After)}";
@@ -2936,6 +3057,7 @@ public partial class Overlay : Window
         CancelJobButton.IsEnabled = false;
         JobDetail.Text = activeTool is BackgroundTool or UpscaleTool ? "Canceling after the current step…" : "Canceling…";
         backgroundWarmup?.Cancel();
+        upscaleWarmup?.Cancel();
         jobCancellation.Cancel();
     }
 
@@ -3014,7 +3136,7 @@ public partial class Overlay : Window
         if (IsPhotoBatch)
         {
             PanelInfo.Text = $"{batchFiles.Length} photos · Shared scale";
-            _ = Upscaler.Warm(upscaleModel, CancellationToken.None);
+            WarmUpUpscale(upscaleModel);
             return;
         }
         if (await MeasurePanelAsync(file) is not PixelSize size)
@@ -3027,6 +3149,7 @@ public partial class Overlay : Window
             chips[0].IsChecked = true;
         if (!chips.Any(chip => chip.IsEnabled))
         {
+            panelImageInvalid = true;
             ActionButton.IsEnabled = false;
             Hint.Text = "This photo is too large to upscale.";
         }
@@ -3038,6 +3161,22 @@ public partial class Overlay : Window
         ShowUpscaleSize();
     }
 
+    private async void WarmUpUpscale(UpscaleModel model)
+    {
+        upscaleWarmup?.Cancel();
+        using var cancellation = new CancellationTokenSource();
+        upscaleWarmup = cancellation;
+        try
+        {
+            await Upscaler.Warm(model, cancellation.Token);
+        }
+        finally
+        {
+            if (upscaleWarmup == cancellation)
+                upscaleWarmup = null;
+        }
+    }
+
     private void ShowUpscaleSize()
     {
         if (activeTool != UpscaleTool || sourceSize is not PixelSize size || Selected<string>(FactorChoices) is not string factorTag)
@@ -3045,7 +3184,7 @@ public partial class Overlay : Window
         int factor = int.Parse(factorTag);
         // The chosen model opens now, while the destination is picked.
         if (!converting)
-            _ = Upscaler.Warm(upscaleModel, CancellationToken.None);
+            WarmUpUpscale(upscaleModel);
         int seconds = Upscaler.EstimateSeconds(size, factor, upscaleModel);
         string time = seconds < 60 ? $"About {Math.Max(1, seconds)} s" : $"About {(int)Math.Round(seconds / 60.0)} min";
         // Same order as Remove background: type · size → result · time.
@@ -3086,7 +3225,7 @@ public partial class Overlay : Window
             var timer = System.Diagnostics.Stopwatch.StartNew();
             var result = await Upscaler.UpscaleAsync(source, factor, target, destination, model, progress, cancellation.Token);
             return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {result.Size.Width} × {result.Size.Height} px · " +
-                $"{FormatDuration(timer.Elapsed.TotalSeconds)}{DeviceNote(result.OnGpu)}");
+                $"{FormatDuration(timer.Elapsed.TotalSeconds)}{DeviceNote(result.OnGpu, Upscaler.PreferCpu)}");
         }, cancellation, sourceSize is PixelSize measured ? Upscaler.EstimateSeconds(measured, factor, model) : null);
     }
 
@@ -3094,6 +3233,7 @@ public partial class Overlay : Window
 
     // The crop choice is kept while the app is open: people preparing logos or products usually always want it.
     private bool cropToSubject;
+    private CutoutModel cutoutModel = CutoutModel.General;
     private static readonly (string Label, bool Crop, string Note)[] CropModes =
     {
         ("Full image", false, "Full image · Keeps the original dimensions"),
@@ -3123,6 +3263,22 @@ public partial class Overlay : Window
 
         UsePanelFor(BackgroundTool);
         string kind = Converter.KindOf(file);
+        PixelSize? measured = null;
+        CutoutModels.Children.Clear();
+        foreach (var model in Enum.GetValues<CutoutModel>())
+        {
+            var chip = Chip(model.ToString(), model.ToString(), "CutoutModel", CutoutModels);
+            chip.ToolTip = model == CutoutModel.General
+                ? "General · Recommended for people, products and solid objects"
+                : "Matting · Try for fur and translucent edges. May fade solid details.";
+            chip.IsChecked = model == cutoutModel;
+            chip.Checked += (_, _) =>
+            {
+                cutoutModel = model;
+                if (measured is PixelSize dimensions)
+                    RefreshBackground(dimensions);
+            };
+        }
         CropChoices.Children.Clear();
         foreach (var (label, crop, note) in CropModes)
         {
@@ -3149,10 +3305,20 @@ public partial class Overlay : Window
             return;
         if (!BackgroundRemover.Fits(size))
         {
+            panelImageInvalid = true;
             ActionButton.IsEnabled = false;
             Hint.Text = "Photo is too large. Reduce its long edge with Compress photo.";
         }
-        int seconds = BackgroundRemover.EstimateSeconds(size);
+        measured = size;
+        RefreshBackground(size);
+    }
+
+    private void RefreshBackground(PixelSize size)
+    {
+        if (currentFile is not string file)
+            return;
+        string kind = Converter.KindOf(file);
+        int seconds = BackgroundRemover.EstimateSeconds(size, cutoutModel);
         // The model starts right away, while options and destination are chosen: little is left after the click.
         if (BackgroundRemover.Fits(size))
             WarmUpBackground(file);
@@ -3168,7 +3334,7 @@ public partial class Overlay : Window
         backgroundWarmup = cancellation;
         try
         {
-            await BackgroundRemover.Prepare(file, cancellation.Token);
+            await BackgroundRemover.Prepare(file, cancellation.Token, cutoutModel);
         }
         finally
         {
@@ -3182,6 +3348,7 @@ public partial class Overlay : Window
         if (IsPhotoBatch || currentFile is not string source || !ActionButton.IsEnabled)
             return;
         bool crop = cropToSubject;
+        var model = cutoutModel;
         DateTime sourceTime = File.GetLastWriteTimeUtc(source);
         string? destination = ChooseOutput(copy, source, "png", "-no-background", "Save photo with background removed");
         if (destination is null)
@@ -3197,16 +3364,16 @@ public partial class Overlay : Window
                     ReportJob(null, step);
             });
             var timer = System.Diagnostics.Stopwatch.StartNew();
-            var result = await BackgroundRemover.RemoveAsync(source, crop, destination, progress, cancellation.Token);
+            var result = await BackgroundRemover.RemoveAsync(source, crop, destination, progress, cancellation.Token, model: model);
             lastPhotoshopTransfer = PhotoshopTransfer.FromCutout(source, sourceTime, result);
             (Application.Current as App)?.PhotoshopBridge?.Offer(lastPhotoshopTransfer);
             return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {result.Size.Width} × {result.Size.Height} px · " +
-                $"{FormatDuration(timer.Elapsed.TotalSeconds)}{DeviceNote(result.OnGpu)}");
-        }, cancellation, sourceSize is PixelSize measured ? Math.Max(1, BackgroundRemover.EstimateSeconds(measured)) : null, timedBar: true);
+                $"{FormatDuration(timer.Elapsed.TotalSeconds)}{DeviceNote(result.OnGpu, BackgroundRemover.PreferCpu)}");
+        }, cancellation, sourceSize is PixelSize measured ? Math.Max(1, BackgroundRemover.EstimateSeconds(measured, model)) : null, timedBar: true);
     }
 
-    private static string DeviceNote(bool onGpu) =>
-        onGpu ? "" : Upscaler.PreferCpu ? " · on the CPU" : " · GPU unavailable, used the CPU";
+    private static string DeviceNote(bool onGpu, bool preferCpu) =>
+        onGpu ? " · GPU" : preferCpu ? " · on the CPU" : " · GPU unavailable, used the CPU";
 
     // ---- Animations: short, subtle, and off if Windows has animations disabled ----
 
@@ -3291,6 +3458,11 @@ public partial class Overlay : Window
         element.RenderTransformOrigin = new Point(0.5, 0.5);
         element.RenderTransform = scale;
         var pulse = new DoubleAnimation(1, peak, TimeSpan.FromMilliseconds(110)) { AutoReverse = true, EasingFunction = SoftEase };
+        pulse.Completed += (_, _) =>
+        {
+            if (ReferenceEquals(element.RenderTransform, scale))
+                element.ClearValue(RenderTransformProperty);
+        };
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
     }
@@ -3446,6 +3618,7 @@ public partial class Overlay : Window
         if (size is null && !Converter.IsVideo(file))
         {
             // Broken or empty file: say so right away instead of failing after the click.
+            panelImageInvalid = true;
             ActionButton.IsEnabled = false; // Copy follows Save through a binding
             SetSizeFields(null);
             Hint.Text = "Could not read this image. The file may be damaged.";
@@ -3488,7 +3661,10 @@ public partial class Overlay : Window
     private void ClosePanel(bool keepWarmup = false)
     {
         if (!keepWarmup)
+        {
             backgroundWarmup?.Cancel();
+            upscaleWarmup?.Cancel();
+        }
         StopSizeEstimate();
         if (ToolPanel.Visibility != Visibility.Visible)
             return;
@@ -3642,50 +3818,38 @@ public partial class Overlay : Window
         {
             if (!File.Exists(file))
                 return "The result is no longer available to copy.";
-            var data = new DataObject();
-            data.SetFileDropList(new System.Collections.Specialized.StringCollection { file });
-            string? photoshopPayload = null;
+            // The plugin receives the mask through its own channel. Illustrator prefers
+            // plain text over image data, so never put the transfer URI on the clipboard.
             if (lastPhotoshopTransfer is PhotoshopTransfer transfer)
             {
-                try
+                (Application.Current as App)?.PhotoshopBridge?.Offer(transfer);
+                if (armPhotoshop)
                 {
                     SetResultDetail("Preparing the Photoshop mask…");
-                    photoshopPayload = await transfer.PrepareAsync();
-                    data.SetText(photoshopPayload);
-                    (Application.Current as App)?.PhotoshopBridge?.Offer(transfer);
+                    string payload;
+                    try { payload = await transfer.PrepareAsync(); }
+                    catch (ConversionException error) { return error.Message; }
+                    if (lastOutput != file)
+                        return null;
+                    if (Application.Current is App app && app.ArmPhotoshopShortcut(payload))
+                    {
+                        Hide();
+                        return "Copied · Press Ctrl + V in Photoshop";
+                    }
+                    return "Open the Winky panel in Photoshop and try again.";
                 }
-                catch (Exception error) when (error is ConversionException or IOException or UnauthorizedAccessException
-                    or NotSupportedException or OutOfMemoryException) { }
             }
 
-            if (lastOutput != file)
-                return null;
-            if (armPhotoshop && photoshopPayload is not null)
-            {
-                try { Clipboard.SetText(photoshopPayload); }
-                catch (Exception error) when (error is UnauthorizedAccessException or System.Runtime.InteropServices.COMException) { }
-
-                if (Application.Current is App app && app.ArmPhotoshopShortcut(photoshopPayload))
-                {
-                    Hide();
-                    return "Copied · Press Ctrl + V in Photoshop";
-                }
-                return "Open the Winky panel in Photoshop and try again.";
-            }
-
-            using var png = new MemoryStream();
+            var data = new DataObject();
             if (Converter.IsImage(file))
             {
-                var bitmap = await ClipboardExports.ReadImageAsync(file);
-                if (bitmap is not null)
-                {
-                    data.SetImage(bitmap);
-                    var encoder = new PngBitmapEncoder();
-                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                    encoder.Save(png);
-                    data.SetData("PNG", png);
-                }
+                var image = await ClipboardExports.ReadImageAsync(file);
+                if (image is null)
+                    return "Could not copy the image. Try saving it to disk.";
+                image.AddTo(data);
             }
+            // Keep Explorer paste without WPF also advertising FileName and FileNameW.
+            data.SetData(DataFormats.FileDrop, new[] { file }, false);
             if (lastOutput != file)
                 return null;
             // Another program may hold the clipboard for a moment: retry before giving up.
@@ -3706,9 +3870,7 @@ public partial class Overlay : Window
             copyReset.Stop();
             copyReset.Start();
 
-            return photoshopPayload is not null ? "Copied · Use the paste button in the Winky panel in Photoshop"
-                : lastPhotoshopTransfer is not null ? "Photo copied · Photoshop mask unavailable"
-                : "Copied · Press Ctrl + V to paste";
+            return "Copied · Press Ctrl + V to paste";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException
             or System.Runtime.InteropServices.COMException or OutOfMemoryException)
@@ -3962,7 +4124,10 @@ public partial class Overlay : Window
         CancellationTokenSource? cancellation = null, double? estimateSeconds = null, bool timedBar = false)
     {
         if (converting || (currentFile is null && !LinkDownloader.IsWebLink(previewSource)))
+        {
+            cancellation?.Dispose();
             return;
+        }
         converting = true;
         jobTool = activeTool;
         UpdateInputActions();
@@ -4002,7 +4167,7 @@ public partial class Overlay : Window
             if (copy)
             {
                 // A large image takes a moment to go on the clipboard: the card keeps saying so until it's there.
-                ReportJob(1, lastPhotoshopTransfer is null ? "Copying to the clipboard" : "Preparing the Photoshop mask");
+                ReportJob(1, "Copying to the clipboard");
                 // The stats stay on the card; a plain copy only adds "Copied", other notes (Photoshop, errors) replace them.
                 string? copied = await CopyResultAsync(output);
                 if (copied is not null)
@@ -4101,7 +4266,7 @@ public partial class Overlay : Window
         SetDownloadLink(text);
     }
 
-    private void SetDownloadLink(string text)
+    internal void SetDownloadLink(string text)
     {
         text = text.Trim();
         // "youtube.com/watch?v=…" or "www.tiktok.com/…" as typed: the https:// is implied.
@@ -4112,7 +4277,7 @@ public partial class Overlay : Window
             Hint.Text = "Enter a valid URL starting with https:// or http://.";
             return;
         }
-        if (converting)
+        if (converting || copyingOutput)
         {
             Hint.Text = BusyWait;
             return;
@@ -4125,6 +4290,12 @@ public partial class Overlay : Window
 
         browserImport?.Cancel();
         ClosePanel();
+        inspectRevision++;
+        mediaFiles.Clear();
+        checkedFiles.Clear();
+        fileTraits.Clear();
+        previewThumbs.Clear();
+        RenderMediaPreviews();
         ResultActions.Visibility = Visibility.Collapsed;
         currentFile = null;
         batchFiles = Array.Empty<string>();
@@ -4161,8 +4332,8 @@ public partial class Overlay : Window
         ClearPreview();
         previewSource = source;
         PreviewLabel.Text = label;
-        string extension = System.IO.Path.GetExtension(source.AbsolutePath).ToLowerInvariant();
-        if (VideoExtensions.Contains(extension))
+        string extension = System.IO.Path.GetExtension(source.IsFile ? source.LocalPath : source.AbsolutePath).ToLowerInvariant();
+        if (source.IsFile && VideoExtensions.Contains(extension))
         {
             VideoPreview.Source = source;
             VideoPreview.Play();
@@ -4186,7 +4357,7 @@ public partial class Overlay : Window
         }
 
         Uri? thumbnail = YouTubeThumbnail(source);
-        if (thumbnail is null && (!ImageExtensions.Contains(extension) || extension == ".svg"))
+        if (thumbnail is null && (!source.IsFile || !ImageExtensions.Contains(extension) || extension == ".svg"))
             return;
 
         try

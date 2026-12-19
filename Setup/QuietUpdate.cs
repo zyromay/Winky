@@ -20,6 +20,7 @@ internal sealed class QuietUpdate : Window
     private readonly Button close = new() { Content = "Close", Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Right,
                                             Margin = new Thickness(0, 12, 0, 0), Padding = new Thickness(14, 5, 14, 5) };
     private double fraction;
+    private bool updating;
 
     internal bool PreviewOnly { get; set; }
 
@@ -46,7 +47,12 @@ internal sealed class QuietUpdate : Window
         track.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(0x40, 0xFB, 0xF3, 0xE6)), CornerRadius = new CornerRadius(3) });
         track.Children.Add(bar);
         track.SizeChanged += (_, _) => bar.Width = track.ActualWidth * fraction;
+        close.Background = violet;
+        close.Foreground = new SolidColorBrush(Color.FromRgb(0x19, 0x0D, 0x26));
+        close.FontWeight = FontWeights.SemiBold;
+        close.BorderThickness = new Thickness(0);
         close.Click += (_, _) => Close();
+        Closing += (_, e) => { if (updating) e.Cancel = true; };
 
         var head = new DockPanel();
         var icon = new Image { Width = 30, Height = 30, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Top };
@@ -92,19 +98,23 @@ internal sealed class QuietUpdate : Window
     {
         string folder = Installer.InstalledFolder();
         string heading = $"Updating Winky to {Installer.Version}";
+        updating = true;
         try
         {
             await Task.Run(() => Installer.CloseWinky());
             SetProgress(heading, "Replacing the app files…", 0.05);
-            var extract = new Progress<double>(share => SetProgress(heading, "Replacing the app files…", 0.05 + share * 0.9));
+            bool extracting = true;
+            var extract = new Progress<double>(share => { if (extracting) SetProgress(heading, "Replacing the app files…", 0.05 + share * 0.9); });
             await Task.Run(() => Installer.Extract(folder, extract, CancellationToken.None));
+            extracting = false;
             await Task.Run(() => Installer.RefreshVersion(folder));
             // The Photoshop plugin follows the app (installed or updated), unless the user turned it off in the setup.
             if (Installer.PhotoshopInstalled && Installer.PluginWanted)
             {
                 SetProgress(heading, "Updating the Photoshop plugin…", 0.97);
                 try { await Task.Run(() => Installer.InstallPhotoshopPlugin(folder)); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+                    or ArgumentException or System.Xml.XmlException)
                 {
                     Installer.Log(error); // Winky itself is updated: a plugin problem doesn't stop it.
                 }
@@ -112,10 +122,12 @@ internal sealed class QuietUpdate : Window
             SetProgress($"Winky {Installer.Version} is ready", "Starting Winky…", 1);
             Process.Start(new ProcessStartInfo(Path.Combine(folder, Installer.AppExe), "--updated") { WorkingDirectory = folder, UseShellExecute = false })?.Dispose();
             await Task.Delay(900);
+            updating = false;
             Close();
         }
         catch (Exception error)
         {
+            updating = false;
             Installer.Log(error);
             SetProgress("The update didn't finish", error.Message + " Run the setup again to repair Winky.", fraction);
             detail.TextWrapping = TextWrapping.Wrap;

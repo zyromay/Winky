@@ -23,7 +23,8 @@ internal static class Program
             return Render(app, args[1]);
         if (!Installer.HasPayload)
             return Uninstaller.Run(args);
-        if (Process.GetProcessesByName(Process.GetCurrentProcess().ProcessName).Length > 1)
+        using var single = new Mutex(true, @"Local\Winky.Setup", out bool first);
+        if (!first)
             return 0;
         // --update: started by Winky for a downloaded update. Without an installed copy it falls back to the full setup.
         if (args.Contains("--update") && QuietUpdate.CanUpdate)
@@ -39,7 +40,7 @@ internal static class Program
             string[] required =
             {
                 Installer.AppExe, "Winky.dll", "Winky.Core.dll", Installer.UninstallExe,
-                @"Models\BiRefNet-lite.onnx", @"Models\WinkyUpscaler-Fast_x4.onnx", @"Models\WinkyUpscaler-Detailed_x4.onnx",
+                @"Models\BiRefNet-lite.onnx", @"Models\BiRefNet-lite-matting.onnx", @"Models\WinkyUpscaler-Fast_x4.onnx", @"Models\WinkyUpscaler-Detailed_x4.onnx",
                 @"Assets\sample-photo.jpg", "THIRD-PARTY-NOTICES.md", "LICENSE.txt", "Winky-Photoshop.ccx"
             };
             var missing = required.Where(file => !File.Exists(Path.Combine(folder, file))).ToArray();

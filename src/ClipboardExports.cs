@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Threading.Tasks;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -36,10 +37,21 @@ internal static class ClipboardExports
         return Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(source)}{suffix}.{target}");
     }
 
-    public static async Task<BitmapSource?> ReadImageAsync(string file)
+    internal sealed record ClipboardImage(BitmapSource Bitmap, MemoryStream Png, MemoryStream? Pdf)
     {
-        try { return await Task.Run(() => ReadBitmap(file)); }
-        catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException
+        public void AddTo(DataObject data)
+        {
+            data.SetData("PNG", Png, false);
+            if (Pdf is not null)
+                data.SetData("Portable Document Format", Pdf, false);
+            data.SetImage(Bitmap);
+        }
+    }
+
+    public static async Task<ClipboardImage?> ReadImageAsync(string file)
+    {
+        try { return await Converter.OnSta(() => ReadBitmap(file)); }
+        catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException or OverflowException
             or System.IO.FileFormatException or System.Runtime.InteropServices.COMException)
         {
             string? temporary = null;
@@ -47,26 +59,37 @@ internal static class ClipboardExports
             {
                 temporary = NewPath(file, "png", "-clipboard");
                 await Converter.ConvertAsync(file, "png", null, temporary);
-                return await Task.Run(() => ReadBitmap(temporary));
+                return await Converter.OnSta(() => ReadBitmap(temporary));
             }
             catch (Exception fallback) when (fallback is ConversionException or IOException or UnauthorizedAccessException
-                or ArgumentException or NotSupportedException or System.IO.FileFormatException or System.Runtime.InteropServices.COMException)
+                or ArgumentException or NotSupportedException or OverflowException or System.IO.FileFormatException
+                or System.Runtime.InteropServices.COMException)
             {
                 return null;
             }
             finally
             {
                 if (temporary is not null)
+                {
                     Upscaler.Delete(temporary);
+                    try
+                    {
+                        if (Path.GetDirectoryName(temporary) is string dir)
+                            Directory.Delete(dir);
+                    }
+                    catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
+                }
             }
         }
     }
 
-    private static BitmapSource ReadBitmap(string file)
+    private static ClipboardImage ReadBitmap(string file)
     {
         using var stream = File.OpenRead(file);
-        var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
-        var pixels = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
+        var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+        var frame = decoder.Frames[0];
+        BitmapSource pixels = frame.Format == PixelFormats.Bgra32 ? frame :
+            new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
         int stride = checked(pixels.PixelWidth * 4);
         var bytes = new byte[checked(stride * pixels.PixelHeight)];
         pixels.CopyPixels(bytes, stride, 0);
@@ -74,7 +97,26 @@ internal static class ClipboardExports
         var image = BitmapSource.Create(pixels.PixelWidth, pixels.PixelHeight, pixels.DpiX, pixels.DpiY,
             PixelFormats.Bgra32, null, bytes, stride);
         image.Freeze();
-        return image;
+
+        // When the file is already a single upright PNG, reuse its bytes directly instead of re-encoding PNG.
+        MemoryStream png;
+        if (decoder is PngBitmapDecoder && decoder.Frames.Count == 1 && Converter.Orientation(frame) == 1 && stream.CanSeek)
+        {
+            png = new MemoryStream((int)Math.Min(stream.Length, int.MaxValue));
+            stream.Position = 0;
+            stream.CopyTo(png);
+            png.Position = 0;
+        }
+        else
+        {
+            png = new MemoryStream();
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            encoder.Save(png);
+            png.Position = 0;
+        }
+        var pdf = Upscaler.HasTransparency(bytes) ? ClipboardPdf.Encode(bytes, image.PixelWidth, image.PixelHeight) : null;
+        return new ClipboardImage(image, png, pdf);
     }
 
     public static Task SaveAsync(string source, string destination) => Task.Run(() =>

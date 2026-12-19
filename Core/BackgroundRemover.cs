@@ -1,11 +1,13 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace Winky;
+
+internal enum CutoutModel { General, Matting }
 
 internal readonly record struct Cutout(string Output, PixelSize Size, bool OnGpu, int Left, int Top);
 
@@ -13,13 +15,15 @@ internal readonly record struct Cutout(string Output, PixelSize Size, bool OnGpu
 // (92 MB) but computed in FP32. Chosen on a benchmark with real masks against BEN2, InSPyReNet, full BiRefNet
 // and a blend with the "matting" version.
 // The model sees the photo at 1024 × 1024 and returns the subject mask, which is then scaled back to the original
-// size. Semi-transparent edges (hair, fur) are cleaned of the old background color with the
-// "blur fusion" foreground estimation used by BiRefNet's own authors, so no halo is left.
+// size. Refine the mask with original-resolution colors before estimating the foreground
+// with BiRefNet's two-pass blur fusion, so recovered strands also get color correction.
 // The ONNX file is exported by us from the official weights (tools/export_birefnet_onnx.py): the deformable convolution
 // is rewritten with GridSample, otherwise the standard export needs up to 10 GB of memory.
 internal static class BackgroundRemover
 {
-    private const string ModelFile = "BiRefNet-lite.onnx";
+    private static string ModelFile(CutoutModel model) =>
+        model == CutoutModel.Matting ? "BiRefNet-lite-matting.onnx" : "BiRefNet-lite.onnx";
+    public static bool PreferCpu { get => AiSession.Cutout.PreferCpu; set => AiSession.Cutout.PreferCpu = value; }
     private const int Side = 1024;
     public const long MaxPixels = 50_000_000;
     private static readonly float[] Mean = { 0.485f, 0.456f, 0.406f }, Deviation = { 0.229f, 0.224f, 0.225f };
@@ -30,32 +34,44 @@ internal static class BackgroundRemover
 
     // Estimate measured on a GTX 1660 Ti and its CPU: opening and running the model has a fixed cost,
     // reading, edge refinement and saving grow with the photo.
-    public static int EstimateSeconds(PixelSize size)
+    public static int EstimateSeconds(PixelSize size, CutoutModel selected = CutoutModel.General)
     {
         double megapixels = (double)size.Width * size.Height / 1e6;
-        double model = (AiSession.IsLoaded(ModelFile) ? 0 : 3) + (AiSession.PreferCpu ? 6 : 0.3);
+        double model = (AiSession.Cutout.IsLoaded(ModelFile(selected)) ? 0 : 3) + (AiSession.Cutout.UseGpu ? 0.3 : 6);
         return (int)Math.Ceiling(model + megapixels * 0.2);
     }
 
     // Work done in advance for the photo in the hub: pixels read and model mask.
     // Prepared while the user picks options and destination, so after the click only refinement is left.
-    private sealed record Analysis(string Key, byte[] Pixels, int Width, int Height, float[] Mask);
+    private sealed record Analysis(string Key, byte[] Pixels, int Width, int Height, float[] Mask, bool OnGpu);
     private static Analysis? ready;
 
     static BackgroundRemover() => AiSession.Released += () => ready = null;
 
-    private static string KeyOf(string source) => $"{Path.GetFullPath(source)}|{File.GetLastWriteTimeUtc(source).Ticks}";
+    private static string? KeyOf(string source, CutoutModel model)
+    {
+        try
+        {
+            var info = new FileInfo(source);
+            return info.Exists ? $"{model}|{AiSession.Cutout.UseGpu}|{info.FullName}|{info.LastWriteTimeUtc.Ticks}|{info.Length}" : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
 
     // Call when the panel opens: loads the model and analyzes the photo in the background. Errors
     // show up again, with their message, at RemoveAsync time.
-    public static Task Prepare(string source, CancellationToken cancellationToken) => Task.Run(async () =>
+    public static Task Prepare(string source, CancellationToken cancellationToken, CutoutModel model = CutoutModel.General) => Task.Run(async () =>
     {
         try { await AiSession.Gate.WaitAsync(cancellationToken); }
         catch (OperationCanceledException) { return; }
         try
         {
-            if (ready?.Key != KeyOf(source))
-                ready = await Analyze(source, cancellationToken);
+            string? key = KeyOf(source, model);
+            if (key is null || ready?.Key != key)
+                ready = await Analyze(source, cancellationToken, model);
         }
         catch (Exception) { ready = null; }
         finally
@@ -65,42 +81,48 @@ internal static class BackgroundRemover
         }
     });
 
-    private static async Task<Analysis> Analyze(string source, CancellationToken cancellationToken)
+    private static async Task<Analysis> Analyze(string source, CancellationToken cancellationToken, CutoutModel model)
     {
         ready = null;
         cancellationToken.ThrowIfCancellationRequested();
+        string? key = KeyOf(source, model);
         var (pixels, width, height) = await ImageCodec.Current.ReadAsync(source, Fits,
-            "Photo is too large. Reduce its long edge with Compress photo and try again.");
+            "Photo is too large. Reduce its long edge with Compress photo and try again.", cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        var mask = Predict(pixels, width, height);
+        var mask = Predict(pixels, width, height, model);
         cancellationToken.ThrowIfCancellationRequested();
-        return new Analysis(KeyOf(source), pixels, width, height, mask);
+        return new Analysis(KeyOf(source, model) ?? key ?? $"{model}|{Path.GetFullPath(source)}", pixels, width, height, mask, AiSession.OnGpu);
     }
 
     // Progress in words: first finding the subject, then refining edges, then saving.
     public static Task<Cutout> RemoveAsync(string source, bool crop, string destination, IProgress<string>? progress,
-        CancellationToken cancellationToken = default, bool overwrite = true) => Task.Run(async () =>
+        CancellationToken cancellationToken = default, bool overwrite = true, CutoutModel model = CutoutModel.General) => Task.Run(async () =>
     {
-        using var staged = new StagedOutput(source, destination, "png");
         await AiSession.Gate.WaitAsync(cancellationToken);
         try
         {
+            using var staged = new StagedOutput(source, destination, "png");
             var analysis = ready;
-            if (analysis?.Key != KeyOf(source))
+            string? key = KeyOf(source, model);
+            if (key is null || analysis?.Key != key)
             {
                 progress?.Report("Finding the subject…");
-                analysis = await Analyze(source, cancellationToken);
+                analysis = await Analyze(source, cancellationToken, model);
             }
             ready = null;
-            var (_, pixels, width, height, mask) = analysis;
+            var (_, pixels, width, height, mask, onGpu) = analysis;
+            analysis = null!;
             cancellationToken.ThrowIfCancellationRequested();
             var (alpha, hasSubject) = Enlarge(mask, pixels, width, height);
+            mask = null!;
             if (!hasSubject)
                 throw new ConversionException("No clear subject found in this photo.");
 
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report("Refining edges…");
             var output = EstimateForeground(pixels, alpha, width, height, cancellationToken);
+            pixels = null!;
+            alpha = null!;
             var area = crop ? Bounds(output, width, height) : (Left: 0, Top: 0, Width: width, Height: height);
 
             progress?.Report("Saving photo with background removed…");
@@ -108,7 +130,7 @@ internal static class BackgroundRemover
             await ImageCodec.Current.WriteAsync(output, width, height, true, staged.Path, "png", area, cancellationToken);
             staged.GetSize();
             staged.Commit(cancellationToken, overwrite);
-            return new Cutout(destination, new PixelSize(area.Width, area.Height), AiSession.OnGpu, area.Left, area.Top);
+            return new Cutout(destination, new PixelSize(area.Width, area.Height), onGpu, area.Left, area.Top);
         }
         catch (Exception error) when (error is not (ConversionException or OperationCanceledException))
         {
@@ -117,6 +139,55 @@ internal static class BackgroundRemover
                 OutOfMemoryException => "Not enough memory. Try a smaller photo.",
                 UnauthorizedAccessException => "Cannot write to this folder.",
                 FileNotFoundException => "Photo missing. Add it again.",
+                IOException => "Could not save the photo. Check available disk space and close the destination file if it is open.",
+                _ => "Background removal failed."
+            });
+        }
+        finally
+        {
+            AiSession.Done();
+            AiSession.Gate.Release();
+        }
+    }, cancellationToken);
+
+    // Fast in-memory cutout mask for the Photoshop bridge: skips PNG disk round-trips and RGB foreground estimation.
+    public static Task<byte[]> RemoveMaskAsync(byte[] pixels, int width, int height, IProgress<string>? progress,
+        CancellationToken cancellationToken = default, CutoutModel model = CutoutModel.General) => Task.Run(async () =>
+    {
+        if (!Fits(new PixelSize(width, height)))
+            throw new ConversionException("This layer is too large (over 50 MP).");
+        await AiSession.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            progress?.Report("Finding the subject…");
+            cancellationToken.ThrowIfCancellationRequested();
+            var mask = Predict(pixels, width, height, model);
+            cancellationToken.ThrowIfCancellationRequested();
+            var (alpha, hasSubject) = Enlarge(mask, pixels, width, height);
+            mask = null!;
+            if (!hasSubject)
+                throw new ConversionException("No clear subject found in this photo.");
+
+            cancellationToken.ThrowIfCancellationRequested();
+            progress?.Report("Refining edges…");
+            long count = alpha.LongLength;
+            float[] refined = new float[count], narrowAlpha = new float[count], scratch = new float[count];
+            BoxBlur(alpha, narrowAlpha, scratch, width, height, 3, cancellationToken);
+            RefineMatte(pixels, alpha, narrowAlpha, refined, width, height, cancellationToken);
+            var opacity = new byte[count];
+            Parallel.For(0, height, new ParallelOptions { CancellationToken = cancellationToken }, y =>
+            {
+                long row = (long)y * width;
+                for (int x = 0; x < width; x++)
+                    opacity[row + x] = ToChannelByte(refined[row + x]);
+            });
+            return opacity;
+        }
+        catch (Exception error) when (error is not (ConversionException or OperationCanceledException))
+        {
+            throw new ConversionException(error switch
+            {
+                OutOfMemoryException => "Not enough memory. Try a smaller layer.",
                 _ => "Background removal failed."
             });
         }
@@ -130,7 +201,7 @@ internal static class BackgroundRemover
     // ---- Model ----
 
     // As in BiRefNet's code: photo stretched to 1024 × 1024, ImageNet-normalized RGB, sigmoid on the last output.
-    private static float[] Predict(byte[] pixels, int width, int height)
+    private static float[] Predict(byte[] pixels, int width, int height, CutoutModel model)
     {
         // Already transparent areas are shown to the model on white, not with the hidden colors they contain.
         var flat = Upscaler.HasTransparency(pixels) ? new byte[pixels.LongLength] : pixels;
@@ -149,8 +220,8 @@ internal static class BackgroundRemover
                     span[channel * plane + to] = (resized[to * 4 + 2 - channel] / 255f - Mean[channel]) / Deviation[channel];
         });
 
-        AiSession.Prepare(ModelFile);
-        using var results = AiSession.Run("input_image", input);
+        AiSession.Cutout.Prepare(ModelFile(model));
+        using var results = AiSession.Cutout.Run("input_image", input);
         return Sigmoid(results[0]);
     }
 
@@ -163,25 +234,26 @@ internal static class BackgroundRemover
         return mask;
     }
 
-    // Mask from 1024 × 1024 to the photo size, bilinear with aligned corners (like the PyTorch original).
+    // Mask from 1024 × 1024 to the photo size, map pixel centers back to the original sampling grid.
     private static (float[] Alpha, bool HasSubject) Enlarge(float[] mask, byte[] pixels, int width, int height)
     {
         var alpha = new float[(long)width * height];
         var subjectRows = new bool[height];
-        float scaleX = width > 1 ? (Side - 1f) / (width - 1) : 0, scaleY = height > 1 ? (Side - 1f) / (height - 1) : 0;
+        float scaleX = (float)Side / width, scaleY = (float)Side / height;
         var left = new int[width];
         var right = new int[width];
         var fraction = new float[width];
         for (int x = 0; x < width; x++)
         {
-            float sx = x * scaleX;
+            float sx = Math.Clamp((x + 0.5f) * scaleX - 0.5f, 0, Side - 1);
             left[x] = (int)sx;
             right[x] = Math.Min(left[x] + 1, Side - 1);
             fraction[x] = sx - left[x];
         }
+        const float inv255 = 1f / 255f;
         Parallel.For(0, height, y =>
         {
-            float sy = y * scaleY;
+            float sy = Math.Clamp((y + 0.5f) * scaleY - 0.5f, 0, Side - 1);
             int y0 = (int)sy, y1 = Math.Min(y0 + 1, Side - 1);
             float fy = sy - y0;
             bool hasSubject = false;
@@ -194,7 +266,7 @@ internal static class BackgroundRemover
                 float bottom = mask[y1 * Side + x0] * (1 - fx) + mask[y1 * Side + x1] * fx;
                 float opacity = top * (1 - fy) + bottom * fy;
                 int index = row + x;
-                opacity *= pixels[index * 4 + 3] / 255f;
+                opacity *= pixels[index * 4 + 3] * inv255;
                 alpha[index] = opacity;
                 hasSubject |= opacity >= 0.5f;
             }
@@ -206,62 +278,65 @@ internal static class BackgroundRemover
     // ---- Clean edges ----
 
     // Two-pass foreground estimation (blur fusion, Forte & Pitas, like BiRefNet's refine_foreground):
-    // removes the old background color from semi-transparent pixels. Returns the final BGRA pixels.
+    // removes the old background color from semi-transparent pixels. Updates pixels in place and returns it.
     private static byte[] EstimateForeground(byte[] pixels, float[] alpha, int width, int height,
         CancellationToken cancellationToken)
     {
         long count = alpha.LongLength;
         float[] Plane() => new float[count];
         float[] wideAlpha = Plane(), narrowAlpha = Plane(), scratch = Plane();
-        BoxBlur(alpha, wideAlpha, scratch, width, height, 45);
-        BoxBlur(alpha, narrowAlpha, scratch, width, height, 3);
-        float[] product = Plane(), blurred = Plane(), foreground = Plane(), background = Plane();
-        var output = new byte[count * 4];
+        // Reuse the blur buffers: all neighborhoods must see the same unmodified network mask.
+        BoxBlur(alpha, narrowAlpha, scratch, width, height, 3, cancellationToken);
+        RefineMatte(pixels, alpha, narrowAlpha, wideAlpha, width, height, cancellationToken);
+        (alpha, wideAlpha) = (wideAlpha, alpha);
+        BoxBlur(alpha, wideAlpha, scratch, width, height, 45, cancellationToken);
+        BoxBlur(alpha, narrowAlpha, scratch, width, height, 3, cancellationToken);
+        // BoxBlur writes pass 1 to scratch and pass 2 to target, so product can be blurred in place.
+        float[] product = Plane(), foreground = Plane(), background = Plane();
         const float epsilon = 1e-5f;
-        int edgeStep = Math.Clamp((Math.Max(width, height) + 899) / 900, 1, 4);
+        const float inv255 = 1f / 255f;
+        var parallel = new ParallelOptions { CancellationToken = cancellationToken };
         for (int channel = 0; channel < 3; channel++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Parallel.For(0, height, y =>
+            int offset = channel;
+            Parallel.For(0, height, parallel, y =>
+            {
+                for (long index = (long)y * width, end = index + width; index < end; index++)
+                    product[index] = pixels[index * 4 + offset] * inv255 * alpha[index];
+            });
+            BoxBlur(product, product, scratch, width, height, 45, cancellationToken);
+            Parallel.For(0, height, parallel, y =>
             {
                 for (long index = (long)y * width, end = index + width; index < end; index++)
                 {
-                    product[index] = pixels[index * 4 + channel] / 255f * alpha[index];
+                    foreground[index] = product[index] / (wideAlpha[index] + epsilon);
+                    product[index] = pixels[index * 4 + offset] * inv255 * (1 - alpha[index]);
                 }
             });
-            BoxBlur(product, blurred, scratch, width, height, 45);
-            Parallel.For(0, height, y =>
-            {
-                for (long index = (long)y * width, end = index + width; index < end; index++)
-                {
-                    foreground[index] = blurred[index] / (wideAlpha[index] + epsilon);
-                    product[index] = pixels[index * 4 + channel] / 255f * (1 - alpha[index]);
-                }
-            });
-            BoxBlur(product, blurred, scratch, width, height, 45);
-            Parallel.For(0, height, y =>
+            BoxBlur(product, product, scratch, width, height, 45, cancellationToken);
+            Parallel.For(0, height, parallel, y =>
             {
                 for (long index = (long)y * width, end = index + width; index < end; index++)
                 {
                     float a = alpha[index];
-                    background[index] = blurred[index] / (1 - wideAlpha[index] + epsilon);
-                    foreground[index] = Math.Clamp(foreground[index] + a * (pixels[index * 4 + channel] / 255f - a * foreground[index] - (1 - a) * background[index]), 0, 1);
+                    background[index] = product[index] / (1 - wideAlpha[index] + epsilon);
+                    foreground[index] = Math.Clamp(foreground[index] + a * (pixels[index * 4 + offset] * inv255 - a * foreground[index] - (1 - a) * background[index]), 0, 1);
                     product[index] = foreground[index] * a;
                 }
             });
             // Second, narrow pass: refines the foreground just estimated.
-            BoxBlur(product, blurred, scratch, width, height, 3);
-            Parallel.For(0, height, y =>
+            BoxBlur(product, product, scratch, width, height, 3, cancellationToken);
+            Parallel.For(0, height, parallel, y =>
             {
                 for (long index = (long)y * width, end = index + width; index < end; index++)
                 {
-                    foreground[index] = blurred[index] / (narrowAlpha[index] + epsilon);
+                    foreground[index] = product[index] / (narrowAlpha[index] + epsilon);
                     product[index] = background[index] * (1 - alpha[index]);
                 }
             });
-            BoxBlur(product, blurred, scratch, width, height, 3);
-            int offset = channel;
-            Parallel.For(0, height, y =>
+            BoxBlur(product, product, scratch, width, height, 3, cancellationToken);
+            Parallel.For(0, height, parallel, y =>
             {
                 int row = y * width;
                 for (int x = 0; x < width; x++)
@@ -270,153 +345,135 @@ internal static class BackgroundRemover
                     int pixel = index * 4;
                     float a = alpha[index];
                     byte opacity = ToChannelByte(a);
-                    if (offset == 0)
-                        output[pixel + 3] = opacity;
                     if (opacity == 0)
-                        continue;
-
-                    if (pixels[pixel + 3] == 255 && a >= 0.999f)
-                        output[pixel + offset] = pixels[pixel + offset];
-                    else
+                        pixels[pixel + offset] = 0;
+                    else if (!(pixels[pixel + 3] == 255 && a >= 0.999f))
                     {
-                        float back = blurred[index] / (1 - narrowAlpha[index] + epsilon);
+                        float back = product[index] / (1 - narrowAlpha[index] + epsilon);
                         float value = Math.Clamp(foreground[index] + a *
-                            (pixels[pixel + offset] / 255f - a * foreground[index] - (1 - a) * back), 0, 1);
-                        output[pixel + offset] = ToChannelByte(value);
+                            (pixels[pixel + offset] * inv255 - a * foreground[index] - (1 - a) * back), 0, 1);
+                        pixels[pixel + offset] = ToChannelByte(value);
                     }
-
-                    // The mask may join several strands even when only background is left between them.
-                    bool wideEdge = offset == 2 && a >= 0.95f && wideAlpha[index] is > 0.16f and < 0.92f;
-                    if (offset == 2 && a > 0.075f && pixels[pixel + 3] == 255
-                        && (a < 0.95f || wideEdge || (narrowAlpha[index] < 0.85f && wideAlpha[index] < 0.9f)))
-                        RefineEdgeOpacity(pixels, output, alpha, width, height, x, y, edgeStep, a, wideEdge);
+                    // Write the new alpha only on the final RGB channel so earlier channels still see the original alpha.
+                    if (offset == 2)
+                        pixels[pixel + 3] = opacity;
                 }
             });
         }
-        return output;
+        return pixels;
     }
 
     private static byte ToChannelByte(float value) => (byte)Math.Clamp(value * 255f + 0.5f, 0, 255);
 
-    // The model's alpha can be lowered only if the color is explained by a mix
-    // of certain foreground and background, sampled near the original pixel.
-    private static void RefineEdgeOpacity(byte[] pixels, byte[] output, float[] alpha, int width, int height,
-        int x, int y, int step, float opacity, bool wideEdge)
+    // A strand crossing a contrasting background changes color and opacity together.
+    // Estimate that direction from the local covariance, then project the original pixel
+    // onto it. This can both recover fine strands and clear gaps between them.
+    private static void RefineMatte(byte[] pixels, float[] mask, float[] localMean, float[] result,
+        int width, int height, CancellationToken token)
     {
-        int pixel = (y * width + x) * 4;
-        int foreground = -1, background = -1;
-        int closestForeground = int.MaxValue, closestBackground = int.MaxValue, backgroundMatches = 0;
-        int secondBackground = -1, secondDistance = int.MaxValue;
-        int maxRadius = wideEdge ? Math.Max(24, step * 8) : step * 4;
-        for (int radius = step; radius <= maxRadius; radius *= 2)
+        // Keep the sample count bounded even on very large photos.
+        int stepX = Math.Clamp((width + Side / 2) / Side, 1, 4);
+        int stepY = Math.Clamp((height + Side / 2) / Side, 1, 4);
+        Parallel.For(0, height, new ParallelOptions { CancellationToken = token }, y =>
         {
-            for (int dy = -1; dy <= 1; dy++)
+            for (int x = 0, i = y * width; x < width; x++, i++)
             {
-                int py = y + dy * radius;
-                if ((uint)py >= (uint)height)
+                float a = mask[i];
+                result[i] = a;
+                if (pixels[4 * i + 3] != 255 || localMean[i] is < 0.002f or > 0.998f)
                     continue;
-                for (int dx = -1; dx <= 1; dx++)
+
+                // Favor the neighborhood whose colors best explain the mask. A wider
+                // context can see across several strands where a small window cannot.
+                var small = EstimateOpacity(pixels, mask, width, height, x, y, stepX, stepY);
+                var large = EstimateOpacity(pixels, mask, width, height, x, y, stepX * 3, stepY * 3);
+                // Only clear a gap outright with multiple matching background samples,
+                // a distinct opaque foreground and some uncertainty in the mask.
+                if (large.Gap && a is > 0.5f and < 0.999f)
                 {
-                    int px = x + dx * radius;
-                    if ((dx == 0 && dy == 0) || (uint)px >= (uint)width)
-                        continue;
-                    int sample = py * width + px;
-                    int color = sample * 4;
-                    if (pixels[color + 3] != 255)
-                        continue;
-                    float certainty = alpha[sample];
-                    if (certainty <= 0.035f)
-                    {
-                        int distance = ColorDistanceSquared(pixels, pixel, pixels, color);
-                        if (distance <= 100)
-                            backgroundMatches++;
-                        if (distance < closestBackground)
-                        {
-                            secondDistance = closestBackground;
-                            secondBackground = background;
-                            closestBackground = distance;
-                            background = color;
-                        }
-                        else if (distance < secondDistance)
-                        {
-                            secondDistance = distance;
-                            secondBackground = color;
-                        }
-                    }
-                    else if (certainty >= 0.975f)
-                    {
-                        int distance = ColorDistanceSquared(output, pixel, pixels, color);
-                        if (wideEdge && certainty < 0.995f)
-                            distance += 3 * 255 * 255 + 1;
-                        if (distance < closestForeground)
-                        {
-                            closestForeground = distance;
-                            foreground = color;
-                        }
-                    }
+                    result[i] = 0;
+                    continue;
                 }
+                float blend = Math.Clamp(0.45f + 1.5f * (large.Confidence - small.Confidence), 0, 1);
+                float near = small.Confidence * (1 - blend);
+                float far = large.Confidence * blend;
+                // Preserve firm edges and avoid turning texture into transparent speckles.
+                // Softness is the neighborhood average of a * (1 - a).
+                float trust = Math.Min(1, 0.1f + 16 * Math.Min(a, 1 - a));
+                trust *= Math.Clamp(large.Softness * 13, 0.3f, 1);
+                float gain = trust / Math.Max(0.42f, near + far);
+                result[i] = a + gain * ((small.Alpha - a) * near + (large.Alpha - a) * far);
             }
-
-            if (foreground >= 0 && background >= 0 && (!wideEdge || alpha[foreground / 4] >= 0.995f)
-                && (backgroundMatches >= 2 || (opacity < 0.95f && (!wideEdge || radius >= step * 4))))
-                break;
-        }
-
-        if (background < 0 || foreground < 0)
-            return;
-
-        int b = pixels[foreground] - pixels[background];
-        int g = pixels[foreground + 1] - pixels[background + 1];
-        int r = pixels[foreground + 2] - pixels[background + 2];
-        int contrast = b * b + g * g + r * r;
-        if (contrast < 1600)
-            return;
-
-        int dot = (pixels[pixel] - pixels[background]) * b +
-            (pixels[pixel + 1] - pixels[background + 1]) * g +
-            (pixels[pixel + 2] - pixels[background + 2]) * r;
-        float projected = Math.Clamp((float)dot / contrast, 0, 1);
-        bool exactBackground = backgroundMatches >= 2 && projected <= 0.08f;
-        bool coherentBackground = wideEdge && secondBackground >= 0 && contrast >= 6400 && projected <= 0.58f
-            && ColorDistanceSquared(pixels, background, pixels, secondBackground) <= 300;
-        if (opacity - projected < 0.075f || (opacity >= 0.95f && !exactBackground && !coherentBackground))
-            return;
-
-        float error = closestBackground - 2 * projected * dot + projected * projected * contrast;
-        float tolerance = 180 + 0.008f * contrast;
-        if (error >= tolerance)
-            return;
-
-        float confidence = 1 - error / tolerance;
-        float strength = closestBackground <= 100 && projected <= 0.05f ? 0.99f : 0.8f * confidence;
-        byte refined = ToChannelByte(opacity - (opacity - projected) * strength);
-        if (refined > 3 && coherentBackground && opacity - projected > 0.25f)
-        {
-            // Along with alpha it corrects the gray left in the strand's color.
-            for (int c = 0; c < 3; c++)
-            {
-                float previous = output[pixel + c];
-                output[pixel + c] = (byte)(previous + (pixels[foreground + c] - previous) * strength + 0.5f);
-            }
-        }
-        if (refined <= 3)
-        {
-            output[pixel] = output[pixel + 1] = output[pixel + 2] = 0;
-            refined = 0;
-        }
-        output[pixel + 3] = refined;
+        });
     }
 
-    private static int ColorDistanceSquared(byte[] first, int a, byte[] second, int b)
+    private static (float Alpha, float Confidence, float Softness, bool Gap) EstimateOpacity(byte[] pixels, float[] mask,
+        int width, int height, int x, int y, int stepX, int stepY)
     {
-        int blue = first[a] - second[b], green = first[a + 1] - second[b + 1], red = first[a + 2] - second[b + 2];
-        return blue * blue + green * green + red * red;
+        int i = y * width + x;
+        // Work relative to the center color to avoid cancellation on nearly flat areas.
+        var center = ColorAt(pixels, i);
+        var colorSum = Vector3.Zero;
+        var product = Vector3.Zero;
+        float alphaSum = 0, alphaSquared = 0, colorSquared = 0;
+        float closestSolid = float.MaxValue;
+        int backgroundMatches = 0, count = 0;
+        for (int dy = -3; dy <= 3; dy++)
+        {
+            int py = y + dy * stepY;
+            if ((uint)py >= (uint)height)
+                continue;
+            for (int dx = -3; dx <= 3; dx++)
+            {
+                int px = x + dx * stepX;
+                if ((uint)px >= (uint)width)
+                    continue;
+                int j = py * width + px;
+                if (pixels[4 * j + 3] != 255)
+                    continue;
+                var color = ColorAt(pixels, j) - center;
+                float opacity = mask[j];
+                alphaSum += opacity;
+                alphaSquared += opacity * opacity;
+                colorSum += color;
+                float distance = color.LengthSquared();
+                colorSquared += distance;
+                if (opacity < 0.035f && distance < 100)
+                    backgroundMatches++;
+                if (opacity >= 0.999f)
+                    closestSolid = Math.Min(closestSolid, distance);
+                product += color * opacity;
+                count++;
+            }
+        }
+        float scale = 1f / count;
+        float mean = alphaSum * scale;
+        var colorMean = colorSum * scale;
+        float alphaVar = alphaSquared * scale - mean * mean;
+        float colorVar = colorSquared * scale - colorMean.LengthSquared();
+        var covariance = product * scale - colorMean * mean;
+        float energy = covariance.LengthSquared();
+        // Regularize low contrast and suppress unrelated texture. Flat masks stay intact.
+        bool gap = backgroundMatches >= 3 && closestSolid is > 3600 and < float.MaxValue;
+        if (alphaVar <= 0.0005f || colorVar <= 0)
+            return (0, 0, 0, gap);
+        // Squared correlation, with noise floors for opacity and 8-bit RGB.
+        float confidence = energy / ((alphaVar + 0.0005f) * (colorVar + 160));
+        float projection = Vector3.Dot(colorMean, covariance);
+        float slope = alphaVar / (energy + 85 * alphaVar + 0.01f);
+        float estimate = Math.Clamp(mean - projection * slope, 0, 1);
+        return (estimate, confidence, mean - alphaSquared * scale, gap);
     }
+
+    private static Vector3 ColorAt(byte[] pixels, int i) =>
+        new(pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]);
 
     // Mean over a square of side 2r + 1, in two passes with running sums; at the edges only what exists is averaged.
-    private static void BoxBlur(float[] source, float[] target, float[] scratch, int width, int height, int radius)
+    private static void BoxBlur(float[] source, float[] target, float[] scratch, int width, int height, int radius,
+        CancellationToken cancellationToken)
     {
-        Parallel.For(0, height, y =>
+        var parallel = new ParallelOptions { CancellationToken = cancellationToken };
+        Parallel.For(0, height, parallel, y =>
         {
             long row = (long)y * width;
             double sum = 0;
@@ -433,10 +490,11 @@ internal static class BackgroundRemover
             }
         });
         const int strip = 64;
-        Parallel.For(0, (width + strip - 1) / strip, block =>
+        Parallel.For(0, (width + strip - 1) / strip, parallel, block =>
         {
             int from = block * strip, to = Math.Min(width, from + strip);
-            var sums = new double[to - from];
+            Span<double> sums = stackalloc double[to - from];
+            sums.Clear();
             for (int y = 0; y <= Math.Min(radius, height - 1); y++)
                 for (int x = from; x < to; x++)
                     sums[x - from] += scratch[(long)y * width + x];

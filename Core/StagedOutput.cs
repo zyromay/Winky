@@ -7,6 +7,7 @@ namespace Winky;
 internal sealed class StagedOutput : IDisposable
 {
     private readonly string destination;
+    private bool committed;
     public string Path { get; }
 
     public StagedOutput(string source, string destination, string extension)
@@ -14,8 +15,10 @@ internal sealed class StagedOutput : IDisposable
         this.destination = System.IO.Path.GetFullPath(destination);
         if (string.Equals(this.destination, System.IO.Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase))
             throw new ConversionException("Choose a different name from the original.");
-        Path = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(this.destination)!,
-            $".winky-{Guid.NewGuid():N}.{extension}");
+        string? folder = System.IO.Path.GetDirectoryName(this.destination);
+        if (string.IsNullOrEmpty(folder) || Directory.Exists(this.destination))
+            throw new ConversionException("Choose a valid destination file.");
+        Path = System.IO.Path.Combine(folder, $".winky-{Guid.NewGuid():N}.{extension}");
     }
 
     public long GetSize() => ExternalTools.Weight(Path) is > 0 and long size
@@ -25,10 +28,13 @@ internal sealed class StagedOutput : IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         File.Move(Path, destination, overwrite);
+        committed = true;
     }
 
     public void Dispose()
     {
+        if (committed)
+            return;
         try { File.Delete(Path); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }

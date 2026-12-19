@@ -418,7 +418,8 @@
            </Style.Triggers>
           </Style>
          </Grid.Style>
-         <Border Background="{DynamicResource SourceSurface}" CornerRadius="10" IsHitTestVisible="False"/>
+         <Border Background="{DynamicResource DropGlass}" BorderBrush="{DynamicResource DropEdge}"
+                 BorderThickness="1" CornerRadius="10" IsHitTestVisible="False"/>
          <Border x:Name="CompactDropFill" Background="{DynamicResource Accent}" CornerRadius="10"
                  Opacity="0" IsHitTestVisible="False"/>
          <Border x:Name="CompactDropOutline" BorderBrush="{DynamicResource Accent}" BorderThickness="1.5"
@@ -756,10 +757,15 @@
        <TextBlock Grid.Row="2" Text="Format" VerticalAlignment="Center" Margin="0,0,10,0" Opacity="0.75"/>
        <StackPanel x:Name="UpscaleFormats" Grid.Row="2" Grid.Column="1" Orientation="Horizontal"/>
       </Grid>
-      <!-- Remove background: always a transparent PNG; you only choose whether to keep the whole photo or crop to the subject. -->
-      <StackPanel x:Name="BackgroundRows" Orientation="Horizontal" Margin="4,8,0,0" HorizontalAlignment="Left" Visibility="Collapsed">
-       <TextBlock Text="Crop" Width="92" VerticalAlignment="Center" Opacity="0.75"/>
-       <StackPanel x:Name="CropChoices" Orientation="Horizontal"/>
+      <StackPanel x:Name="BackgroundRows" Margin="4,8,0,0" HorizontalAlignment="Left" Visibility="Collapsed">
+       <StackPanel Orientation="Horizontal">
+        <TextBlock Text="Crop" Width="92" VerticalAlignment="Center" Opacity="0.75"/>
+        <StackPanel x:Name="CropChoices" Orientation="Horizontal"/>
+       </StackPanel>
+       <StackPanel Orientation="Horizontal">
+        <TextBlock Text="Model" Width="92" VerticalAlignment="Center" Opacity="0.75"/>
+        <StackPanel x:Name="CutoutModels" Orientation="Horizontal"/>
+       </StackPanel>
       </StackPanel>
       <DockPanel Margin="4,8,0,0" HorizontalAlignment="Left" Visibility="{Binding Visibility, ElementName=FormatChoices}">
        <TextBlock Text="Format" Width="92" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,6,0,0" Opacity="0.75"/>

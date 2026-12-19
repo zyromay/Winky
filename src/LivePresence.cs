@@ -31,6 +31,7 @@ internal sealed class LivePresence : IDisposable
     private readonly string sessionId = Guid.NewGuid().ToString("N");
     private readonly object pendingLock = new();
     private readonly List<(string Tool, string Kind, int Count)> pending = new();
+    private bool flushScheduled;
     private CancellationTokenSource? active;
     internal static LivePresence? Shared { get; private set; }
     internal bool IsConfigured => service is not null;
@@ -64,7 +65,11 @@ internal sealed class LivePresence : IDisposable
         if (!enabled)
         {
             Dispose();
-            lock (pendingLock) pending.Clear();
+            lock (pendingLock)
+            {
+                pending.Clear();
+                flushScheduled = false;
+            }
             Photos = null;
             Online = null;
             SetStatus("Sharing is off.", "");
@@ -77,45 +82,93 @@ internal sealed class LivePresence : IDisposable
     }
 
     // One processed file. Dropped when sharing is off, so nothing is queued without consent.
+    // Batched briefly so multi-file exports coalesce into single POST /events calls.
     internal static void Record(string tool, string kind)
     {
         var shared = Shared;
-        if (shared?.active is not { } token || shared.service is null)
+        if (shared?.active is not { } cts || shared.service is null)
             return;
-        _ = shared.SendAsync(new[] { (tool, kind, 1) }, token.Token);
+        var token = cts.Token;
+        if (token.IsCancellationRequested)
+            return;
+        bool schedule = false;
+        lock (shared.pendingLock)
+        {
+            shared.EnqueueLocked((tool, kind, 1));
+            if (!shared.flushScheduled)
+            {
+                shared.flushScheduled = true;
+                schedule = true;
+            }
+        }
+        if (schedule)
+            _ = shared.FlushSoonAsync(token);
     }
 
-    private async Task SendAsync(IEnumerable<(string Tool, string Kind, int Count)> events, CancellationToken token)
+    private async Task FlushSoonAsync(CancellationToken token)
     {
-        foreach (var item in events)
+        try
         {
+            await Task.Delay(TimeSpan.FromMilliseconds(1500), token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            lock (pendingLock) flushScheduled = false;
+            return;
+        }
+
+        (string Tool, string Kind, int Count)[] batch;
+        lock (pendingLock)
+        {
+            flushScheduled = false;
+            if (token.IsCancellationRequested || pending.Count == 0)
+                return;
+            batch = pending.ToArray();
+            pending.Clear();
+        }
+        await SendAsync(batch, token).ConfigureAwait(false);
+    }
+
+    private async Task SendAsync((string Tool, string Kind, int Count)[] events, CancellationToken token)
+    {
+        for (int index = 0; index < events.Length; index++)
+        {
+            if (token.IsCancellationRequested)
+                return;
+            var item = events[index];
             bool sent = false;
             try
             {
                 string json = JsonSerializer.Serialize(new { tool = item.Tool, kind = item.Kind, count = item.Count });
                 using var content = new StringContent(json, Encoding.UTF8, "application/json");
-                using var response = await Http.PostAsync(new Uri(service!, "events"), content, token);
+                using var response = await Http.PostAsync(new Uri(service!, "events"), content, token).ConfigureAwait(false);
                 sent = response.IsSuccessStatusCode || (int)response.StatusCode == 400; // 400: never retry a refused event
             }
             catch (HttpRequestException) { }
             catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
             catch (OperationCanceledException) { return; }
             if (!sent)
-                Requeue(item);
+            {
+                if (!token.IsCancellationRequested)
+                {
+                    // Stop hammering an unreachable server: requeue this and all remaining items for the next heartbeat.
+                    lock (pendingLock)
+                        for (int rest = index; rest < events.Length; rest++)
+                            EnqueueLocked(events[rest]);
+                }
+                return;
+            }
         }
     }
 
-    // A failed event waits for the next heartbeat, merged with others of the same kind and bounded in size.
-    private void Requeue((string Tool, string Kind, int Count) item)
+    // A failed or batched event merges with others of the same kind (up to 50 per payload) and is bounded in size.
+    private void EnqueueLocked((string Tool, string Kind, int Count) item)
     {
-        lock (pendingLock)
-        {
-            int index = pending.FindIndex(p => p.Tool == item.Tool && p.Kind == item.Kind && p.Count + item.Count <= 50);
-            if (index >= 0)
-                pending[index] = (item.Tool, item.Kind, pending[index].Count + item.Count);
-            else if (pending.Count < MaxPending)
-                pending.Add(item);
-        }
+        int index = pending.FindIndex(p => p.Tool == item.Tool && p.Kind == item.Kind && p.Count + item.Count <= 50);
+        if (index >= 0)
+            pending[index] = (item.Tool, item.Kind, pending[index].Count + item.Count);
+        else if (pending.Count < MaxPending)
+            pending.Add(item);
     }
 
     private async Task RefreshAsync(CancellationToken token)
@@ -131,6 +184,7 @@ internal sealed class LivePresence : IDisposable
                 try
                 {
                     using var response = await Http.PutAsync(session, null, token);
+                    token.ThrowIfCancellationRequested();
                     if (response.IsSuccessStatusCode &&
                         int.TryParse(await response.Content.ReadAsStringAsync(token), NumberStyles.None,
                             CultureInfo.InvariantCulture, out int count) && count > 0)
@@ -138,16 +192,24 @@ internal sealed class LivePresence : IDisposable
                         status = OnlineText(count);
                         online = count;
                     }
+                    token.ThrowIfCancellationRequested();
 
-                    (string, string, int)[] retry;
-                    lock (pendingLock) { retry = pending.ToArray(); pending.Clear(); }
-                    if (retry.Length > 0)
-                        await SendAsync(retry, token);
+                    if (online is not null)
+                    {
+                        (string, string, int)[] retry;
+                        lock (pendingLock) { retry = pending.ToArray(); pending.Clear(); }
+                        if (retry.Length > 0)
+                            await SendAsync(retry, token);
+                        token.ThrowIfCancellationRequested();
+                    }
 
                     using var stats = await Http.GetAsync(new Uri(service!, "stats"), token);
+                    token.ThrowIfCancellationRequested();
                     if (stats.IsSuccessStatusCode)
                     {
-                        using var json = JsonDocument.Parse(await stats.Content.ReadAsStringAsync(token));
+                        string statsBody = await stats.Content.ReadAsStringAsync(token);
+                        token.ThrowIfCancellationRequested();
+                        using var json = JsonDocument.Parse(statsBody);
                         long photos = json.RootElement.GetProperty("photos").GetInt64();
                         processed = photos == 1 ? "1 photo processed with Winky" : $"{photos:N0} photos processed with Winky";
                         var by = json.RootElement.GetProperty("photosBy");

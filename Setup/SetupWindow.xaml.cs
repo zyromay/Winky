@@ -33,8 +33,10 @@ public partial class SetupWindow : Window
     private OpeningShortcut savedShortcut = OpeningShortcut.Default;
     private bool shortcutUsable = true;
     private bool installing;
+    private bool canceling;
     private readonly CancellationTokenSource cancel = new();
     private readonly System.Windows.Threading.DispatcherTimer tourTimer = new() { Interval = TimeSpan.FromSeconds(6) };
+    private readonly BitmapSource[] tourImages = new BitmapSource[Tour.Length];
     private int tourIndex;
     private List<string> toolFailures = new();
     private readonly string folder = Installer.InstallFolder;
@@ -51,9 +53,11 @@ public partial class SetupWindow : Window
         // The Photoshop option only appears where Photoshop is installed; ticked unless the user turned it off before.
         PhotoshopOption.Visibility = Installer.PhotoshopInstalled ? Visibility.Visible : Visibility.Collapsed;
         PhotoshopOption.IsChecked = Installer.PhotoshopInstalled && Installer.PluginWanted;
-        if (Installer.SavedShortcut() is { } saved && new OpeningShortcut(saved.Modifiers, saved.Key) is { IsValid: true } previous)
+        if (Installer.SavedShortcut() is { } saved && new OpeningShortcut(saved.Modifiers, saved.Key, saved.AltGr) is { IsValid: true } previous)
             shortcut = savedShortcut = previous;
-        if (File.Exists(Path.Combine(folder, "ffmpeg.exe")) && File.Exists(Path.Combine(folder, "yt-dlp.exe")))
+        if (File.Exists(Path.Combine(folder, "ffmpeg.exe"))
+            && File.Exists(Path.Combine(folder, "ffprobe.exe"))
+            && File.Exists(Path.Combine(folder, "yt-dlp.exe")))
         {
             ToolsOption.IsChecked = false;
             ToolsNote.Text = "Already installed. Tick to download the latest versions.";
@@ -62,10 +66,24 @@ public partial class SetupWindow : Window
         SourceInitialized += (_, _) => DarkTitleBar();
         Closing += (_, e) =>
         {
-            if (installing && MessageBox.Show(this, "Stop installing Winky?", "Winky Setup", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
-                e.Cancel = true;
-            else
-                cancel.Cancel();
+            if (!installing)
+                return;
+            e.Cancel = true;
+            if (canceling)
+                return;
+            if (MessageBox.Show(this, "Stop installing Winky?", "Winky Setup", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+                return;
+            if (!installing)
+                return; // finished while the prompt was open
+            canceling = true;
+            CancelButton.IsEnabled = false;
+            InstallStatus.Text = "Canceling…";
+            cancel.Cancel();
+        };
+        Closed += (_, _) =>
+        {
+            tourTimer.Stop();
+            cancel.Dispose();
         };
         ShowPage(Page.Welcome);
         RenderShortcut();
@@ -99,7 +117,7 @@ public partial class SetupWindow : Window
         };
         NextButton.IsEnabled = next != Page.Install && (next != Page.Shortcut || shortcutUsable);
         if (next == Page.Shortcut)
-            Dispatcher.BeginInvoke(new Action(() => ShortcutBox.Focus()), System.Windows.Threading.DispatcherPriority.Input);
+            Dispatcher.BeginInvoke(new Action(() => NextButton.Focus()), System.Windows.Threading.DispatcherPriority.Input);
         if (next == Page.Install)
         {
             ShowTour(0);
@@ -160,10 +178,15 @@ public partial class SetupWindow : Window
         if (key is Key.Tab or Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
             return; // Tab and Enter stay for moving around and confirming
         e.Handled = true;
-        if (ShortcutProbe.IsModifierKey(key))
+        if (e.IsRepeat || ShortcutProbe.IsModifierKey(key))
             return;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Windows))
+        {
+            SetStatus("The Windows key can't be used. Try Ctrl, Shift or Alt.", "Bad");
+            return;
+        }
         uint modifiers = ShortcutProbe.ModifiersFrom(Keyboard.Modifiers);
-        var candidate = new OpeningShortcut(modifiers, (uint)KeyInterop.VirtualKeyFromKey(key));
+        var candidate = OpeningShortcut.Capture(key, Keyboard.Modifiers, Keyboard.IsKeyDown(Key.RightAlt));
         if (!candidate.IsValid)
         {
             SetStatus(modifiers == 0 ? "Add Ctrl, Shift or Alt to the key." : "This key can't be used. Try a letter, number, Space or a function key.", "Bad");
@@ -171,6 +194,9 @@ public partial class SetupWindow : Window
         }
         shortcut = candidate;
         RenderShortcut();
+        // One combination per capture. Further typing must not replace the choice.
+        if (shortcutUsable)
+            NextButton.Focus();
     }
 
     private void DefaultShortcut(object sender, RoutedEventArgs e)
@@ -183,7 +209,7 @@ public partial class SetupWindow : Window
     {
         RenderKeys(KeyCaps, shortcut);
         // The shortcut already used by a running Winky shows as taken: that's fine here.
-        bool ownedByWinky = shortcut == savedShortcut && Installer.IsWinkyRunning();
+        bool ownedByWinky = shortcut.SameBinding(savedShortcut) && Installer.IsWinkyRunning();
         shortcutUsable = ownedByWinky || ShortcutProbe.IsFree(shortcut.Modifiers, shortcut.VirtualKey);
         if (ownedByWinky)
             SetStatus("✓  Available · Winky is using it right now", "Good");
@@ -231,16 +257,27 @@ public partial class SetupWindow : Window
         {
             SetProgress("Closing Winky", 0);
             await Task.Run(() => Installer.CloseWinky());
-            double extractShare = tools ? .3 : .9;
-            var extract = new Progress<double>(part => SetProgress("Copying Winky", part * extractShare));
+            double extractShare = tools ? .3 : (photoshop ? .9 : .95);
+            bool extracting = true;
+            var extract = new Progress<double>(part => { if (extracting) SetProgress("Copying Winky", part * extractShare); });
             await Task.Run(() => Installer.Extract(folder, extract, cancel.Token));
+            extracting = false;
+            cancel.Token.ThrowIfCancellationRequested();
             SetProgress("Adding Winky to the Start menu", extractShare);
             await Task.Run(() => Installer.Register(folder, startup, desktop));
             if (tools)
             {
-                var download = new Progress<Installer.ToolProgress>(step => SetProgress(step.Text, extractShare + step.Fraction * (1 - extractShare)));
+                double toolsEnd = photoshop ? .96 : 1.0;
+                bool downloading = true;
+                var download = new Progress<Installer.ToolProgress>(step =>
+                {
+                    if (downloading)
+                        SetProgress(step.Text, extractShare + step.Fraction * (toolsEnd - extractShare));
+                });
                 toolFailures = await Installer.InstallVideoTools(folder, download, cancel.Token);
+                downloading = false;
             }
+            cancel.Token.ThrowIfCancellationRequested();
             bool pluginFailed = false;
             if (PhotoshopOption.Visibility == Visibility.Visible)
                 Installer.PluginWanted = photoshop;
@@ -251,7 +288,8 @@ public partial class SetupWindow : Window
                 {
                     await Task.Run(() => Installer.InstallPhotoshopPlugin(folder));
                 }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+                    or ArgumentException or System.Xml.XmlException)
                 {
                     Installer.Log(error);
                     pluginFailed = true;
@@ -306,7 +344,13 @@ public partial class SetupWindow : Window
     {
         tourIndex = (index % Tour.Length + Tour.Length) % Tour.Length;
         var (image, title, text) = Tour[tourIndex];
-        TourImage.Source = new BitmapImage(new Uri($"pack://application:,,,/Winky-Setup;component/Assets/{image}"));
+        if (tourImages[tourIndex] is null)
+        {
+            var bitmap = new BitmapImage(new Uri($"pack://application:,,,/Winky-Setup;component/Assets/{image}"));
+            bitmap.Freeze();
+            tourImages[tourIndex] = bitmap;
+        }
+        TourImage.Source = tourImages[tourIndex];
         TourTitle.Text = $"{tourIndex + 1}/{Tour.Length}  ·  {title}";
         TourText.Text = text;
         if (SystemParameters.ClientAreaAnimation)
@@ -322,8 +366,8 @@ public partial class SetupWindow : Window
         {
             try
             {
-                string args = $"--shortcut={shortcut.Modifiers},{shortcut.VirtualKey}" + (TourOption.IsChecked == true ? " --tutorial" : "");
-                Process.Start(new ProcessStartInfo(Path.Combine(folder, Installer.AppExe), args) { WorkingDirectory = folder, UseShellExecute = false });
+                string args = $"--shortcut={shortcut.Modifiers},{shortcut.VirtualKey}" + (shortcut.AltGr ? ",altgr" : "") + (TourOption.IsChecked == true ? " --tutorial" : "");
+                Process.Start(new ProcessStartInfo(Path.Combine(folder, Installer.AppExe), args) { WorkingDirectory = folder, UseShellExecute = false })?.Dispose();
             }
             catch (Exception error) when (error is System.ComponentModel.Win32Exception or FileNotFoundException)
             {

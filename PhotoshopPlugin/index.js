@@ -40,17 +40,31 @@ function setProgress(value, text) {
         ui.step.textContent = text;
 }
 
+let lastUiState = null;
+
 function refreshUi() {
-    ui.dot.className = winkyRunning ? "dot on" : bridge ? "dot wait" : "dot";
-    ui.connection.textContent = winkyRunning ? "Winky connected" : "Start Winky";
+    const dotClass = winkyRunning ? "dot on" : bridge ? "dot wait" : "dot";
+    const connectionText = winkyRunning ? "Winky connected" : "Start Winky";
 
     const document = activeDocument();
     const layers = document ? document.activeLayers : [];
-    ui.layer.textContent = !document ? "No document open"
+    const layerText = !document ? "No document open"
         : layers.length === 1 ? layers[0].name
         : layers.length === 0 ? "No layer selected" : `${layers.length} layers selected`;
-    ui.remove.disabled = busy || !winkyRunning || !document || layers.length !== 1;
-    ui.add.disabled = busy || !latest;
+    const removeDisabled = busy || !winkyRunning || !document || layers.length !== 1;
+    const addDisabled = busy || !latest;
+
+    if (lastUiState && lastUiState.dotClass === dotClass && lastUiState.connectionText === connectionText
+        && lastUiState.layerText === layerText && lastUiState.removeDisabled === removeDisabled
+        && lastUiState.addDisabled === addDisabled)
+        return;
+    lastUiState = { dotClass, connectionText, layerText, removeDisabled, addDisabled };
+
+    ui.dot.className = dotClass;
+    ui.connection.textContent = connectionText;
+    ui.layer.textContent = layerText;
+    ui.remove.disabled = removeDisabled;
+    ui.add.disabled = addDisabled;
 }
 
 function activeDocument() {
@@ -253,26 +267,32 @@ async function removeBackground() {
 
     busy = true;
     const id = newId();
-    job = { id, documentId: document.id, layerId: layer.id, cancelled: false, started: Date.now() };
+    const current = { id, documentId: document.id, layerId: layer.id, cancelled: false, started: Date.now() };
+    job = current;
     say("");
     setProgress(0.04, "Reading the layer…");
     refreshUi();
+    let staged = null;
     try {
         let size;
         await core.executeAsModal(async () => {
             const image = await imaging.getPixels({
-                documentID: job.documentId,
-                layerID: job.layerId,
+                documentID: current.documentId,
+                layerID: current.layerId,
                 colorSpace: "RGB",
                 colorProfile: "sRGB IEC61966-2.1",
                 componentSize: 8,
                 applyAlpha: false
             });
             try {
+                if (current.cancelled || job !== current)
+                    return;
                 const { width, height, components } = image.imageData;
                 if (width * height > maxPixels)
                     throw new Error("This layer is too large (over 50 MP).");
                 const data = await image.imageData.getData({ chunky: true });
+                if (current.cancelled || job !== current)
+                    return;
                 const buffer = new ArrayBuffer(16 + data.byteLength);
                 const header = new DataView(buffer);
                 "WKYR".split("").forEach((letter, i) => header.setUint8(i, letter.charCodeAt(0)));
@@ -281,18 +301,36 @@ async function removeBackground() {
                 header.setUint32(12, components, true);
                 new Uint8Array(buffer, 16).set(data);
                 size = { width, height, left: image.sourceBounds.left, top: image.sourceBounds.top };
-                const staged = await bridge.createFile(`cutout-${id}.tmp`, { overwrite: true });
+                staged = await bridge.createFile(`cutout-${id}.tmp`, { overwrite: true });
                 await staged.write(buffer, { format: storage.formats.binary });
+                if (current.cancelled || job !== current) {
+                    try { await staged.delete(); } catch (_) { }
+                    staged = null;
+                    return;
+                }
                 await bridge.renameEntry(staged, `cutout-${id}.raw`);
+                staged = null;
             } finally {
                 image.imageData.dispose();
             }
         }, { commandName: "Read layer for Winky" });
-        job.size = size;
+        if (current.cancelled || job !== current) {
+            try { await (await bridge.getEntry(`cutout-${id}.raw`)).delete(); } catch (_) { }
+            if (job === current)
+                finishJob("Cancelled.");
+            return;
+        }
+        current.size = size;
         setProgress(0.12, "Sending the layer to Winky…");
     } catch (error) {
         console.error(error);
-        finishJob(/empty|bounds/i.test(String(error?.message)) ? "This layer is empty." : error?.message || "Couldn't read the layer.", "error");
+        if (staged) {
+            try { await staged.delete(); } catch (_) { }
+        }
+        if (job === current)
+            finishJob(current.cancelled ? "Cancelled."
+                : /empty|bounds/i.test(String(error?.message)) ? "This layer is empty." : error?.message || "Couldn't read the layer.",
+                current.cancelled ? undefined : "error");
     }
 }
 
@@ -304,14 +342,16 @@ async function checkJob() {
 
     const failure = await entry(`cutout-${id}.error`);
     if (failure) {
-        const text = await failure.read();
-        await failure.delete();
+        let text = "";
+        try { text = await failure.read(); } catch (_) { return; }
+        try { await failure.delete(); } catch (_) { }
         return finishJob(job.cancelled ? "" : text || "Background removal failed.", "error");
     }
     const maskFile = await entry(`cutout-${id}.mask`);
     if (maskFile) {
-        const buffer = await maskFile.read({ format: storage.formats.binary });
-        await maskFile.delete();
+        let buffer;
+        try { buffer = await maskFile.read({ format: storage.formats.binary }); } catch (_) { return; }
+        try { await maskFile.delete(); } catch (_) { }
         if (job.cancelled)
             return finishJob("");
         try {
@@ -324,22 +364,33 @@ async function checkJob() {
         }
         return;
     }
+
+    const waiting = Date.now() - job.started;
+    if (waiting > 180000) {
+        try { await (await bridge.getEntry(`cutout-${id}.status`)).delete(); } catch (_) { }
+        return finishJob("Winky is taking too long. Try again.", "error");
+    }
     const status = await entry(`cutout-${id}.status`);
     if (status) {
-        const text = (await status.read()).trim();
-        const [value, label] = stepProgress[text] || [null, text];
-        if (value !== null)
-            setProgress(value, label);
+        if (!winkyRunning && waiting > 10000) {
+            try { await status.delete(); } catch (_) { }
+            return finishJob("Winky stopped responding. Start Winky and try again.", "error");
+        }
+        if (!job.cancelled) {
+            try {
+                const text = (await status.read()).trim();
+                const [value, label] = stepProgress[text] || [null, text];
+                if (value !== null)
+                    setProgress(value, label);
+            } catch (_) { }
+        }
         return;
     }
     // Not picked up: Winky is closed or busy with another job.
-    const waiting = Date.now() - job.started;
     if (await entry(`cutout-${id}.raw`) && waiting > 15000) {
         try { await (await bridge.getEntry(`cutout-${id}.raw`)).delete(); } catch (_) { }
         return finishJob("Winky didn't answer. Make sure it's running and try again.", "error");
     }
-    if (waiting > 180000)
-        finishJob("Winky is taking too long. Try again.", "error");
 }
 
 async function applyMask(mask) {
@@ -360,13 +411,17 @@ async function applyMask(mask) {
         try {
             if (layer.isBackgroundLayer) {
                 // A background layer can't have a mask: turn it into a normal layer first, as Photoshop does.
+                const beforeIds = new Set(Array.from(document.layers, item => item.id));
                 await action.batchPlay([{
                     _obj: "set",
                     _target: [{ _ref: "layer", _property: "background" }],
                     to: { _obj: "layer", opacity: { _unit: "percentUnit", _value: 100 }, mode: { _enum: "blendMode", _value: "normal" } },
                     _options: { dialogOptions: "dontDisplay" }
                 }], {});
-                layer = document.activeLayers[0];
+                layer = Array.from(document.layers).find(item => !beforeIds.has(item.id))
+                    || document.layers[document.layers.length - 1];
+                if (!layer)
+                    throw new Error("Could not convert the background layer.");
             }
             maskData = await maskImage(mask);
             await imaging.putLayerMask({
@@ -430,20 +485,25 @@ function ago(time) {
 
 async function checkLatest() {
     let file;
-    try { file = await bridge.getEntry(latestFile); } catch (_) { return; }
-    const stamp = (await file.getMetadata()).dateModified.getTime();
+    let stamp;
+    try {
+        file = await bridge.getEntry(latestFile);
+        stamp = (await file.getMetadata()).dateModified.getTime();
+    } catch (_) { return; }
     if (stamp !== latestStamp) {
-        latestStamp = stamp;
         try {
             const data = JSON.parse(await file.read());
             if (!transferPath.test(data.transfer))
                 return;
-            latest = data;
-            ui.latestName.textContent = baseName(data.name);
+            let previewSrc = "";
             try {
                 const preview = await (await bridge.getEntry(previewFile)).read({ format: storage.formats.binary });
-                ui.thumb.src = "data:image/png;base64," + toBase64(new Uint8Array(preview));
+                previewSrc = "data:image/png;base64," + toBase64(new Uint8Array(preview));
             } catch (_) { }
+            latest = data;
+            latestStamp = stamp;
+            ui.latestName.textContent = baseName(data.name);
+            ui.thumb.src = previewSrc;
             ui.latest.className = "";
             ui.empty.className = "empty hidden";
         } catch (error) { console.error(error); }

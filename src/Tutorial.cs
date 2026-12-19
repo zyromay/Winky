@@ -26,6 +26,10 @@ internal sealed class Tutorial
     private readonly Button primary = new(), skip = new();
     private int index = -1;
     private bool hiddenOnShortcutStep;
+    private bool stopped;
+    private Rect lastPalette;
+    private Size lastScreen;
+    private int lastMeasuredStep = -1;
 
     internal event Action? Finished;
 
@@ -54,6 +58,9 @@ internal sealed class Tutorial
 
     internal void Stop()
     {
+        if (stopped)
+            return;
+        stopped = true;
         overlay.TutorialMoment -= OnMoment;
         overlay.LayoutUpdated -= Place;
         overlay.CoachHost.Children.Remove(card);
@@ -180,11 +187,13 @@ internal sealed class Tutorial
             card.RenderTransform = shift;
             shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
         }
-        card.Dispatcher.BeginInvoke(() => primary.Focus(), System.Windows.Threading.DispatcherPriority.Input);
+        card.Dispatcher.BeginInvoke(() => { if (!stopped) primary.Focus(); }, System.Windows.Threading.DispatcherPriority.Input);
     }
 
     private void Primary()
     {
+        if (stopped)
+            return;
         if (index == 2 && !overlay.HasFiles)
         {
             if (SamplePhoto() is string sample)
@@ -198,6 +207,8 @@ internal sealed class Tutorial
 
     private void Next()
     {
+        if (stopped)
+            return;
         if (index >= steps.Length - 1)
             Stop();
         else
@@ -206,6 +217,8 @@ internal sealed class Tutorial
 
     private void OnMoment(TutorialMoment moment)
     {
+        if (stopped)
+            return;
         if (index == 1)
         {
             if (moment == TutorialMoment.Hidden)
@@ -217,7 +230,14 @@ internal sealed class Tutorial
         if (moment == TutorialMoment.Shown)
             return;
         if (steps[index].AdvanceOn == moment)
-            card.Dispatcher.BeginInvoke(Next, System.Windows.Threading.DispatcherPriority.Background);
+        {
+            int expected = index;
+            card.Dispatcher.BeginInvoke(() =>
+            {
+                if (!stopped && index == expected)
+                    Next();
+            }, System.Windows.Threading.DispatcherPriority.Background);
+        }
     }
 
     // The sample photo (Baita Segantini, CC0) is copied to temp, so results don't end up in the program folder.
@@ -243,10 +263,18 @@ internal sealed class Tutorial
     // The bubble sits to the right of the palette (or the left if there's no room), aligned with its top edge.
     private void Place(object? sender, EventArgs e)
     {
-        if (overlay.PaletteBounds() is not Rect palette)
+        if (stopped || overlay.PaletteBounds() is not Rect palette)
             return;
         var screen = overlay.BackdropSize;
-        card.Measure(new Size(card.Width, double.PositiveInfinity));
+        if (lastMeasuredStep == index && palette == lastPalette && screen == lastScreen)
+            return;
+        if (lastMeasuredStep != index || card.DesiredSize.Height <= 0)
+        {
+            card.Measure(new Size(card.Width, double.PositiveInfinity));
+            lastMeasuredStep = index;
+        }
+        lastPalette = palette;
+        lastScreen = screen;
         double width = card.Width, height = card.DesiredSize.Height, gap = 14;
         double x = palette.Right + gap;
         if (x + width > screen.Width - 8)

@@ -37,23 +37,44 @@ internal static class Installer
 
     internal static bool HasPayload => Assembly.GetExecutingAssembly().GetManifestResourceNames().Contains("app.zip");
 
-    internal static bool IsWinkyRunning() => Process.GetProcessesByName(ProcessName).Length > 0;
+    private static bool AnyProcessRunning(string name)
+    {
+        var processes = Process.GetProcessesByName(name);
+        try { return processes.Length > 0; }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
 
-    // onlyIn: closes only the Winky started from that folder (uninstalling doesn't touch other copies).
+    internal static bool IsWinkyRunning() => AnyProcessRunning(ProcessName);
+
+    // onlyIn: closes only processes started from that folder (uninstalling doesn't touch other copies).
     internal static void CloseWinky(string onlyIn = null)
     {
-        foreach (var process in Process.GetProcessesByName(ProcessName))
+        string folderPrefix = onlyIn is null ? null : Path.GetFullPath(onlyIn).TrimEnd('\\') + "\\";
+        string installPrefix = Path.GetFullPath(InstallFolder).TrimEnd('\\') + "\\";
+        foreach (string name in new[] { ProcessName, "ffmpeg", "ffprobe", "yt-dlp" })
         {
-            try
+            foreach (var process in Process.GetProcessesByName(name))
             {
-                if (onlyIn is not null && !(process.MainModule?.FileName ?? "").StartsWith(
-                        Path.GetFullPath(onlyIn).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                process.Kill();
-                process.WaitForExit(8000);
+                try
+                {
+                    string exe = process.MainModule?.FileName ?? "";
+                    if (name == ProcessName)
+                    {
+                        if (folderPrefix is not null && !exe.StartsWith(folderPrefix, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                    }
+                    else
+                    {
+                        string requiredPrefix = folderPrefix ?? installPrefix;
+                        if (!exe.StartsWith(requiredPrefix, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                    }
+                    process.Kill();
+                    process.WaitForExit(8000);
+                }
+                catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                finally { process.Dispose(); }
             }
-            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-            finally { process.Dispose(); }
         }
     }
 
@@ -85,10 +106,11 @@ internal static class Installer
                     entry.ExtractToFile(path, overwrite: true);
                     break;
                 }
-                catch (IOException) when (attempt < 5)
+                catch (Exception error) when ((error is IOException or UnauthorizedAccessException) && attempt < 6)
                 {
-                    // A file still locked by a Winky that just closed: retry shortly.
-                    Thread.Sleep(400);
+                    // A file still locked by a Winky that just closed or antivirus: retry shortly while honoring cancel.
+                    if (cancel.WaitHandle.WaitOne(400))
+                        cancel.ThrowIfCancellationRequested();
                 }
             }
             done += entry.Length;
@@ -109,6 +131,27 @@ internal static class Installer
                 }
     }
 
+    private const string ProtocolKey = @"Software\Classes\winky";
+    private const string OpenCommand = @"shell\open\command";
+    private static string ProtocolCommand(string folder) =>
+        $"\"{Path.Combine(folder, AppExe)}\" --youtube \"%1\"";
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll")]
+    private static extern void SHChangeNotify(uint eventId, uint flags, IntPtr item1, IntPtr item2);
+
+    private static void RegisterProtocol(string folder)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(ProtocolKey);
+        using var previous = key.OpenSubKey(OpenCommand);
+        if (previous != null && !string.Equals(previous.GetValue("") as string, ProtocolCommand(folder), StringComparison.OrdinalIgnoreCase))
+            return;
+        key.SetValue("", "URL:Winky");
+        key.SetValue("URL Protocol", "");
+        using var command = key.CreateSubKey(OpenCommand);
+        command.SetValue("", ProtocolCommand(folder));
+        SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED
+    }
+
     internal static void Register(string folder, bool startWithWindows, bool desktopIcon)
     {
         string exe = Path.Combine(folder, AppExe);
@@ -120,6 +163,7 @@ internal static class Installer
                 run.DeleteValue("Winky", throwOnMissingValue: false);
         }
 
+        RegisterProtocol(folder);
         CreateLink(StartMenuLink, exe, folder);
         if (desktopIcon)
             CreateLink(DesktopLink, exe, folder);
@@ -141,9 +185,10 @@ internal static class Installer
         uninstall.SetValue("EstimatedSize", (int)Math.Min(int.MaxValue, sizeKb), RegistryValueKind.DWord);
     }
 
-    // Quiet update: autostart, shortcuts and icons stay as the user left them; only the version shown in Windows changes.
+    // Quiet update: autostart, shortcuts and icons stay as the user left them; refresh the browser protocol and installed version.
     internal static void RefreshVersion(string folder)
     {
+        RegisterProtocol(folder);
         long sizeKb = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Sum(file => new FileInfo(file).Length) / 1024;
         using var uninstall = Registry.CurrentUser.CreateSubKey(UninstallKey);
         uninstall.SetValue("DisplayVersion", Version);
@@ -153,19 +198,34 @@ internal static class Installer
     private static void CreateLink(string link, string target, string folder)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(link)!);
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
-        dynamic shortcut = shell.CreateShortcut(link);
-        shortcut.TargetPath = target;
-        shortcut.WorkingDirectory = folder;
-        shortcut.IconLocation = target + ",0";
-        shortcut.Description = "Photo and video tools, one shortcut away";
-        shortcut.Save();
+        Type shellType = Type.GetTypeFromProgID("WScript.Shell")
+            ?? throw new InvalidOperationException("Windows Script Host is unavailable.");
+        dynamic shell = Activator.CreateInstance(shellType)!;
+        dynamic shortcut = null;
+        try
+        {
+            shortcut = shell.CreateShortcut(link);
+            shortcut.TargetPath = target;
+            shortcut.WorkingDirectory = folder;
+            shortcut.IconLocation = target + ",0";
+            shortcut.Description = "Photo and video tools, one shortcut away";
+            shortcut.Save();
+        }
+        finally
+        {
+            if (shortcut is not null)
+                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);
+            System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+        }
     }
 
     internal static void Unregister(string folder)
     {
         using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true))
             run?.DeleteValue("Winky", throwOnMissingValue: false);
+        using (var command = Registry.CurrentUser.OpenSubKey(ProtocolKey + "\\" + OpenCommand))
+            if (string.Equals(command?.GetValue("") as string, ProtocolCommand(folder), StringComparison.OrdinalIgnoreCase))
+                Registry.CurrentUser.DeleteSubKeyTree(ProtocolKey, throwOnMissingSubKey: false);
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, throwOnMissingSubKey: false);
         foreach (string link in new[] { StartMenuLink, DesktopLink })
             if (File.Exists(link))
@@ -200,41 +260,46 @@ internal static class Installer
         {
             try
             {
-                string expected = FirstHash(await http.GetStringAsync(FfmpegZip + ".sha256"));
+                string expected = FirstHash(await GetString(http, FfmpegZip + ".sha256", cancel));
                 string zipPath = Path.Combine(temp, "ffmpeg.zip");
                 await Download(http, FfmpegZip, zipPath, "Downloading FFmpeg", 0, .85, progress, cancel);
+                cancel.ThrowIfCancellationRequested();
                 Verify(zipPath, expected);
                 progress.Report(new ToolProgress("Unpacking FFmpeg", .87));
                 using var zip = ZipFile.OpenRead(zipPath);
                 foreach (string name in new[] { "ffmpeg.exe", "ffprobe.exe" })
                 {
+                    cancel.ThrowIfCancellationRequested();
                     var entry = zip.Entries.FirstOrDefault(item => item.FullName.EndsWith("/bin/" + name, StringComparison.OrdinalIgnoreCase))
                         ?? throw new IOException(name + " not found in the FFmpeg package.");
                     entry.ExtractToFile(Path.Combine(folder, name), overwrite: true);
                 }
             }
-            catch (Exception error) when (error is not OperationCanceledException || !cancel.IsCancellationRequested)
+            catch (Exception error) when (error is not OperationCanceledException && !cancel.IsCancellationRequested)
             {
                 Log(error);
                 failed.Add("FFmpeg");
             }
+            cancel.ThrowIfCancellationRequested();
 
             try
             {
-                string sums = await http.GetStringAsync(YtDlpSums);
+                string sums = await GetString(http, YtDlpSums, cancel);
                 var line = Regex.Match(sums, @"^([0-9a-fA-F]{64})\s+\*?yt-dlp\.exe\s*$", RegexOptions.Multiline);
                 if (!line.Success)
                     throw new IOException("No checksum for yt-dlp.exe.");
                 string target = Path.Combine(temp, "yt-dlp.exe");
                 await Download(http, YtDlp, target, "Downloading yt-dlp", .9, .1, progress, cancel);
+                cancel.ThrowIfCancellationRequested();
                 Verify(target, line.Groups[1].Value);
                 File.Copy(target, Path.Combine(folder, "yt-dlp.exe"), overwrite: true);
             }
-            catch (Exception error) when (error is not OperationCanceledException || !cancel.IsCancellationRequested)
+            catch (Exception error) when (error is not OperationCanceledException && !cancel.IsCancellationRequested)
             {
                 Log(error);
                 failed.Add("yt-dlp");
             }
+            cancel.ThrowIfCancellationRequested();
             progress.Report(new ToolProgress("Video tools ready", 1));
         }
         finally
@@ -242,6 +307,13 @@ internal static class Installer
             try { Directory.Delete(temp, recursive: true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
         return failed;
+    }
+
+    private static async Task<string> GetString(HttpClient http, string url, CancellationToken cancel)
+    {
+        using var response = await http.GetAsync(url, cancel);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync();
     }
 
     private static string FirstHash(string text)
@@ -266,22 +338,31 @@ internal static class Installer
         response.EnsureSuccessStatusCode();
         long? total = response.Content.Headers.ContentLength;
         using var input = await response.Content.ReadAsStreamAsync();
+        // On .NET Framework 4.8 NetworkStream.ReadAsync ignores CancellationToken while blocked; closing response unblocks it.
+        using var cancelRead = cancel.Register(response.Dispose);
         using var output = File.Create(target);
         var buffer = new byte[81920];
         long read = 0;
         int count;
         var clock = Stopwatch.StartNew();
-        while ((count = await input.ReadAsync(buffer, 0, buffer.Length, cancel)) > 0)
+        try
         {
-            await output.WriteAsync(buffer, 0, count, cancel);
-            read += count;
-            if (clock.ElapsedMilliseconds > 120)
+            while ((count = await input.ReadAsync(buffer, 0, buffer.Length, cancel)) > 0)
             {
-                clock.Restart();
-                double part = total is long size && size > 0 ? (double)read / size : 0;
-                string amount = total is long all ? $"{read / 1048576.0:0} of {all / 1048576.0:0} MB" : $"{read / 1048576.0:0} MB";
-                progress.Report(new ToolProgress($"{label} · {amount}", start + span * part));
+                await output.WriteAsync(buffer, 0, count, cancel);
+                read += count;
+                if (clock.ElapsedMilliseconds > 120)
+                {
+                    clock.Restart();
+                    double part = total is long size && size > 0 ? (double)read / size : 0;
+                    string amount = total is long all ? $"{read / 1048576.0:0} of {all / 1048576.0:0} MB" : $"{read / 1048576.0:0} MB";
+                    progress.Report(new ToolProgress($"{label} · {amount}", start + span * part));
+                }
             }
+        }
+        catch (Exception) when (cancel.IsCancellationRequested)
+        {
+            cancel.ThrowIfCancellationRequested();
         }
     }
 
@@ -319,7 +400,7 @@ internal static class Installer
         }
     }
 
-    internal static bool PhotoshopRunning => Process.GetProcessesByName("Photoshop").Length > 0;
+    internal static bool PhotoshopRunning => AnyProcessRunning("Photoshop");
 
     // The user's choice in the full setup; quiet updates follow it. Never asked (older installs) counts as yes.
     internal static bool PluginWanted
@@ -357,13 +438,24 @@ internal static class Installer
         string name = manifest.Element("name")?.Value ?? "Winky";
         string minVersion = manifest.Element("host")?.Element("minVersion")?.Value ?? "25.0.0";
 
-        // Fresh copy of this version (ExtractToDirectory refuses paths outside the target), then drop older versions.
+        // Extract into a staging folder first so a locked existing copy is never left half-deleted.
         string folderName = $"{PluginId}_{version}";
         string target = Path.Combine(ExternalPlugins, folderName);
-        if (Directory.Exists(target))
-            Directory.Delete(target, recursive: true);
+        string staged = Path.Combine(ExternalPlugins, $"{folderName}.staging-{Guid.NewGuid():N}");
         Directory.CreateDirectory(ExternalPlugins);
-        ZipFile.ExtractToDirectory(package, target);
+        try
+        {
+            ZipFile.ExtractToDirectory(package, staged);
+            if (Directory.Exists(target))
+                Directory.Delete(target, recursive: true);
+            Directory.Move(staged, target);
+        }
+        finally
+        {
+            if (Directory.Exists(staged))
+                try { Directory.Delete(staged, recursive: true); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Log(error); }
+        }
         DeleteOldPluginFolders(keep: folderName);
 
         var list = ReadPluginList();
@@ -425,16 +517,25 @@ internal static class Installer
     {
         Directory.CreateDirectory(Path.GetDirectoryName(PluginList)!);
         string temporary = PluginList + ".winky-tmp";
-        using (var file = File.Create(temporary))
-        using (var writer = JsonReaderWriterFactory.CreateJsonWriter(file, new System.Text.UTF8Encoding(false), ownsStream: false))
+        try
         {
-            list.WriteTo(writer);
-            writer.Flush();
+            using (var file = File.Create(temporary))
+            using (var writer = JsonReaderWriterFactory.CreateJsonWriter(file, new System.Text.UTF8Encoding(false), ownsStream: false))
+            {
+                list.WriteTo(writer);
+                writer.Flush();
+            }
+            if (File.Exists(PluginList))
+                File.Replace(temporary, PluginList, null);
+            else
+                File.Move(temporary, PluginList);
         }
-        if (File.Exists(PluginList))
-            File.Replace(temporary, PluginList, null);
-        else
-            File.Move(temporary, PluginList);
+        finally
+        {
+            if (File.Exists(temporary))
+                try { File.Delete(temporary); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     private static void DeleteOldPluginFolders(string keep)
@@ -460,7 +561,7 @@ internal static class Installer
     }
 
     // Shortcut already saved by Winky (theme.json), read without changing it: only used to suggest it in the setup.
-    internal static (uint Modifiers, uint Key)? SavedShortcut()
+    internal static (uint Modifiers, uint Key, bool AltGr)? SavedShortcut()
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         foreach (string folder in new[] { "Winky" })
@@ -470,11 +571,13 @@ internal static class Installer
                 string file = Path.Combine(local, folder, "theme.json");
                 if (!File.Exists(file))
                     continue;
-                var match = Regex.Match(File.ReadAllText(file),
-                    "\"Shortcut\"\\s*:\\s*\\{\\s*\"Modifiers\"\\s*:\\s*(\\d+)\\s*,\\s*\"VirtualKey\"\\s*:\\s*(\\d+)");
-                return match.Success ? (uint.Parse(match.Groups[1].Value), uint.Parse(match.Groups[2].Value)) : null;
+                using var reader = JsonReaderWriterFactory.CreateJsonReader(File.ReadAllBytes(file), XmlDictionaryReaderQuotas.Max);
+                var binding = XElement.Load(reader).Element("Shortcut");
+                if (uint.TryParse(binding?.Element("Modifiers")?.Value, out var modifiers) &&
+                    uint.TryParse(binding?.Element("VirtualKey")?.Value, out var key))
+                    return (modifiers, key, binding.Element("AltGr")?.Value == "true");
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or OverflowException) { }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException or System.Runtime.Serialization.SerializationException) { }
         }
         return null;
     }

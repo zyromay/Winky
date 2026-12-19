@@ -25,10 +25,10 @@ internal sealed record StartupOptions(bool Background, bool Tutorial, OpeningSho
             else if (arg.StartsWith("--shortcut=", StringComparison.OrdinalIgnoreCase))
             {
                 string[] parts = arg["--shortcut=".Length..].Split(',');
-                if (parts.Length == 2 &&
+                if ((parts.Length == 2 || (parts.Length == 3 && parts[2] == "altgr")) &&
                     uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out uint modifiers) &&
                     uint.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out uint key))
-                    shortcut = new OpeningShortcut(modifiers, key);
+                    shortcut = new OpeningShortcut(modifiers, key, parts.Length == 3);
             }
         }
         return new StartupOptions(background, tutorial, shortcut is { IsValid: true } ? shortcut : null, updated);

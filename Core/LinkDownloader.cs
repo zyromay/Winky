@@ -9,7 +9,7 @@ namespace Winky;
 
 internal static class LinkDownloader
 {
-    private const string ProgressPrefix = "LUCAPROGRESS:";
+    private const string ProgressPrefix = "WINKYPROGRESS:";
 
     internal static bool IsWebLink(Uri? link) =>
         link is { IsAbsoluteUri: true, Scheme: "http" or "https", Host.Length: > 0, UserInfo.Length: 0 };
@@ -31,7 +31,7 @@ internal static class LinkDownloader
         string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         if (!Directory.Exists(downloads))
             downloads = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        return Path.Combine(downloads, $"Download-{link.IdnHost.Trim('[', ']').Replace(':', '-')}");
+        return Path.Combine(downloads, $"Download-{link.IdnHost.Trim('[', ']').Replace(':', '-').Replace('.', '-')}");
     }
 
     internal static async Task<string> DownloadAsync(Uri link, string format, string destination,
@@ -50,10 +50,14 @@ internal static class LinkDownloader
         string ffprobe = ExternalTools.Find("ffprobe.exe") ??
             throw new ConversionException("The FFmpeg installation must include ffprobe.");
 
-        string parent = Path.GetDirectoryName(Path.GetFullPath(destination))!;
-        string staging = Path.Combine(parent, ".winky-download-" + Guid.NewGuid().ToString("N"));
+        string? staging = null;
         try
         {
+            string fullDestination = Path.GetFullPath(destination);
+            string? parent = Path.GetDirectoryName(fullDestination);
+            if (string.IsNullOrEmpty(parent) || Directory.Exists(fullDestination))
+                throw new ConversionException("Choose a valid destination file.");
+            staging = Path.Combine(parent, ".winky-download-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(staging);
             var arguments = new List<string>
             {
@@ -97,22 +101,19 @@ internal static class LinkDownloader
             File.Move(result, destination, overwrite: true);
             return destination;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             throw new ConversionException("Could not save the download to this folder.");
         }
         finally
         {
-            try
-            {
-                if (Directory.Exists(staging))
+            if (staging is not null)
+                try
                 {
-                    foreach (string file in Directory.EnumerateFiles(staging))
-                        File.Delete(file);
-                    Directory.Delete(staging);
+                    if (Directory.Exists(staging))
+                        Directory.Delete(staging, recursive: true);
                 }
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }
 

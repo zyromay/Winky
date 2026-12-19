@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using System.Xml;
 using SharpVectors.Converters;
 using SharpVectors.Renderers.Wpf;
@@ -144,12 +145,20 @@ internal static class Converter
     private static bool HasTransparentPixels(BitmapSource frame)
     {
         double scale = Math.Min(1, 512.0 / Math.Max(frame.PixelWidth, frame.PixelHeight));
-        BitmapSource small = scale < 1 ? new TransformedBitmap(frame, new ScaleTransform(scale, scale)) : frame;
+        BitmapSource small = scale < 1 ? ScaleClamped(frame, scale) : frame;
         var (pixels, _, _) = Bgra(small);
         for (int index = 3; index < pixels.Length; index += 4)
             if (pixels[index] < 250)
                 return true;
         return false;
+    }
+
+    private static BitmapSource ScaleClamped(BitmapSource image, double scale)
+    {
+        int targetWidth = Math.Max(1, (int)Math.Round(image.PixelWidth * scale));
+        int targetHeight = Math.Max(1, (int)Math.Round(image.PixelHeight * scale));
+        return new TransformedBitmap(image, new ScaleTransform(
+            (double)targetWidth / image.PixelWidth, (double)targetHeight / image.PixelHeight));
     }
 
     // Compresses a photo: same engine as Convert, with lower quality and no metadata.
@@ -233,17 +242,59 @@ internal static class Converter
         return candidate;
     }
 
-    // WPF (SVG drawing and encoding) runs on a dedicated STA thread, so the UI stays responsive.
-    private static Task<T> OnSta<T>(Func<T> work)
+    // Reusable STA workers with active Dispatchers so WPF/WIC objects never leak Dispatchers on ThreadPool threads
+    // and large batches do not spawn unbounded OS threads.
+    private static readonly object staInitLock = new();
+    private static Dispatcher[]? staWorkers;
+    private static int staNext;
+    private static readonly ThreadLocal<bool> isStaWorker = new();
+
+    private static Dispatcher[] EnsureStaWorkers()
     {
+        if (staWorkers is { } existing)
+            return existing;
+        lock (staInitLock)
+        {
+            if (staWorkers is not null)
+                return staWorkers;
+            var workers = new Dispatcher[2];
+            for (int index = 0; index < workers.Length; index++)
+            {
+                using var ready = new ManualResetEventSlim();
+                Dispatcher? created = null;
+                var thread = new Thread(() =>
+                {
+                    isStaWorker.Value = true;
+                    created = Dispatcher.CurrentDispatcher;
+                    ready.Set();
+                    Dispatcher.Run();
+                }) { IsBackground = true, Name = $"Winky-STA-{index}" };
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.Start();
+                ready.Wait();
+                workers[index] = created!;
+            }
+            staWorkers = workers;
+            return workers;
+        }
+    }
+
+    // WPF (SVG drawing, WIC decoding and encoding) runs on a dedicated STA worker, so the UI stays responsive.
+    internal static Task<T> OnSta<T>(Func<T> work)
+    {
+        if (isStaWorker.Value)
+        {
+            try { return Task.FromResult(work()); }
+            catch (Exception error) { return Task.FromException<T>(error); }
+        }
+        var workers = EnsureStaWorkers();
+        var worker = workers[(uint)Interlocked.Increment(ref staNext) % workers.Length];
         var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var thread = new Thread(() =>
+        worker.BeginInvoke(() =>
         {
             try { result.SetResult(work()); }
             catch (Exception error) { result.SetException(error); }
-        }) { IsBackground = true };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
+        });
         return result.Task;
     }
 
@@ -303,7 +354,7 @@ internal static class Converter
                 {
                     await RunFfmpeg(new[] { "-i", source, "-frames:v", "1", "-update", "1", decoded }, cancellationToken);
                 }
-                catch (ConversionException)
+                catch (ConversionException) when (HasFfmpeg)
                 {
                     throw new ConversionException(MissingCodec(kind));
                 }
@@ -358,8 +409,9 @@ internal static class Converter
     }
 
     internal static Task<(byte[] Pixels, int Width, int Height)?> TryReadAiPixelsAsync(
-        string source, Func<PixelSize, bool> fits, string tooLarge) => OnSta<(byte[], int, int)?>(() =>
+        string source, Func<PixelSize, bool> fits, string tooLarge, CancellationToken cancellationToken = default) => OnSta<(byte[], int, int)?>(() =>
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var image = TryLoad(source, null);
         if (image is null)
             return null;
@@ -367,16 +419,21 @@ internal static class Converter
         int width = image.PixelWidth, height = image.PixelHeight;
         if (!fits(new PixelSize(width, height)))
             throw new ConversionException(tooLarge);
-        // Other pixel formats keep the PNG normalization used by the models.
-        if (image.Format != PixelFormats.Bgra32 && image.Format != PixelFormats.Bgr32 &&
-            image.Format != PixelFormats.Bgr24 && image.Format != PixelFormats.Rgb24)
-            return null;
+        cancellationToken.ThrowIfCancellationRequested();
 
-        var pixels = new byte[(long)width * height * 4];
-        BitmapSource bgra = image.Format == PixelFormats.Bgra32 ? image :
-            new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
-        bgra.CopyPixels(pixels, width * 4, 0);
-        return (pixels, width, height);
+        try
+        {
+            var pixels = new byte[(long)width * height * 4];
+            BitmapSource bgra = image.Format == PixelFormats.Bgra32 ? image :
+                new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
+            bgra.CopyPixels(pixels, width * 4, 0);
+            return (pixels, width, height);
+        }
+        catch (Exception error) when (error is NotSupportedException or ArgumentException or InvalidOperationException
+            or System.Runtime.InteropServices.COMException)
+        {
+            return null;
+        }
     });
 
     // Image ready at the requested size, or null if Windows can't open the file.
@@ -474,23 +531,49 @@ internal static class Converter
 
     private static (byte[] Pixels, int Width, int Height) Bgra(BitmapSource image)
     {
-        var converted = new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
+        BitmapSource converted = image.Format == PixelFormats.Bgra32 ? image :
+            new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
         int width = converted.PixelWidth, height = converted.PixelHeight;
-        var pixels = new byte[width * height * 4];
+        long total = (long)width * height * 4;
+        if (total <= 0 || total > Array.MaxLength || (long)width * 4 > int.MaxValue)
+            throw new ConversionException("Photo is too large to process.");
+        var pixels = new byte[(int)total];
         converted.CopyPixels(pixels, width * 4, 0);
         return (pixels, width, height);
     }
 
     private static BitmapSource OnWhite(BitmapSource image)
     {
+        if (!HasAlpha(image.Format) && (image.Format == PixelFormats.Bgr24 || image.Format == PixelFormats.Bgr32 ||
+            image.Format == PixelFormats.Rgb24 || image.Format == PixelFormats.Gray8))
+            return image;
         var (pixels, width, height) = Bgra(image);
-        for (int index = 0; index < pixels.Length; index += 4)
+        Parallel.For(0, height, y =>
         {
-            int alpha = pixels[index + 3];
-            for (int channel = 0; channel < 3; channel++)
-                pixels[index + channel] = (byte)((pixels[index + channel] * alpha + 255 * (255 - alpha)) / 255);
-            pixels[index + 3] = 255;
-        }
+            int start = y * width * 4, end = start + width * 4;
+            for (int index = start; index < end; index += 4)
+            {
+                int alpha = pixels[index + 3];
+                if (alpha == 255)
+                    continue;
+                if (alpha == 0)
+                {
+                    pixels[index] = 255;
+                    pixels[index + 1] = 255;
+                    pixels[index + 2] = 255;
+                }
+                else
+                {
+                    int inv = 255 * (255 - alpha);
+                    for (int channel = 0; channel < 3; channel++)
+                    {
+                        int v = pixels[index + channel] * alpha + inv;
+                        pixels[index + channel] = (byte)((v + 1 + (v >> 8)) >> 8);
+                    }
+                }
+                pixels[index + 3] = 255;
+            }
+        });
         return BitmapSource.Create(width, height, image.DpiX, image.DpiY, PixelFormats.Bgr32, null, pixels, width * 4);
     }
 
@@ -498,7 +581,7 @@ internal static class Converter
     private static void WriteIcon(BitmapSource image, Stream output)
     {
         double scale = Math.Min(1, 256.0 / Math.Max(image.PixelWidth, image.PixelHeight));
-        BitmapSource scaled = scale < 1 ? new TransformedBitmap(image, new ScaleTransform(scale, scale)) : image;
+        BitmapSource scaled = scale < 1 ? ScaleClamped(image, scale) : image;
         var (pixels, width, height) = Bgra(scaled);
         int side = Math.Max(width, height);
         var square = new byte[side * side * 4];
@@ -574,10 +657,14 @@ internal static class Converter
         return number * match.Groups[2].Value switch { "pt" => 96 / 72.0, "mm" => 96 / 25.4, "cm" => 96 / 2.54, "in" => 96, _ => 1 };
     }
 
-    private static PixelSize SvgSize(string path, DrawingGroup drawing)
+    private static PixelSize SvgSize(string path, DrawingGroup drawing) => FitFrame(SvgFrame(path, drawing), MaxSide);
+
+    private static PixelSize FitFrame(Rect frame, int maxSide)
     {
-        var frame = SvgFrame(path, drawing);
-        return Fit(new PixelSize((int)Math.Round(frame.Width), (int)Math.Round(frame.Height)), MaxSide);
+        double width = Math.Max(1, double.IsFinite(frame.Width) ? frame.Width : 512);
+        double height = Math.Max(1, double.IsFinite(frame.Height) ? frame.Height : 512);
+        double scale = Math.Min(1, maxSide / Math.Max(width, height));
+        return new PixelSize(Math.Max(1, (int)Math.Round(width * scale)), Math.Max(1, (int)Math.Round(height * scale)));
     }
 
     private static PixelSize Fit(PixelSize size, int maxSide)
@@ -592,7 +679,7 @@ internal static class Converter
     {
         var drawing = ReadSvg(path);
         var frame = SvgFrame(path, drawing);
-        var target = Fit(size ?? SvgSize(path, drawing), maxSide);
+        var target = size is PixelSize wanted ? Fit(wanted, maxSide) : FitFrame(frame, maxSide);
         var visual = new DrawingVisual();
         using (var context = visual.RenderOpen())
         {
@@ -619,19 +706,27 @@ internal static class Converter
             throw new ConversionException("Could not read the video.");
         }
 
-        using var probe = JsonDocument.Parse(output);
-        var root = probe.RootElement;
-        if (!root.TryGetProperty("streams", out var streams) || streams.GetArrayLength() == 0)
-            throw new ConversionException("This file does not contain a video track.");
-        var stream = streams[0];
-        if (!stream.TryGetProperty("width", out var width) || !stream.TryGetProperty("height", out var height)
-            || width.GetInt32() <= 0 || height.GetInt32() <= 0)
-            throw new ConversionException("Could not read the video dimensions.");
+        try
+        {
+            using var probe = JsonDocument.Parse(output);
+            var root = probe.RootElement;
+            if (!root.TryGetProperty("streams", out var streams) || streams.ValueKind != JsonValueKind.Array || streams.GetArrayLength() == 0)
+                throw new ConversionException("This file does not contain a video track.");
+            var stream = streams[0];
+            if (!stream.TryGetProperty("width", out var widthEl) || !stream.TryGetProperty("height", out var heightEl)
+                || !widthEl.TryGetInt32(out int width) || !heightEl.TryGetInt32(out int height)
+                || width <= 0 || height <= 0)
+                throw new ConversionException("Could not read the video dimensions.");
 
-        double? duration = ProbeDuration(stream);
-        if (duration is null && root.TryGetProperty("format", out var format))
-            duration = ProbeDuration(format);
-        return new VideoInfo(new PixelSize(width.GetInt32(), height.GetInt32()), duration);
+            double? duration = ProbeDuration(stream);
+            if (duration is null && root.TryGetProperty("format", out var format))
+                duration = ProbeDuration(format);
+            return new VideoInfo(new PixelSize(width, height), duration);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        {
+            throw new ConversionException("Could not read the video.");
+        }
     }
 
     // Convert only changes the container when the tracks already fit it (H.264 + AAC into MP4/MOV, the usual MOV ↔ MP4):
@@ -656,7 +751,8 @@ internal static class Converter
             {
                 string? type = stream.TryGetProperty("codec_type", out var value) ? value.GetString() : null;
                 bool picture = stream.TryGetProperty("disposition", out var disposition)
-                    && disposition.TryGetProperty("attached_pic", out var attached) && attached.GetInt32() == 1;
+                    && disposition.TryGetProperty("attached_pic", out var attached)
+                    && attached.TryGetInt32(out int attachedValue) && attachedValue == 1;
                 if (type == "video" && !picture)
                     video ??= stream;
                 else if (type == "audio")
@@ -670,7 +766,7 @@ internal static class Converter
                 && Number(video, "width") % 2 == 0 && Number(video, "height") % 2 == 0
                 && (audio is null || Text(audio, "codec_name") == "aac");
         }
-        catch (JsonException)
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
             return false;
         }
@@ -696,7 +792,10 @@ internal static class Converter
             throw new ConversionException("Choose a different name from the original.");
 
         long before = Weight(source) ?? throw new ConversionException("Video missing. Add it again.");
-        string temporary = Path.Combine(Path.GetDirectoryName(output)!, $".winky-{Guid.NewGuid():N}.{target}");
+        string? outputDir = Path.GetDirectoryName(output);
+        if (string.IsNullOrEmpty(outputDir) || Directory.Exists(output))
+            throw new ConversionException("Choose a valid destination file.");
+        string temporary = Path.Combine(outputDir, $".winky-{Guid.NewGuid():N}.{target}");
         try
         {
             var info = await ProbeVideoAsync(source, cancellationToken).ConfigureAwait(false);

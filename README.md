@@ -88,4 +88,10 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 
 ## License
 
-The source code is under the [MIT License](LICENSE). Models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The source code is under the [MIT License](LICENSE). The WinkyUpscaler models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Read the full [code signing policy](docs/CODE-SIGNING.md).

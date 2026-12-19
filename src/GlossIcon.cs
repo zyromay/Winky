@@ -24,6 +24,10 @@ internal static class GlossIcon
     internal const double WinkCenterX = 306, WinkCenterY = 75;
     private static readonly Geometry ClosedEye = Geometry.Parse(
         "M236 48Q302 18 372 48Q388 54 383 73L375 96Q371 107 357 101Q302 78 250 102Q237 108 231 94L224 72Q219 55 236 48Z");
+    private static readonly Geometry Box = new RectangleGeometry(new Rect(0, 0, 256, 256));
+    private static readonly Drawing BoxDrawing = new GeometryDrawing(Brushes.Transparent, null, Box);
+    private static readonly Transform ShadowTransform = EyesAt(28, 91);
+    private static readonly Transform EyesTransform = EyesAt(28, 88);
 
     static GlossIcon()
     {
@@ -32,6 +36,10 @@ internal static class GlossIcon
         OpenEye.Freeze();
         WinkOpen.Freeze();
         ClosedEye.Freeze();
+        Box.Freeze();
+        BoxDrawing.Freeze();
+        ShadowTransform.Freeze();
+        EyesTransform.Freeze();
     }
 
     internal readonly record struct Palette(Color Light, Color Middle, Color Deep, Color Shadow, Color RimEnd, Color InkTop, Color InkMiddle, Color InkBottom);
@@ -41,7 +49,7 @@ internal static class GlossIcon
     internal static Palette Colors(Color accent, Color background)
     {
         var (h, s, l) = ToHsl(accent);
-        double sat = Math.Max(s, .35);
+        double sat = s < 0.02 ? 0 : Math.Max(s, .35);
         Color light = FromHsl(h + 1, Math.Min(1, sat), Math.Max(.92, Math.Min(.95, l + .2)));
         Color middle = FromHsl(h, sat, Math.Clamp(l + .04, .45, .80));
         Color deep = FromHsl(h - 18, Math.Min(1, sat * .9), Math.Clamp(l - .14, .30, .60));
@@ -79,7 +87,10 @@ internal static class GlossIcon
         plate.GradientStops.Add(new GradientStop(p.Light, 0));
         plate.GradientStops.Add(new GradientStop(p.Middle, .43));
         plate.GradientStops.Add(new GradientStop(p.Deep, 1));
-        group.Children.Add(new GeometryDrawing(plate, null, Plate));
+        plate.Freeze();
+        var plateDrawing = new GeometryDrawing(plate, null, Plate);
+        plateDrawing.Freeze();
+        group.Children.Add(plateDrawing);
 
         var bounce = new RadialGradientBrush
         {
@@ -87,28 +98,39 @@ internal static class GlossIcon
         };
         bounce.GradientStops.Add(new GradientStop(Color.FromArgb(217, 0xFF, 0xF8, 0xFE), 0));
         bounce.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0xFF, 0xF8, 0xFE), .78));
-        group.Children.Add(new GeometryDrawing(bounce, null, Plate));
+        bounce.Freeze();
+        var bounceDrawing = new GeometryDrawing(bounce, null, Plate);
+        bounceDrawing.Freeze();
+        group.Children.Add(bounceDrawing);
 
         var rim = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(30, 5), EndPoint = new Point(160, 250) };
         rim.GradientStops.Add(new GradientStop(Color.FromArgb(217, 255, 255, 255), 0));
         rim.GradientStops.Add(new GradientStop(Color.FromArgb(54, 255, 255, 255), .42));
         rim.GradientStops.Add(new GradientStop(Color.FromArgb(110, p.RimEnd.R, p.RimEnd.G, p.RimEnd.B), 1));
-        group.Children.Add(new GeometryDrawing(null, new Pen(rim, 2.2), Plate));
+        rim.Freeze();
+        var rimPen = new Pen(rim, 2.2);
+        rimPen.Freeze();
+        var rimDrawing = new GeometryDrawing(null, rimPen, Plate);
+        rimDrawing.Freeze();
+        group.Children.Add(rimDrawing);
 
-        var shadow = new DrawingGroup { Opacity = .24, Transform = EyesAt(28, 91) };
-        AddEyes(shadow, new SolidColorBrush(p.Shadow), blink);
+        var shadowBrush = new SolidColorBrush(p.Shadow);
+        shadowBrush.Freeze();
+        var shadow = new DrawingGroup { Opacity = .24, Transform = ShadowTransform };
+        AddEyes(shadow, shadowBrush, blink);
         group.Children.Add(shadow);
 
         var ink = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(0, 0), EndPoint = new Point(0, 150) };
         ink.GradientStops.Add(new GradientStop(p.InkTop, 0));
         ink.GradientStops.Add(new GradientStop(p.InkMiddle, .24));
         ink.GradientStops.Add(new GradientStop(p.InkBottom, 1));
-        var eyes = new DrawingGroup { Transform = EyesAt(28, 88) };
+        ink.Freeze();
+        var eyes = new DrawingGroup { Transform = EyesTransform };
         AddEyes(eyes, ink, blink);
         group.Children.Add(eyes);
 
         // fixed 256 × 256 box, so the icon doesn't move whatever the drawing
-        group.Children.Insert(0, new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, 256, 256))));
+        group.Children.Insert(0, BoxDrawing);
         if (blink is not null)
             return new DrawingImage(group);
         group.Freeze();

@@ -51,7 +51,12 @@ internal sealed record BrowserPhotoImport(Uri? Address, BitmapSource? Bitmap, by
         {
             if ((long)bitmap.PixelWidth * bitmap.PixelHeight > 50_000_000)
                 throw new InvalidDataException("The copied image exceeds 50 megapixels.");
-            bitmap = bitmap.IsFrozen ? bitmap : (BitmapSource)bitmap.GetAsFrozen();
+            // Decoded frames keep their decoder on the UI thread, even when frozen.
+            // Copy just their pixels before the background PNG encoder reads them.
+            if (bitmap is BitmapFrame)
+                bitmap = new WriteableBitmap(bitmap);
+            if (!bitmap.IsFrozen)
+                bitmap = (BitmapSource)bitmap.GetAsFrozen();
             return new BrowserPhotoImport(null, bitmap);
         }
 
@@ -70,8 +75,23 @@ internal sealed record BrowserPhotoImport(Uri? Address, BitmapSource? Bitmap, by
 
         return ReadAddress(ReadText(data.GetData("UniformResourceLocatorW"), Encoding.Unicode, 32_000), allowBareUrl)
             ?? ReadAddress(ReadText(data.GetData("UniformResourceLocator"), Encoding.UTF8, 32_000), allowBareUrl)
-            ?? ReadAddress(ReadText(data.GetData("text/uri-list"), Encoding.UTF8, 32_000)?.Split('\n', 2)[0], allowBareUrl)
+            ?? ReadUriList(ReadText(data.GetData("text/uri-list"), Encoding.UTF8, 32_000), allowBareUrl)
             ?? ReadAddress(data.GetData(DataFormats.UnicodeText) as string, allowBareUrl);
+    }
+
+    private static BrowserPhotoImport? ReadUriList(string? text, bool allowBareUrl)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+        foreach (string rawLine in text.Split('\n'))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0 || line[0] == '#')
+                continue;
+            if (ReadAddress(line, allowBareUrl) is { } found)
+                return found;
+        }
+        return null;
     }
 
     private static string? ReadText(object? value, Encoding encoding, int limit) => value switch
@@ -153,20 +173,42 @@ internal sealed record BrowserPhotoImport(Uri? Address, BitmapSource? Bitmap, by
 
     private static byte[]? ReadComStream(IntPtr pointer)
     {
+        if (pointer == IntPtr.Zero)
+            return null;
         var stream = (IStream)Marshal.GetObjectForIUnknown(pointer);
         try
         {
-            stream.Stat(out var stat, 1);
-            if (stat.cbSize <= 0 || stat.cbSize > MaxBytes)
-                return null;
+            int capacity = 0;
+            try
+            {
+                stream.Stat(out var stat, 1);
+                if (stat.cbSize > MaxBytes)
+                    return null;
+                if (stat.cbSize > 0)
+                    capacity = (int)stat.cbSize;
+            }
+            catch (COMException) { }
 
-            stream.Seek(0, 0, IntPtr.Zero);
-            var bytes = new byte[(int)stat.cbSize];
+            try { stream.Seek(0, 0, IntPtr.Zero); }
+            catch (COMException) { }
+
+            using var buffer = new MemoryStream(capacity);
+            var chunk = new byte[64 * 1024];
             var count = Marshal.AllocHGlobal(sizeof(int));
             try
             {
-                stream.Read(bytes, bytes.Length, count);
-                return Marshal.ReadInt32(count) == bytes.Length ? bytes : null;
+                while (true)
+                {
+                    Marshal.WriteInt32(count, 0);
+                    stream.Read(chunk, chunk.Length, count);
+                    int read = Marshal.ReadInt32(count);
+                    if (read <= 0)
+                        break;
+                    if (buffer.Length + read > MaxBytes)
+                        return null;
+                    buffer.Write(chunk, 0, read);
+                }
+                return buffer.Length > 0 ? buffer.ToArray() : null;
             }
             finally
             {
@@ -305,66 +347,102 @@ internal sealed record BrowserPhotoImport(Uri? Address, BitmapSource? Bitmap, by
 
     internal async Task<string> SaveAsync(CancellationToken token)
     {
-        byte[] image;
+        ReadOnlyMemory<byte> payload;
+        MemoryStream? ownedBuffer = null;
         string extension;
-        if (FileContents is { } contents)
-        {
-            image = contents;
-            extension = ImageExtension(image)!;
-        }
-        else if (Bitmap is { } bitmap)
-        {
-            image = await Task.Run(() =>
-            {
-                token.ThrowIfCancellationRequested();
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                using var buffer = new MemoryStream();
-                encoder.Save(buffer);
-                return buffer.ToArray();
-            }, token).ConfigureAwait(false);
-            extension = "png";
-        }
-        else
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(20));
-            using var response = await Client.GetAsync(Address, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentType?.MediaType is "text/html" or "application/xhtml+xml")
-                throw new InvalidDataException("You dragged the page. Drag the image itself, or copy it and press Ctrl + V.");
-            if (response.Content.Headers.ContentLength > MaxBytes)
-                throw new InvalidDataException("The online image exceeds 64 MB.");
-
-            await using var input = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-            using var buffer = new MemoryStream();
-            var chunk = new byte[64 * 1024];
-            int read;
-            while ((read = await input.ReadAsync(chunk, timeout.Token).ConfigureAwait(false)) != 0)
-            {
-                if (buffer.Length + read > MaxBytes)
-                    throw new InvalidDataException("The online image exceeds 64 MB.");
-                buffer.Write(chunk, 0, read);
-            }
-            image = buffer.ToArray();
-            extension = ImageExtension(image) ?? throw new InvalidDataException("The browser did not provide a readable image.");
-        }
-
-        token.ThrowIfCancellationRequested();
-        string folder = Path.Combine(ImportFolder, Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(folder);
-        string file = Path.Combine(folder, $"{(Bitmap is not null ? "Clipboard image" : "Imported image")}.{extension}");
         try
         {
-            await File.WriteAllBytesAsync(file, image, token).ConfigureAwait(false);
-            return file;
+            if (FileContents is { } contents)
+            {
+                payload = contents;
+                extension = ImageExtension(contents) ?? throw new InvalidDataException("The browser did not provide a readable image.");
+            }
+            else if (Bitmap is { } bitmap)
+            {
+                ownedBuffer = await Converter.OnSta(() =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    var buffer = new MemoryStream();
+                    encoder.Save(buffer);
+                    return buffer;
+                }).ConfigureAwait(false);
+                payload = ownedBuffer.TryGetBuffer(out var seg) ? seg : ownedBuffer.ToArray();
+                extension = "png";
+            }
+            else
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(20));
+                using var response = await Client.GetAsync(Address, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                if (response.Content.Headers.ContentType?.MediaType is "text/html" or "application/xhtml+xml")
+                    throw new InvalidDataException("You dragged the page. Drag the image itself, or copy it and press Ctrl + V.");
+                long? contentLength = response.Content.Headers.ContentLength;
+                if (contentLength > MaxBytes)
+                    throw new InvalidDataException("The online image exceeds 64 MB.");
+
+                await using var input = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                int initialCapacity = contentLength is > 0 and <= MaxBytes ? (int)contentLength.Value : 0;
+                ownedBuffer = new MemoryStream(initialCapacity);
+                var chunk = new byte[64 * 1024];
+                int read;
+                while ((read = await input.ReadAsync(chunk, timeout.Token).ConfigureAwait(false)) != 0)
+                {
+                    if (ownedBuffer.Length + read > MaxBytes)
+                        throw new InvalidDataException("The online image exceeds 64 MB.");
+                    ownedBuffer.Write(chunk, 0, read);
+                }
+                payload = ownedBuffer.TryGetBuffer(out var seg) ? seg : ownedBuffer.ToArray();
+                extension = ImageExtension(payload.Span) ?? throw new InvalidDataException("The browser did not provide a readable image.");
+            }
+
+            token.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(ImportFolder);
+            RemoveExpiredImports();
+            string folder = Path.Combine(ImportFolder, Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            string file = Path.Combine(folder, $"{(Bitmap is not null ? "Clipboard image" : "Imported image")}.{extension}");
+            try
+            {
+                await using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, useAsync: true))
+                    await output.WriteAsync(payload, token).ConfigureAwait(false);
+                return file;
+            }
+            catch
+            {
+                try { File.Delete(file); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                try { Directory.Delete(folder); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                throw;
+            }
         }
-        catch
+        finally
         {
-            File.Delete(file);
-            Directory.Delete(folder);
-            throw;
+            ownedBuffer?.Dispose();
         }
+    }
+
+    private static void RemoveExpiredImports()
+    {
+        try
+        {
+            foreach (var old in new DirectoryInfo(ImportFolder).EnumerateDirectories())
+            {
+                if (!Guid.TryParseExact(old.Name, "N", out _) ||
+                    (old.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                    old.LastWriteTimeUtc >= DateTime.UtcNow.AddDays(-1))
+                    continue;
+                try
+                {
+                    foreach (var file in old.EnumerateFiles())
+                        file.Delete();
+                    old.Delete();
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     private static string? ImageExtension(ReadOnlySpan<byte> image)

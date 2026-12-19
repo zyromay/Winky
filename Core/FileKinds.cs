@@ -23,10 +23,10 @@ internal static class FileKinds
         "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "raf", "pef", "srw", "3fr", "erf",
         "kdc", "mrw", "x3f", "rwl", "iiq"
     };
-    private static readonly HashSet<string> Photos = new(PhotoExtensions);
-    private static readonly HashSet<string> RawPhotos = new() { "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2",
+    private static readonly HashSet<string> Photos = new(PhotoExtensions, StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> RawPhotos = new(StringComparer.OrdinalIgnoreCase) { "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2",
         "orf", "rw2", "raf", "pef", "srw", "3fr", "erf", "kdc", "mrw", "x3f", "rwl", "iiq" };
-    private static readonly HashSet<string> Videos = new() { "mp4", "m4v", "wmv", "avi", "mov", "webm", "mkv" };
+    private static readonly HashSet<string> Videos = new(StringComparer.OrdinalIgnoreCase) { "mp4", "m4v", "wmv", "avi", "mov", "webm", "mkv" };
 
     public static string KindOf(string path) => Path.GetExtension(path).TrimStart('.').ToLowerInvariant() switch
     {

@@ -26,8 +26,7 @@ internal static class Upscaler
         ("WinkyUpscaler-Fast_x4.onnx", "lr", 384, 32),
         ("WinkyUpscaler-Detailed_x4.onnx", "lr", 384, 32)
     };
-    // Settings choice (also applies to Remove background): see AiSession.
-    public static bool PreferCpu { get => AiSession.PreferCpu; set => AiSession.PreferCpu = value; }
+    public static bool PreferCpu { get => AiSession.Upscaling.PreferCpu; set => AiSession.Upscaling.PreferCpu = value; }
 
     public static bool Supports(string path) => FileKinds.IsImage(path) && FileKinds.KindOf(path) != "svg";
 
@@ -53,21 +52,23 @@ internal static class Upscaler
     // only the work is left. On the GPU the first run of a tile shape also compiles shaders: one blank tile does it now.
     public static Task Warm(UpscaleModel model, CancellationToken cancellationToken) => Task.Run(async () =>
     {
+        if ((uint)model >= (uint)Models.Length)
+            return;
         try { await AiSession.Gate.WaitAsync(cancellationToken); }
         catch (OperationCanceledException) { return; }
         try
         {
             var (file, inputName, core, margin) = Models[(int)model];
-            if (AiSession.IsLoaded(file) || cancellationToken.IsCancellationRequested)
+            if (AiSession.Upscaling.IsLoaded(file) || cancellationToken.IsCancellationRequested)
                 return;
-            AiSession.Prepare(file);
+            AiSession.Upscaling.Prepare(file);
             if (AiSession.OnGpu && !cancellationToken.IsCancellationRequested)
             {
                 int tile = core + 2 * margin;
-                using var warm = AiSession.Run(inputName, new DenseTensor<float>(new[] { 1, 3, tile, tile }));
+                using var warm = AiSession.Upscaling.Run(inputName, new DenseTensor<float>(new[] { 1, 3, tile, tile }));
             }
         }
-        catch (Exception error) when (error is not OutOfMemoryException)
+        catch (Exception error)
         {
             // Only a head start: the real job opens the model again and reports any error.
             System.Diagnostics.Debug.WriteLine(error);
@@ -85,18 +86,21 @@ internal static class Upscaler
     {
         if (factor is not (2 or 4))
             throw new ConversionException("Choose ×2 or ×4.");
-        using var output = new StagedOutput(source, destination, target);
+        if ((uint)model >= (uint)Models.Length)
+            throw new ConversionException("Unsupported upscaling model.");
         await AiSession.Gate.WaitAsync(cancellationToken);
         try
         {
+            using var output = new StagedOutput(source, destination, target);
             string tooLarge = factor == 4 ? "Photo is too large for ×4. Try ×2." : "Photo is too large to upscale.";
-            var (pixels, width, height) = await ImageCodec.Current.ReadAsync(source, size => Fits(size, factor), tooLarge);
+            var (pixels, width, height) = await ImageCodec.Current.ReadAsync(source, size => Fits(size, factor), tooLarge, cancellationToken);
 
             var result = Enlarge(pixels, width, height, factor, model, progress, cancellationToken);
             var size = new PixelSize(width * factor, height * factor);
             bool alpha = HasTransparency(pixels);
             if (alpha)
                 CopyAlpha(pixels, width, height, result, size);
+            pixels = null!;
 
             cancellationToken.ThrowIfCancellationRequested();
             // JPG has no transparency: as in Convert, transparent areas become white.
@@ -114,6 +118,8 @@ internal static class Upscaler
             {
                 OutOfMemoryException => "Not enough memory. Try ×2 or a smaller photo.",
                 UnauthorizedAccessException => "Cannot write to this folder.",
+                FileNotFoundException => "Photo missing. Add it again.",
+                IOException => "Could not save the photo. Check available disk space and close the destination file if it is open.",
                 _ => "Upscaling failed."
             });
         }
@@ -131,7 +137,7 @@ internal static class Upscaler
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        AiSession.Prepare(Models[(int)model].File);
+        AiSession.Upscaling.Prepare(Models[(int)model].File);
         var (_, inputName, core, margin) = Models[(int)model];
         // A small photo isn't stretched to the full tile: it's processed at its own size.
         int coreWidth = Math.Min(core, width), coreHeight = Math.Min(core, height);
@@ -143,6 +149,8 @@ internal static class Upscaler
         var input = new DenseTensor<float>(new[] { 1, 3, tileHeight, tileWidth });
         var buffer = input.Buffer;
         int done = 0;
+        const float inv255 = 1f / 255f;
+        float outputScale = 255f / (step * step);
         for (int row = 0; row < rows; row++)
             for (int column = 0; column < columns; column++)
             {
@@ -156,37 +164,60 @@ internal static class Upscaler
                         int sx = Math.Clamp(left - margin + x, 0, width - 1);
                         long at = ((long)sy * width + sx) * 4;
                         int to = y * tileWidth + x;
-                        span[to] = source[at + 2] / 255f;
-                        span[plane + to] = source[at + 1] / 255f;
-                        span[2 * plane + to] = source[at] / 255f;
+                        span[to] = source[at + 2] * inv255;
+                        span[plane + to] = source[at + 1] * inv255;
+                        span[2 * plane + to] = source[at] * inv255;
                     }
                 });
                 cancellationToken.ThrowIfCancellationRequested();
-                using (var results = AiSession.Run(inputName, input))
+                using (var results = AiSession.Upscaling.Run(inputName, input))
                 {
                     var result = ((DenseTensor<float>)results[0].AsTensor<float>()).Buffer;
                     int usedWidth = Math.Min(coreWidth, width - left), usedHeight = Math.Min(coreHeight, height - top);
-                    Parallel.For(0, usedHeight * factor, y =>
+                    int outRows = usedHeight * factor, outCols = usedWidth * factor;
+                    if (step == 1)
                     {
-                        var big = result.Span;
-                        int by = margin * 4 + y * step;
-                        long rowStart = ((long)(top * factor + y) * outWidth + left * factor) * 4;
-                        for (int x = 0; x < usedWidth * factor; x++)
+                        Parallel.For(0, outRows, y =>
                         {
-                            int bx = margin * 4 + x * step;
-                            long to = rowStart + x * 4L;
-                            for (int channel = 0; channel < 3; channel++)
+                            var big = result.Span;
+                            int by = margin * 4 + y;
+                            int baseIndex = by * bigWidth + margin * 4;
+                            long rowStart = ((long)(top * factor + y) * outWidth + left * factor) * 4;
+                            for (int x = 0; x < outCols; x++)
                             {
-                                float sum = 0;
-                                int offset = channel * bigPlane;
-                                for (int dy = 0; dy < step; dy++)
-                                    for (int dx = 0; dx < step; dx++)
-                                        sum += big[offset + (by + dy) * bigWidth + bx + dx];
-                                output[to + 2 - channel] = (byte)Math.Clamp(sum / (step * step) * 255f + 0.5f, 0, 255);
+                                int idx = baseIndex + x;
+                                long to = rowStart + x * 4L;
+                                output[to + 2] = (byte)Math.Clamp(big[idx] * 255f + 0.5f, 0, 255);
+                                output[to + 1] = (byte)Math.Clamp(big[bigPlane + idx] * 255f + 0.5f, 0, 255);
+                                output[to] = (byte)Math.Clamp(big[2 * bigPlane + idx] * 255f + 0.5f, 0, 255);
+                                output[to + 3] = 255;
                             }
-                            output[to + 3] = 255;
-                        }
-                    });
+                        });
+                    }
+                    else
+                    {
+                        Parallel.For(0, outRows, y =>
+                        {
+                            var big = result.Span;
+                            int by = margin * 4 + y * step;
+                            long rowStart = ((long)(top * factor + y) * outWidth + left * factor) * 4;
+                            for (int x = 0; x < outCols; x++)
+                            {
+                                int bx = margin * 4 + x * step;
+                                long to = rowStart + x * 4L;
+                                for (int channel = 0; channel < 3; channel++)
+                                {
+                                    float sum = 0;
+                                    int offset = channel * bigPlane;
+                                    for (int dy = 0; dy < step; dy++)
+                                        for (int dx = 0; dx < step; dx++)
+                                            sum += big[offset + (by + dy) * bigWidth + bx + dx];
+                                    output[to + 2 - channel] = (byte)Math.Clamp(sum * outputScale + 0.5f, 0, 255);
+                                }
+                                output[to + 3] = 255;
+                            }
+                        });
+                    }
                 }
                 progress?.Report(Math.Min(0.99, ++done / (double)(rows * columns)));
             }
@@ -221,11 +252,20 @@ internal static class Upscaler
     private static void CopyAlpha(byte[] source, int width, int height, byte[] output, PixelSize size)
     {
         var alpha = new byte[(long)width * height];
-        for (long index = 0; index < alpha.LongLength; index++)
-            alpha[index] = source[index * 4 + 3];
+        Parallel.For(0, height, y =>
+        {
+            long row = (long)y * width;
+            for (int x = 0; x < width; x++)
+                alpha[row + x] = source[(row + x) * 4 + 3];
+        });
         var large = ImageCodec.Current.Resize(alpha, width, height, size.Width, size.Height, 1);
-        for (long index = 0; index < large.LongLength; index++)
-            output[index * 4 + 3] = large[index];
+        int outWidth = size.Width;
+        Parallel.For(0, size.Height, y =>
+        {
+            long row = (long)y * outWidth;
+            for (int x = 0; x < outWidth; x++)
+                output[(row + x) * 4 + 3] = large[row + x];
+        });
     }
 
     internal static string Temporary(List<string> temporary, string extension) => ExternalTools.Temporary(temporary, extension);

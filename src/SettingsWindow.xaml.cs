@@ -23,6 +23,7 @@ public partial class SettingsWindow : Window
     private bool validHex = true;
     private bool capturing;
     private bool upscaleOnCpu;
+    private bool cutoutOnCpu;
     private double hue;
     private double saturation;
     private double value;
@@ -45,11 +46,27 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         Resources.MergedDictionaries.Add(new ResourceDictionary());
         // the global shortcut is only paused while this window records one
-        Closed += (_, _) => Capturing = false;
+        Closed += (_, _) =>
+        {
+            Capturing = false;
+            StopLiveDot();
+            foreach (var running in counting.Values)
+                System.Windows.Media.CompositionTarget.Rendering -= running;
+            counting.Clear();
+            WindowGlass.SetDesktop(null);
+            GlassPreviewScene.SetDesktop(null);
+        };
         Deactivated += (_, _) =>
         {
             if (!Capturing)
                 return;
+            Capturing = false;
+            RenderShortcut();
+            UpdateStatus();
+        };
+        ChangeShortcut.LostKeyboardFocus += (_, _) =>
+        {
+            if (!Capturing) return;
             Capturing = false;
             RenderShortcut();
             UpdateStatus();
@@ -84,6 +101,7 @@ public partial class SettingsWindow : Window
                 }
                 else
                 {
+                    StopCount(PresenceStatus);
                     counts.Remove(PresenceStatus);
                     PresenceStatus.FontSize = 15;
                     PresenceUnit.Visibility = Visibility.Collapsed;
@@ -103,7 +121,9 @@ public partial class SettingsWindow : Window
             }
             foreach (var period in periods)
                 period.Checked += (_, _) => ShowPresence();
-            BreatheLiveDot();
+            LiveDot.IsVisibleChanged += (_, _) => { if (LiveDot.IsVisible) BreatheLiveDot(); else StopLiveDot(); };
+            if (LiveDot.IsVisible)
+                BreatheLiveDot();
             ShowPresence();
             presence.Changed += ShowPresence;
             Closed += (_, _) => presence.Changed -= ShowPresence;
@@ -117,7 +137,8 @@ public partial class SettingsWindow : Window
         RenderStyles();
         RenderShortcut();
         upscaleOnCpu = theme.UpscaleOnCpu;
-        RenderUpscaleDevice();
+        cutoutOnCpu = theme.EffectiveCutoutOnCpu;
+        RenderDevices();
         glassStrength = Math.Clamp(theme.GlassStrength, 0, 1);
         darkBackdrop = GlassSampleScene(light: false);
         GlassSample.Source = darkBackdrop;
@@ -130,7 +151,9 @@ public partial class SettingsWindow : Window
         PrismSlider.Value = Math.Round(prismStrength * 100);
         PrismValue.Text = $"{PrismSlider.Value}%";
         GlassPreviewScene.Refracted += UpdateGlassPreviewTint;
-        GlassPreview.LayoutUpdated += (_, _) => UpdateGlassPreviewGeometry();
+        GlassPreview.SizeChanged += (_, _) => UpdateGlassPreviewGeometry();
+        GlassPreviewTint.SizeChanged += (_, _) => UpdateGlassPreviewGeometry();
+        GlassPreviewTint.IsVisibleChanged += (_, _) => UpdateGlassPreviewGeometry();
         UpdateGlassPreviewTint();
     }
 
@@ -365,8 +388,8 @@ public partial class SettingsWindow : Window
     // Credits: models, libraries, external programs and typefaces used by Winky (full texts in THIRD-PARTY-NOTICES.md).
     private static readonly (string Name, string What, string License, string Url)[] Credits =
     {
-        ("BiRefNet (lite)", "Remove background model · © 2024 Zheng Peng et al.", "MIT", "https://github.com/ZhengPeng7/BiRefNet"),
-        ("WinkyUpscaler", "Upscaling models (Fast and Detailed), made by the Winky team. Built on the PLKSR architecture by Dongheon Lee et al.", "Winky", "https://github.com/dslisleedh/PLKSR"),
+        ("BiRefNet Lite (General and Matting)", "Remove background model · © 2024 Zheng Peng et al.", "MIT", "https://github.com/ZhengPeng7/BiRefNet"),
+        ("WinkyUpscaler", "Upscaling models (Fast and Detailed), made by the Winky team. Built on the PLKSR architecture by Dongheon Lee et al.", "Apache 2.0", "https://github.com/dslisleedh/PLKSR"),
         ("ONNX Runtime", "Runs the AI models on the CPU and GPU · © Microsoft Corporation", "MIT", "https://github.com/microsoft/onnxruntime"),
         ("DirectML", "GPU acceleration on any DirectX 12 graphics card · © Microsoft Corporation", "Microsoft DirectML license", "https://github.com/microsoft/DirectML"),
         ("SharpVectors", "Reads SVG files in Convert · © Elinam LLC", "BSD 3-Clause", "https://github.com/ElinamLLC/SharpVectors"),
@@ -381,12 +404,17 @@ public partial class SettingsWindow : Window
     private readonly Dictionary<TextBlock, EventHandler> counting = new();
     private static bool Animated => SystemParameters.ClientAreaAnimation;
 
+    private void StopCount(TextBlock target)
+    {
+        if (counting.Remove(target, out var running))
+            System.Windows.Media.CompositionTarget.Rendering -= running;
+    }
+
     private void CountTo(TextBlock target, long to, Func<long, string> format, bool pulse)
     {
         long from = counts.TryGetValue(target, out var shown) ? shown : to;
         counts[target] = to;
-        if (counting.Remove(target, out var running))
-            System.Windows.Media.CompositionTarget.Rendering -= running;
+        StopCount(target);
         if (from == to || !Animated)
         {
             target.Text = format(to);
@@ -434,7 +462,11 @@ public partial class SettingsWindow : Window
             {
                 BeginTime = TimeSpan.FromMilliseconds(250)
             };
-            back.Completed += (_, _) => target.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+            back.Completed += (_, _) =>
+            {
+                if (ReferenceEquals(target.Foreground, brush))
+                    target.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+            };
             brush.BeginAnimation(SolidColorBrush.ColorProperty, back);
         }
     }
@@ -457,10 +489,10 @@ public partial class SettingsWindow : Window
         move.BeginAnimation(TranslateTransform.YProperty, rise);
     }
 
-    // The green dot breathes slowly, like a live indicator; still when animations are off.
+    // The green dot breathes slowly, like a live indicator; still when animations are off or hidden.
     private void BreatheLiveDot()
     {
-        if (!Animated)
+        if (!Animated || !LiveDot.IsVisible)
             return;
         var grow = new System.Windows.Media.Animation.DoubleAnimation(1, 2.2, TimeSpan.FromMilliseconds(1600))
         {
@@ -474,6 +506,13 @@ public partial class SettingsWindow : Window
         LiveHaloScale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
         LiveHaloScale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
         LiveHalo.BeginAnimation(OpacityProperty, fade);
+    }
+
+    private void StopLiveDot()
+    {
+        LiveHaloScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        LiveHaloScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        LiveHalo.BeginAnimation(OpacityProperty, null);
     }
 
     private void RenderCredits()
@@ -609,16 +648,21 @@ public partial class SettingsWindow : Window
         ReportStatus($"“{style.Name}” removed. Click Apply to confirm.");
     }
 
-    private void SelectUpscaleDevice(object sender, RoutedEventArgs e)
+    private void SelectDevice(object sender, RoutedEventArgs e)
     {
-        upscaleOnCpu = sender == CpuChoice;
-        RenderUpscaleDevice();
+        if (sender == CutoutCpuChoice || sender == CutoutGpuChoice)
+            cutoutOnCpu = sender == CutoutCpuChoice;
+        else
+            upscaleOnCpu = sender == CpuChoice;
+        RenderDevices();
     }
 
-    private void RenderUpscaleDevice()
+    private void RenderDevices()
     {
         SetChoiceAppearance(GpuChoice, !upscaleOnCpu);
         SetChoiceAppearance(CpuChoice, upscaleOnCpu);
+        SetChoiceAppearance(CutoutGpuChoice, !cutoutOnCpu);
+        SetChoiceAppearance(CutoutCpuChoice, cutoutOnCpu);
     }
 
     private static void SetChoiceAppearance(Button button, bool selected)
@@ -688,25 +732,37 @@ public partial class SettingsWindow : Window
         RenderColors();
     }
 
+    private bool pickingColor;
+
     private void RenderColors()
     {
         UpdateChrome();
-        BackgroundSwatch.Background = new SolidColorBrush(background);
-        AccentSwatch.Background = new SolidColorBrush(accent);
+        var backgroundBrush = FrozenBrush(background);
+        var accentBrush = FrozenBrush(accent);
+        BackgroundSwatch.Background = backgroundBrush;
+        AccentSwatch.Background = accentBrush;
         BackgroundHex.Text = FormatHex(background);
         AccentHex.Text = FormatHex(accent);
-        PreviewTool.Background = AccentSwatch.Background;
+        PreviewTool.Background = accentBrush;
 
         // The icon changes gradient with the colors, in the preview and at the top of the window.
         var icon = GlossIcon.Create(accent, background);
         PreviewIcon.Source = icon;
         HeaderIcon.Source = icon;
         AboutIcon.Source = icon;
-        Icon = GlossIcon.Render(icon, 32);
-        PreviewToolText.Foreground = PreviewKey.Foreground = new SolidColorBrush(WheelTheme.Ink(accent));
+        if (!pickingColor)
+            Icon = GlossIcon.Render(icon, 32);
+        PreviewToolText.Foreground = PreviewKey.Foreground = FrozenBrush(WheelTheme.Ink(accent));
         UpdateStyleSelection();
         UpdateGlassPreviewColors();
         UpdatePickerMarkers();
+    }
+
+    private static SolidColorBrush FrozenBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
     }
 
     // The Settings wear the palette's own glass (OverlayGlass): what's behind the window, captured with the
@@ -765,7 +821,8 @@ public partial class SettingsWindow : Window
     // Moved: once it settles, the whole scene is captured again at the new place.
     private async void RefreshWindowGlass()
     {
-        if (glassBusy || !IsVisible || WindowState == WindowState.Minimized || WindowGlass.ActualWidth <= 0
+        if (glassBusy || !IsVisible || WindowState == WindowState.Minimized
+            || WindowGlass.ActualWidth <= 0 || WindowGlass.ActualHeight <= 0
             || (DateTime.UtcNow - movedAt).TotalMilliseconds < 140)
             return;
         var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
@@ -832,14 +889,14 @@ public partial class SettingsWindow : Window
             return;
         var canvas = CanvasColor();
         var tint = WheelTheme.GlassTint(canvas, glassStrength, WindowGlass.PickerLight);
-        tint.A = Math.Max(tint.A, (byte)150);
+        tint.A = Math.Max(tint.A, (byte)105);
         var dictionary = Resources.MergedDictionaries[0];
         if (dictionary["Canvas"] is SolidColorBrush current && current.Color == tint)
             return;
         dictionary["Canvas"] = new SolidColorBrush(tint);
     }
 
-    private Color CanvasColor() => Mix(background, WheelTheme.Ink(background) == Colors.Black ? Colors.White : Colors.Black, .26);
+    private Color CanvasColor() => Mix(background, WheelTheme.Ink(background) == Colors.Black ? Colors.White : Colors.Black, .14);
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
@@ -951,20 +1008,20 @@ public partial class SettingsWindow : Window
         byte A(double opacity) => glassOn ? (byte)Math.Round(255 * opacity) : (byte)255;
         Resources.MergedDictionaries[0] = new ResourceDictionary
         {
-            ["Base"] = new SolidColorBrush(canvas),
-            ["Canvas"] = new SolidColorBrush(glassOn ? Colors.Transparent : canvas),
-            ["Sidebar"] = new SolidColorBrush(Color.FromArgb(A(.22), sidebar.R, sidebar.G, sidebar.B)),
-            ["Panel"] = new SolidColorBrush(Color.FromArgb(A(.42), panel.R, panel.G, panel.B)),
-            ["Raised"] = new SolidColorBrush(raised),
-            ["Hover"] = new SolidColorBrush(hover),
-            ["Selection"] = new SolidColorBrush(selection),
-            ["Line"] = new SolidColorBrush(Mix(canvas, ink, .22)),
-            ["Ink"] = new SolidColorBrush(ink),
-            ["Muted"] = new SolidColorBrush(TowardInk(Mix(ink, canvas, .30), 4.5, canvas, sidebar, panel, selection)),
-            ["AccentMark"] = new SolidColorBrush(mark),
-            ["Action"] = new SolidColorBrush(action),
-            ["ActionInk"] = new SolidColorBrush(WheelTheme.Ink(action)),
-            ["ErrorInk"] = new SolidColorBrush(TowardInk(
+            ["Base"] = FrozenBrush(canvas),
+            ["Canvas"] = FrozenBrush(glassOn ? Colors.Transparent : canvas),
+            ["Sidebar"] = FrozenBrush(Color.FromArgb(A(.22), sidebar.R, sidebar.G, sidebar.B)),
+            ["Panel"] = FrozenBrush(Color.FromArgb(A(.28), panel.R, panel.G, panel.B)),
+            ["Raised"] = FrozenBrush(raised),
+            ["Hover"] = FrozenBrush(hover),
+            ["Selection"] = FrozenBrush(selection),
+            ["Line"] = FrozenBrush(Mix(canvas, ink, .22)),
+            ["Ink"] = FrozenBrush(ink),
+            ["Muted"] = FrozenBrush(TowardInk(Mix(ink, canvas, .30), 4.5, canvas, sidebar, panel, selection)),
+            ["AccentMark"] = FrozenBrush(mark),
+            ["Action"] = FrozenBrush(action),
+            ["ActionInk"] = FrozenBrush(WheelTheme.Ink(action)),
+            ["ErrorInk"] = FrozenBrush(TowardInk(
                 light ? Color.FromRgb(157, 36, 61) : Color.FromRgb(255, 190, 208), 4.5, canvas, panel))
         };
         chromeColors = (background, accent);
@@ -1034,12 +1091,21 @@ public partial class SettingsWindow : Window
     private void PickStart(object sender, MouseButtonEventArgs e)
     {
         var surface = (Grid)sender;
+        pickingColor = true;
         surface.Focus();
         surface.CaptureMouse();
         Pick(surface, e.GetPosition(surface));
     }
 
-    private void PickEnd(object sender, MouseButtonEventArgs e) => ((Grid)sender).ReleaseMouseCapture();
+    private void PickEnd(object sender, MouseButtonEventArgs e)
+    {
+        ((Grid)sender).ReleaseMouseCapture();
+        if (pickingColor)
+        {
+            pickingColor = false;
+            Icon = GlossIcon.Render(GlossIcon.Create(accent, background), 32);
+        }
+    }
 
     private void PickMove(object sender, MouseEventArgs e)
     {
@@ -1129,6 +1195,7 @@ public partial class SettingsWindow : Window
 
     private void BeginCapture(object sender, RoutedEventArgs e)
     {
+        ChangeShortcut.Focus();
         Capturing = !Capturing;
         RenderShortcut();
         UpdateStatus();
@@ -1140,6 +1207,7 @@ public partial class SettingsWindow : Window
             return;
         e.Handled = true;
         Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (e.IsRepeat) return;
         if (key == Key.Escape)
             Capturing = false;
         else
@@ -1147,7 +1215,7 @@ public partial class SettingsWindow : Window
             var modifiers = Keyboard.Modifiers;
             if (!OpeningShortcut.MainKeyAllowed(key) || modifiers == ModifierKeys.None || modifiers.HasFlag(ModifierKeys.Windows))
                 return;
-            shortcut = new OpeningShortcut((uint)modifiers, (uint)KeyInterop.VirtualKeyFromKey(key));
+            shortcut = OpeningShortcut.Capture(key, modifiers, Keyboard.IsKeyDown(Key.RightAlt));
             Capturing = false;
         }
         RenderShortcut();
@@ -1194,17 +1262,20 @@ public partial class SettingsWindow : Window
     {
         if (!validHex || capturing)
             return;
-        if (!Startup.Set(StartupSwitch.IsChecked == true))
+        bool wantStartup = StartupSwitch.IsChecked == true;
+        string? error = saveSettings(new WheelTheme(FormatHex(background), FormatHex(accent), shortcut, upscaleOnCpu,
+            styles.Count > 0 ? styles.ToArray() : null, glassStrength, prismStrength, PresenceSwitch.IsChecked == true, paletteSize, cutoutOnCpu));
+        if (error is not null)
         {
-            ReportStatus("Windows did not allow changing Start with Windows.", error: true);
+            ReportStatus(error, error: true);
             return;
         }
-        string? error = saveSettings(new WheelTheme(FormatHex(background), FormatHex(accent), shortcut, upscaleOnCpu,
-            styles.Count > 0 ? styles.ToArray() : null, glassStrength, prismStrength, PresenceSwitch.IsChecked == true, paletteSize));
-        if (error is null)
-            DialogResult = true;
-        else
-            ReportStatus(error, error: true);
+        if (!Startup.Set(wantStartup))
+        {
+            ReportStatus("Settings saved, but Windows did not allow changing Start with Windows.", error: true);
+            return;
+        }
+        DialogResult = true;
     }
 }
 

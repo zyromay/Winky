@@ -25,13 +25,17 @@ internal sealed class PhotoshopBridge : IDisposable
     private readonly string version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
     private readonly CancellationTokenSource stop = new();
     private long lastBeat; // Environment.TickCount64 is well past 2 s after boot, so 0 means "never".
+    private readonly object offerSync = new();
     private PhotoshopTransfer? offered;
+    private int offerGeneration;
+    private Task? activeJob;
+    private Task? loopTask;
 
     internal PhotoshopBridge()
     {
         try { Directory.CreateDirectory(folder); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        _ = Task.Run(LoopAsync);
+        loopTask = Task.Run(LoopAsync);
     }
 
     internal bool PanelOpen
@@ -64,13 +68,28 @@ internal sealed class PhotoshopBridge : IDisposable
                         File.WriteAllText(Path.Combine(folder, "winky-ready.txt"), version);
                         lastBeat = now;
                     }
-                    foreach (string request in Directory.GetFiles(folder, "cutout-*.raw"))
-                        await ProcessAsync(request);
+                    // Run cutout work on a separate serialized task so the heartbeat keeps firing every 2 s.
+                    if (activeJob is null || activeJob.IsCompleted)
+                    {
+                        string[] requests = Directory.GetFiles(folder, "cutout-*.raw");
+                        if (requests.Length > 0)
+                            activeJob = ProcessQueueAsync(requests);
+                    }
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             }
         }
         catch (OperationCanceledException) { }
+    }
+
+    private async Task ProcessQueueAsync(string[] requests)
+    {
+        foreach (string request in requests)
+        {
+            if (stop.IsCancellationRequested)
+                return;
+            await ProcessAsync(request);
+        }
     }
 
     private async Task ProcessAsync(string request)
@@ -86,26 +105,20 @@ internal sealed class PhotoshopBridge : IDisposable
         try { File.Move(request, work, overwrite: true); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
 
-        string temp = Path.Combine(AppPaths.Temp, "Photoshop");
-        string source = Path.Combine(temp, $"layer-{id}.png");
-        string output = Path.Combine(temp, $"layer-{id}-cutout.png");
         string status = Path.Combine(folder, $"cutout-{id}.status");
+        string mask = Path.Combine(folder, $"cutout-{id}.mask");
+        string staged = mask + ".tmp";
         try
         {
             if (DateTime.UtcNow - File.GetLastWriteTimeUtc(work) > RequestLifetime)
                 return; // The panel has given up on it.
-            Directory.CreateDirectory(temp);
             WriteStatus(status, "Reading the layer…");
             var (pixels, width, height) = ReadRequest(work);
-            await ImageCodec.Current.WriteAsync(pixels, width, height, true, source, "png", null, stop.Token);
-            var cutout = await BackgroundRemover.RemoveAsync(source, false, output,
+            var alpha = await BackgroundRemover.RemoveMaskAsync(pixels, width, height,
                 new Steps(step => WriteStatus(status, step)), stop.Token);
             WriteStatus(status, "Building the mask…");
-            var (result, resultWidth, resultHeight) = WpfImageCodec.ReadBgra(cutout.Output);
-            string mask = Path.Combine(folder, $"cutout-{id}.mask");
-            string staged = mask + ".tmp";
             Upscaler.Delete(staged);
-            PhotoshopTransfer.SaveMask(staged, pixels, width, height, result, resultWidth, resultHeight, 0, 0);
+            PhotoshopTransfer.SaveMaskFromAlpha(staged, pixels, alpha, width, height);
             File.Move(staged, mask, overwrite: true);
             Application.Current?.Dispatcher.BeginInvoke(() => LivePresence.Record("background", "photo"));
         }
@@ -120,8 +133,7 @@ internal sealed class PhotoshopBridge : IDisposable
         finally
         {
             Upscaler.Delete(work);
-            Upscaler.Delete(source);
-            Upscaler.Delete(output);
+            Upscaler.Delete(staged);
             Upscaler.Delete(status);
         }
     }
@@ -140,43 +152,82 @@ internal sealed class PhotoshopBridge : IDisposable
         if (stream.Length != 16 + (long)width * height * components)
             throw new ConversionException("Photoshop sent an incomplete layer. Try again.");
 
-        var data = reader.ReadBytes(width * height * components);
-        var bgra = new byte[(long)width * height * 4];
-        Parallel.For(0, height, y =>
+        if (components == 4)
         {
-            long from = (long)y * width * components, to = (long)y * width * 4;
-            for (int x = 0; x < width; x++, from += components, to += 4)
+            // Convert RGBA → BGRA in place to avoid allocating a second 200 MB buffer.
+            var bgra = new byte[(long)width * height * 4];
+            stream.ReadExactly(bgra);
+            Parallel.For(0, height, y =>
             {
-                bgra[to] = data[from + 2];
-                bgra[to + 1] = data[from + 1];
-                bgra[to + 2] = data[from];
-                bgra[to + 3] = components == 4 ? data[from + 3] : (byte)255;
+                long row = (long)y * width * 4;
+                for (int x = 0; x < width; x++, row += 4)
+                    (bgra[row], bgra[row + 2]) = (bgra[row + 2], bgra[row]);
+            });
+            return (bgra, width, height);
+        }
+        else
+        {
+            // Read RGB in row chunks directly into the BGRA buffer.
+            var bgra = new byte[(long)width * height * 4];
+            int rowRgbBytes = width * 3;
+            int chunkRows = Math.Max(1, (256 * 1024) / Math.Max(1, rowRgbBytes));
+            var chunk = new byte[chunkRows * rowRgbBytes];
+            int y = 0;
+            while (y < height)
+            {
+                int rows = Math.Min(chunkRows, height - y);
+                int bytes = rows * rowRgbBytes;
+                stream.ReadExactly(chunk.AsSpan(0, bytes));
+                int startY = y;
+                Parallel.For(0, rows, ry =>
+                {
+                    int from = ry * rowRgbBytes;
+                    long to = (long)(startY + ry) * width * 4;
+                    for (int x = 0; x < width; x++, from += 3, to += 4)
+                    {
+                        bgra[to] = chunk[from + 2];
+                        bgra[to + 1] = chunk[from + 1];
+                        bgra[to + 2] = chunk[from];
+                        bgra[to + 3] = 255;
+                    }
+                });
+                y += rows;
             }
-        });
-        return (bgra, width, height);
+            return (bgra, width, height);
+        }
     }
 
     // Called after a Remove background in Winky: the panel shows it with a preview and adds it with one click.
     internal void Offer(PhotoshopTransfer transfer)
     {
-        if (!PanelOpen || ReferenceEquals(offered, transfer))
-            return;
-        offered = transfer;
+        int generation;
+        lock (offerSync)
+        {
+            if (!PanelOpen || ReferenceEquals(offered, transfer))
+                return;
+            generation = ++offerGeneration;
+        }
         string name = Path.GetFileName(transfer.Source);
         _ = Task.Run(async () =>
         {
+            string preview = Path.Combine(folder, "latest-preview.png");
+            string previewTemp = Path.Combine(folder, $"latest-preview-{Guid.NewGuid():N}.tmp");
             try
             {
+                CancellationToken token;
+                try { token = stop.Token; }
+                catch (ObjectDisposedException) { return; }
+
                 string payload = await transfer.PrepareAsync();
+                if (generation != Volatile.Read(ref offerGeneration))
+                    return;
                 string url = payload[(payload.IndexOf('\n') + 1)..];
                 var (pixels, width, height) = WpfImageCodec.ReadBgra(transfer.Output);
                 double scale = Math.Min(1, (double)PreviewSide / Math.Max(width, height));
                 int previewWidth = Math.Max(1, (int)Math.Round(width * scale)), previewHeight = Math.Max(1, (int)Math.Round(height * scale));
                 var small = ImageCodec.Current.Resize(pixels, width, height, previewWidth, previewHeight, 4);
                 OnChecker(small, previewWidth, previewHeight);
-                string preview = Path.Combine(folder, "latest-preview.png");
-                await ImageCodec.Current.WriteAsync(small, previewWidth, previewHeight, false, preview + ".tmp", "png", null, stop.Token);
-                File.Move(preview + ".tmp", preview, overwrite: true);
+                await ImageCodec.Current.WriteAsync(small, previewWidth, previewHeight, false, previewTemp, "png", null, token);
                 // The panel adds the whole photo (with the mask), so it shows the photo's size, not the cutout's.
                 var photo = new byte[24];
                 using (var stream = File.OpenRead(Path.Combine(new Uri(url).LocalPath, "photo.png")))
@@ -189,10 +240,21 @@ internal sealed class PhotoshopBridge : IDisposable
                     time = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                     transfer = url
                 });
-                Write(Path.Combine(folder, "latest.json"), json);
+                lock (offerSync)
+                {
+                    if (generation != offerGeneration)
+                        return;
+                    File.Move(previewTemp, preview, overwrite: true);
+                    Write(Path.Combine(folder, "latest.json"), json);
+                    offered = transfer;
+                }
             }
             catch (Exception error) when (error is ConversionException or IOException or UnauthorizedAccessException
-                or NotSupportedException or OutOfMemoryException or OperationCanceledException) { }
+                or NotSupportedException or OutOfMemoryException or OperationCanceledException or ObjectDisposedException) { }
+            finally
+            {
+                Upscaler.Delete(previewTemp);
+            }
         });
     }
 
@@ -214,12 +276,17 @@ internal sealed class PhotoshopBridge : IDisposable
 
     private static void Write(string path, string text)
     {
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(path + ".tmp", text);
-            File.Move(path + ".tmp", path, overwrite: true);
+            File.WriteAllText(temp, text);
+            File.Move(temp, path, overwrite: true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        finally
+        {
+            Upscaler.Delete(temp);
+        }
     }
 
     private sealed class Steps(Action<string> report) : IProgress<string>
@@ -229,7 +296,11 @@ internal sealed class PhotoshopBridge : IDisposable
 
     public void Dispose()
     {
-        stop.Cancel();
+        try { stop.Cancel(); }
+        catch (ObjectDisposedException) { }
+        try { loopTask?.Wait(500); }
+        catch (Exception) { }
+        stop.Dispose();
         try { File.Delete(Path.Combine(folder, "winky-ready.txt")); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }

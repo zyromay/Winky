@@ -14,8 +14,10 @@ internal sealed record SavedStyle(string Name, string Background, string Accent)
 internal sealed record WheelTheme(string Background, string Accent, OpeningShortcut? Shortcut = null, bool UpscaleOnCpu = false,
     SavedStyle[]? Styles = null, double GlassStrength = WheelTheme.DefaultGlass,
     double PrismStrength = WheelTheme.DefaultPrism, bool ShareUsage = true,
-    double PaletteSize = 0)
+    double PaletteSize = 0, bool? CutoutOnCpu = null)
 {
+    // Older themes stored a single device for both tools.
+    internal bool EffectiveCutoutOnCpu => CutoutOnCpu ?? UpscaleOnCpu;
     internal const int MaxStyles = 8;
     // Glass strength (0–1), "Glass effect" slider in Settings.
     internal const double DefaultGlass = .6;
@@ -38,9 +40,9 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
     internal OpeningShortcut EffectiveShortcut => Shortcut is { IsValid: true } ? Shortcut : OpeningShortcut.Default;
     private static string FilePath => AppPaths.LocalFile("theme.json");
 
-    internal static bool TryColor(string text, out Color color)
+    internal static bool TryColor(string? text, out Color color)
     {
-        if (text.Length == 7 && text[0] == '#' &&
+        if (text is { Length: 7 } && text[0] == '#' &&
             uint.TryParse(text.AsSpan(1), System.Globalization.NumberStyles.AllowHexSpecifier, null, out uint rgb))
         {
             color = Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
@@ -57,7 +59,17 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
             var theme = JsonSerializer.Deserialize<WheelTheme>(File.ReadAllText(FilePath));
             if (theme?.Background is { } background && theme.Accent is { } accent &&
                 TryColor(background, out _) && TryColor(accent, out _))
+            {
+                if (theme.Styles is not null)
+                {
+                    var valid = Array.FindAll(theme.Styles, s =>
+                        s is not null && !string.IsNullOrWhiteSpace(s.Name) &&
+                        TryColor(s.Background, out _) && TryColor(s.Accent, out _));
+                    if (valid.Length != theme.Styles.Length)
+                        theme = theme with { Styles = valid };
+                }
                 return theme;
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
         return Default;
@@ -67,14 +79,18 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
     {
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
         string temporary = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        bool moved = false;
         try
         {
             File.WriteAllText(temporary, JsonSerializer.Serialize(this));
             File.Move(temporary, FilePath, overwrite: true);
+            moved = true;
         }
         finally
         {
-            File.Delete(temporary);
+            if (!moved)
+                try { File.Delete(temporary); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }
 
@@ -101,13 +117,13 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
         var contrastColor = darkText ? Colors.White : Colors.Black;
         byte gray = (byte)Math.Round(Math.Clamp(light, 0, 1) * 255);
         var backdrop = Color.FromRgb(gray, gray, gray);
-        int minimum = (int)Math.Round(255 * (.68 - .27 * Math.Clamp(strength, 0, 1)));
+        int minimum = (int)Math.Round(255 * (.52 - .33 * Math.Clamp(strength, 0, 1)));
         int alpha = minimum;
 
         // Ease the tint towards the contrast colour as coverage rises, so difficult backdrops
         // can still show through without giving up the selected hue.
         Color Face(int coverage) =>
-            Blend(background, contrastColor, .08 + .24 * (coverage - minimum) / (255 - minimum));
+            Blend(background, contrastColor, .28 * (coverage - minimum) / (255 - minimum));
 
         bool Readable(int coverage)
         {

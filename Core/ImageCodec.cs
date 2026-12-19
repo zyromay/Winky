@@ -9,7 +9,8 @@ namespace Winky;
 internal interface IImageCodec
 {
     // Photo already rotated per EXIF. If fits rejects the size, throws ConversionException(tooLarge).
-    Task<(byte[] Pixels, int Width, int Height)> ReadAsync(string source, Func<PixelSize, bool> fits, string tooLarge);
+    Task<(byte[] Pixels, int Width, int Height)> ReadAsync(string source, Func<PixelSize, bool> fits, string tooLarge,
+        CancellationToken cancellationToken = default);
 
     // Smooth resize of a BGRA image, or of a single channel (gray) if channels = 1.
     byte[] Resize(byte[] pixels, int width, int height, int newWidth, int newHeight, int channels);
