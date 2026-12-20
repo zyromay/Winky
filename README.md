@@ -1,8 +1,8 @@
 ![Winky for Windows · Ctrl + Shift + Space](docs/assets/winky/winky.png)
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky-Releases/releases/latest/download/Winky-Setup-1.0.0.exe"><b>Download for Windows</b></a> &nbsp; &middot; &nbsp;
-  <a href="https://github.com/zyromay/Winky-Releases/releases/latest">Release notes &amp; checksum</a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><b>Download for Windows</b></a> &nbsp; &middot; &nbsp;
+  <a href="https://github.com/zyromay/Winky/releases/latest">Release notes &amp; checksum</a>
 </p>
 
 <p align="center">
