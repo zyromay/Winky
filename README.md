@@ -10,32 +10,34 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="360"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="https://getwinky.me/download/downloads.svg?v=1" alt="Total downloads" width="260"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="https://getwinky.me/download/downloads.svg?v=2" alt="Total downloads" width="260"></a>
 </p>
 
 <p align="center">
-  <img src="docs/assets/winky/chips.png" alt="Open source, no account, no watermark, runs on your PC" width="520">
+  <img src="docs/assets/winky/chips.png" alt="Open source, no account, no watermark, runs on your PC" width="580">
 </p>
 
 <p align="center">
-  <a href="https://getwinky.me"><img src="docs/assets/winky/btn-website.png" alt="Website" width="128"></a>
-  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="docs/assets/winky/btn-releases.png" alt="Release notes and checksum" width="128"></a>
-  <a href="https://www.youtube.com/@winkytools"><img src="docs/assets/winky/btn-youtube.png" alt="YouTube" width="128"></a>
-  <a href="https://www.instagram.com/winkytools/"><img src="docs/assets/winky/btn-instagram.png" alt="Instagram" width="128"></a>
-  <a href="https://www.tiktok.com/@winkytools"><img src="docs/assets/winky/btn-tiktok.png" alt="TikTok" width="128"></a>
+  <a href="https://getwinky.me"><img src="docs/assets/winky/btn-website.png" alt="Website" width="140"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="docs/assets/winky/btn-releases.png" alt="Release notes and checksum" width="140"></a>
+  <a href="https://www.youtube.com/@winkytools"><img src="docs/assets/winky/btn-youtube.png" alt="YouTube" width="140"></a>
+  <a href="https://www.instagram.com/winkytools/"><img src="docs/assets/winky/btn-instagram.png" alt="Instagram" width="140"></a>
+  <a href="https://www.tiktok.com/@winkytools"><img src="docs/assets/winky/btn-tiktok.png" alt="TikTok" width="140"></a>
 </p>
 
-## See it in action
+<p align="center"><img src="docs/assets/winky/head-action.png" alt="See it in action" width="100%"></p>
 
 <p align="center">
   <img src="docs/assets/winky/demo.webp" alt="Winky removing a background, upscaling, compressing, converting and saving from a link" width="100%">
 </p>
 
 <br>
+
+<p align="center"><img src="docs/assets/winky/head-tools.png" alt="What you can do" width="100%"></p>
 
 <p align="center">
   <img src="docs/assets/winky/card-compress.jpg" alt="Compress photos and videos" width="720">
@@ -68,10 +70,10 @@
 <br>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="360"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
-## More
+<p align="center"><img src="docs/assets/winky/head-more.png" alt="More" width="100%"></p>
 
 <details>
 <summary><b>Formats and details</b></summary>
@@ -151,13 +153,13 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 
 </details>
 
-## Star history
+<p align="center"><img src="docs/assets/winky/head-stars.png" alt="Star history" width="100%"></p>
 
 If Winky saves you time, leave a ⭐
 
-[![Star history of Winky since launch](https://getwinky.me/download/stars.svg?v=1)](https://github.com/zyromay/Winky)
+[![Star history of Winky since launch](https://getwinky.me/download/stars.svg?v=2)](https://github.com/zyromay/Winky)
 
-## License
+<p align="center"><img src="docs/assets/winky/head-license.png" alt="License" width="100%"></p>
 
 The source code is under the [MIT License](LICENSE). The WinkyUpscaler models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
