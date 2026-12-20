@@ -10,18 +10,23 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="https://img.shields.io/badge/Download_for_Windows-free-7C4DFF?style=for-the-badge" alt="Download for Windows" height="44"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="360"></a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Windows-10_%7C_11-1b1530?style=flat-square" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/license-MIT-1b1530?style=flat-square" alt="MIT license">
-  <img src="https://img.shields.io/badge/account-not_needed-1b1530?style=flat-square" alt="No account needed">
-  <img src="https://img.shields.io/badge/watermark-none-1b1530?style=flat-square" alt="No watermark">
+  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="https://getwinky.me/download/downloads.svg?v=1" alt="Total downloads" width="260"></a>
 </p>
 
 <p align="center">
-  <a href="https://getwinky.me">Website</a> &nbsp;&middot;&nbsp; <a href="https://github.com/zyromay/Winky/releases/latest">Release notes &amp; checksum</a> &nbsp;&middot;&nbsp; <a href="https://www.youtube.com/@winkytools">YouTube</a> &nbsp;&middot;&nbsp; <a href="https://www.instagram.com/winkytools/">Instagram</a> &nbsp;&middot;&nbsp; <a href="https://www.tiktok.com/@winkytools">TikTok</a>
+  <img src="docs/assets/winky/chips.png" alt="Open source, no account, no watermark, runs on your PC" width="520">
+</p>
+
+<p align="center">
+  <a href="https://getwinky.me"><img src="docs/assets/winky/btn-website.png" alt="Website" width="128"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="docs/assets/winky/btn-releases.png" alt="Release notes and checksum" width="128"></a>
+  <a href="https://www.youtube.com/@winkytools"><img src="docs/assets/winky/btn-youtube.png" alt="YouTube" width="128"></a>
+  <a href="https://www.instagram.com/winkytools/"><img src="docs/assets/winky/btn-instagram.png" alt="Instagram" width="128"></a>
+  <a href="https://www.tiktok.com/@winkytools"><img src="docs/assets/winky/btn-tiktok.png" alt="TikTok" width="128"></a>
 </p>
 
 ## See it in action
@@ -63,7 +68,7 @@
 <br>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="https://img.shields.io/badge/Download_for_Windows-free-7C4DFF?style=for-the-badge" alt="Download for Windows" height="44"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="360"></a>
 </p>
 
 ## More
