@@ -31,7 +31,7 @@ Several files at once, mixed photos and videos, styles and glass effects you can
 
 - **Settings → General** lets you change the shortcut, enlarge the interface and turn on spoken feedback. The palette stays open across apps unless you enable **Hide when I switch away**.
 - **Smart import (Beta)** is off by default. Select a web address in a supported app and press your shortcut to open the link panel. Winky reads the selection without changing your clipboard. Selected links take priority over files in Explorer, desktop files and visible images under the pointer. Press **F8** in Winky to select a screen area.
-- **Settings → Community** controls usage sharing. Choose Allow sharing or No thanks on first use. Change your choice anytime and select **Apply**.
+- **Settings → Community** controls usage sharing. On first use Winky shows its terms and privacy notice; accept to continue. Statistics are on by default: switch them off there or anytime here and select **Apply**.
 
 ## Privacy
 

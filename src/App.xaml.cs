@@ -354,7 +354,7 @@ public partial class App : Application
     {
         pendingVideo = id;
         OpenOverlay();
-        if (settings != null || choice != null) return;
+        if (settings != null || gate != null || overlay is null) return;
         pendingVideo = null;
         overlay!.SetDownloadLink("https://www.youtube.com/watch?v=" + id);
     }
@@ -376,30 +376,36 @@ public partial class App : Application
         finally { openingFromShortcut = false; }
     }
 
-    private UsageChoice? choice;
+    private PrivacyGate? gate;
 
+    // Terms and privacy notice must be accepted before the palette, the shortcut or Settings open.
+    // Decline quits Winky. The statistics switch inside the window is a separate choice.
     private bool ReadyForInteraction()
     {
-        if (choice != null) { choice.Activate(); return false; }
-        if (theme.ChoiceRecorded || !presence.IsConfigured) return true;
-        choice = new UsageChoice(theme);
+        if (gate != null) { gate.Activate(); return false; }
+        if (theme.TermsAccepted && (theme.ChoiceRecorded || !presence.IsConfigured)) return true;
+        gate = new PrivacyGate(theme, presence.IsConfigured);
         try
         {
-            bool allow = choice.ShowDialog() == true;
-            var updated = theme.ChooseSharing(allow);
+            if (gate.ShowDialog() != true)
+            {
+                Shutdown();
+                return false;
+            }
+            var updated = theme.AcceptTerms(presence.IsConfigured && gate.Share);
             try
             {
                 updated.Save();
                 theme = updated;
-                presence.SetEnabled(theme.MayShare);
             }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
             {
-                theme = theme.ChooseSharing(false);
-                MessageBox.Show("Winky could not save your choice. Sharing is off.", "Winky");
+                theme = theme.AcceptTerms(false);
+                MessageBox.Show("Winky could not save your choice. Sharing is off for this session.", "Winky");
             }
+            presence.SetEnabled(theme.MayShare);
         }
-        finally { choice = null; }
+        finally { gate = null; }
         return true;
     }
 

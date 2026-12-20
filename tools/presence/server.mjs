@@ -14,7 +14,9 @@ const eventsFile = join(dataDir, "events.jsonl");
 const lifetimeMs = Number(process.env.PRESENCE_LIFETIME_MS ?? 90_000); // shorter only for local demos
 const sessionLimit = 20_000;
 const sessions = new Map();
-const presenceRoute = /^\/v2\/presence\/([0-9a-f]{32})$/;
+// LEGACY_BETA=1 also counts the 1.0.0 beta (routes without /v2/, no consent prompt). Turn it off when 1.0.1 ships.
+const legacyBeta = process.env.LEGACY_BETA === "1";
+const presenceRoute = legacyBeta ? /^(?:\/v2)?\/presence\/([0-9a-f]{32})$/ : /^\/v2\/presence\/([0-9a-f]{32})$/;
 
 // Only these keys are accepted, so the public numbers can't be filled with arbitrary data.
 const tools = ["compress", "convert", "upscale", "background", "download"];
@@ -152,8 +154,8 @@ async function handle(request, response) {
     return send(response, 200, String(sessions.size));
   }
 
-  if (url.pathname === "/events" && request.method === "POST") return send(response, 400, "");
-  if (url.pathname === "/v2/events" && request.method === "POST") {
+  if (url.pathname === "/events" && request.method === "POST" && !legacyBeta) return send(response, 400, "");
+  if ((url.pathname === "/v2/events" || url.pathname === "/events") && request.method === "POST") {
     if (!allowed(request)) return send(response, 429, "");
     let event;
     try { event = JSON.parse(await readBody(request)); } catch { return send(response, 400, ""); }

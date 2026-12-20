@@ -81,7 +81,7 @@ internal sealed class LivePresence : IDisposable
         _ = RefreshAsync(active.Token);
     }
 
-    // One processed file. Dropped when sharing is off, so nothing is queued without consent.
+    // One processed file. Dropped when sharing is off, so nothing is queued while sharing is off.
     // Batched briefly so multi-file exports coalesce into single POST /events calls.
     internal static void Record(string tool, string kind)
     {

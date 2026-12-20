@@ -1,4 +1,4 @@
-<Window x:Class="Winky.SettingsWindow"
+﻿<Window x:Class="Winky.SettingsWindow"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="clr-namespace:Winky"
@@ -633,7 +633,7 @@
                      Margin="12,0,0,0" AutomationProperties.Name="Share community statistics"/>
        <StackPanel VerticalAlignment="Center">
         <TextBlock Text="Share community statistics" FontWeight="SemiBold"/>
-        <TextBlock Text="With your consent, Luca Castelli publishes aggregate counters. Winky sends a random session code every 30 seconds, even in the tray (expires after 90 seconds), and tool, media type and count after saves. No file names or content. The server sees your IP. Recent counts are grouped in five-minute totals for 30 days. Overall totals are kept indefinitely. Switch off and select Apply to withdraw at any time." Style="{StaticResource RowHelp}"/>
+        <TextBlock Text="On by default, Luca Castelli publishes aggregate counters. Winky sends a random session code every 30 seconds, even in the tray (expires after 90 seconds), and tool, media type and count after saves. No file names or content. The server sees your IP. Recent counts are grouped in five-minute totals for 30 days. Overall totals are kept indefinitely. Switch off and select Apply to object at any time." Style="{StaticResource RowHelp}"/>
        </StackPanel>
       </DockPanel>
       <Border Style="{StaticResource Divider}" Margin="16,0"/>
