@@ -40,34 +40,8 @@
 <p align="center"><img src="docs/assets/winky/head-tools.png" alt="What you can do" width="100%"></p>
 
 <p align="center">
-  <img src="docs/assets/winky/card-compress.jpg" alt="Compress photos and videos" width="720">
+  <img src="docs/assets/winky/features.jpg" alt="Make it lighter: compress photos and videos. Even the hair: background removal on your PC. Small in, sharp out: 4x AI upscaling. Any format out: convert and resize. Paste, save: video or audio from a link." width="100%">
 </p>
-<p align="center">Smaller photos and videos, with the size shown <b>before</b> you save.</p>
-<br>
-
-<p align="center">
-  <img src="docs/assets/winky/card-remove-background.jpg" alt="Remove backgrounds" width="720">
-</p>
-<p align="center">Transparent PNG in one click, or straight into Photoshop with an editable mask.</p>
-<br>
-
-<p align="center">
-  <img src="docs/assets/winky/card-upscale.jpg" alt="Upscale images" width="720">
-</p>
-<p align="center">2&times; or 4&times; on your own GPU. Nothing leaves your PC.</p>
-<br>
-
-<p align="center">
-  <img src="docs/assets/winky/card-convert.jpg" alt="Convert to any format" width="720">
-</p>
-<p align="center">Photos and videos, many files at once.</p>
-<br>
-
-<p align="center">
-  <img src="docs/assets/winky/card-download.jpg" alt="Save video or audio from a link" width="720">
-</p>
-<p align="center">Paste a link, get MP4 or MP3.</p>
-<br>
 
 <p align="center">
   <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
