@@ -47,6 +47,10 @@
   </tr>
 </table>
 
+<details>
+<summary><b>Formats and details for each tool</b></summary>
+<br>
+
 | Tool | What it does |
 |---|---|
 | **Compress** | Photos (JPG, PNG, WEBP, AVIF) and videos (MP4, MOV, WebM) with High / Medium / Low presets and a size estimate before you save. Keeps the file only if it got smaller. |
@@ -54,6 +58,8 @@
 | **Remove background** | Transparent PNG with the BiRefNet-lite model, full image or subject only. Send it to Photoshop with an editable layer mask. |
 | **Upscale** | ×2 or ×4 with the WinkyUpscaler models (Fast / Detailed), on the GPU through DirectML or on the CPU. |
 | **Convert** | Photos to PNG, JPG, WEBP, AVIF, GIF, BMP, TIFF, ICO (SVG, HEIC, RAW, PSD and more as input); videos to MP4, MOV, WebM. |
+
+</details>
 
 Several files at once, mixed photos and videos, styles and glass effects you can tune in Settings, and a quick tour on first launch.
 
