@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="https://getwinky.me/download/downloads.svg?v=2" alt="Total downloads" width="260"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="https://getwinky.me/download/downloads.svg?v=3" alt="Total downloads" width="260"></a>
 </p>
 
 <p align="center">
@@ -128,7 +128,7 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 <p align="center">If Winky saves you time, leave a ⭐</p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky"><img src="https://getwinky.me/download/stars.svg?v=2" alt="Star history of Winky since launch" width="100%"></a>
+  <a href="https://github.com/zyromay/Winky"><img src="https://getwinky.me/download/stars.svg?v=3" alt="Star history of Winky since launch" width="100%"></a>
 </p>
 
 <p align="center"><img src="docs/assets/winky/head-license.png" alt="License" width="100%"></p>
