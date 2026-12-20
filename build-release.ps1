@@ -65,22 +65,33 @@ try {
     }
 } finally { $archive.Dispose() }
 
+# Keep only the hashes while building and verifying to limit peak disk usage.
+$expected = @{}
+Get-ChildItem $app -File -Recurse | Where-Object Extension -ne ".pdb" | ForEach-Object {
+    $expected[$_.FullName.Substring($app.Length + 1)] = (Get-FileHash $_.FullName).Hash
+}
+if ((Resolve-Path -LiteralPath $app).Path -ne (Join-Path $root "release\stage\app")) { throw "Unexpected staging path" }
+Remove-Item -LiteralPath $app -Recurse -Force
+
 Invoke-Step "Building the setup" {
     & $dotnet build $setupProject -c Release --no-incremental -p:PayloadZip=$zip -p:Version=$Version `
         -o (Join-Path $stage "setup") -nologo -v q
 }
-$setup = Join-Path $release "Winky-Setup-$Version.exe"
-Copy-Item (Join-Path $stage "setup\Winky-Setup.exe") $setup -Force
+Remove-Item -LiteralPath $zip
+$setup = Join-Path $stage "setup\Winky-Setup.exe"
 
 Write-Host "==> Verifying the package" -ForegroundColor Magenta
 $verify = Join-Path $stage "verify"
 $process = Start-Process $setup -ArgumentList "--verify", "`"$verify`"" -Wait -PassThru -NoNewWindow
 if ($process.ExitCode -ne 0) { throw "Package verification failed (exit $($process.ExitCode))" }
 
-Get-ChildItem $app -File -Recurse | Where-Object Extension -ne ".pdb" | ForEach-Object {
-    $copy = Join-Path $verify $_.FullName.Substring($app.Length + 1)
-    if ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash $copy).Hash) { throw "Mismatch: $copy" }
+foreach ($name in $expected.Keys) {
+    $copy = Join-Path $verify $name
+    if ($expected[$name] -ne (Get-FileHash $copy).Hash) { throw "Mismatch: $copy" }
 }
+$destination = Join-Path $release "Winky-Setup-$Version.exe"
+Copy-Item -LiteralPath $setup -Destination $destination -Force
+$setup = $destination
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 "$hash  $(Split-Path $setup -Leaf)" | Set-Content (Join-Path $release "SHA256SUMS.txt") -Encoding ascii
 Remove-Item $stage -Recurse -Force

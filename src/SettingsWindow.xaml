@@ -492,10 +492,10 @@
        <Border Style="{StaticResource Divider}"/>
        <DockPanel Style="{StaticResource Row}">
         <ToggleButton x:Name="PointerImageSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" Margin="12,0,0,0"
-                      AutomationProperties.Name="Image under the pointer (beta)" AutomationProperties.HelpText="Use the shortcut over a browser image to capture visible pixels locally. Overlays may appear in the capture."/>
+                      AutomationProperties.Name="Smart import (Beta)" AutomationProperties.HelpText="Select a web address or point at a file or image, then press your shortcut. Selected links take priority. Press F8 in Winky to select a screen area."/>
         <StackPanel VerticalAlignment="Center">
-         <TextBlock Text="Image under the pointer (beta)" FontWeight="SemiBold"/>
-         <TextBlock Text="Use the shortcut over a browser image to capture visible pixels locally. Overlays may appear in the capture." Style="{StaticResource RowHelp}"/>
+         <TextBlock Text="Smart import (Beta)" FontWeight="SemiBold"/>
+         <TextBlock Text="Select a web address or point at a file or image, then press your shortcut. Selected links take priority. Press F8 in Winky to select a screen area." Style="{StaticResource RowHelp}"/>
         </StackPanel>
        </DockPanel>
       </StackPanel>
@@ -561,12 +561,21 @@
       </StackPanel>
      </Border>
      <TextBlock Text="Privacy" Style="{StaticResource Section}"/>
-     <Border Style="{StaticResource Card}" Padding="16,13">
+     <Border Style="{StaticResource Card}" Padding="0">
       <StackPanel>
+      <StackPanel Margin="16,13">
        <TextBlock Text="Local processing and online services" FontWeight="SemiBold"/>
        <TextBlock Text="Files and AI stay on this PC. Link previews and downloads contact the requested services. Winky checks GitHub for updates. Online services receive your IP. Usage sharing is on by default. Change it in Community and select Apply." Style="{StaticResource RowHelp}"/>
-        <Button Content="Read privacy notice" Click="OpenPrivacy" HorizontalAlignment="Left" Margin="0,10,0,0"/>
-        <TextBlock Text="Luca Castelli, Italy · privacy@getwinky.me" Style="{StaticResource RowHelp}"/>
+      </StackPanel>
+      <Border Style="{StaticResource Divider}" Margin="16,0"/>
+      <DockPanel Style="{StaticResource Row}">
+       <Button DockPanel.Dock="Right" Content="Privacy notice  ↗" Click="OpenPrivacy" Margin="12,0,0,0"
+               ToolTip="Open the privacy notice in your browser"/>
+       <StackPanel VerticalAlignment="Center">
+        <TextBlock Text="Luca Castelli, Italy" FontWeight="SemiBold"/>
+        <TextBlock Text="privacy@getwinky.me" Style="{StaticResource RowHelp}"/>
+       </StackPanel>
+      </DockPanel>
       </StackPanel>
      </Border>
     </StackPanel>
@@ -618,16 +627,25 @@
 
      <TextBlock Text="Sharing" Style="{StaticResource Section}"/>
      <Border Style="{StaticResource Card}" Padding="0">
+      <StackPanel>
       <DockPanel Style="{StaticResource Row}">
-       <ToggleButton x:Name="PresenceSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}"
+       <ToggleButton x:Name="PresenceSwitch" DockPanel.Dock="Right" VerticalAlignment="Top" Style="{StaticResource Switch}"
                      Margin="12,0,0,0" AutomationProperties.Name="Share anonymous usage"/>
        <StackPanel VerticalAlignment="Center">
         <TextBlock Text="Share anonymous usage" FontWeight="SemiBold"/>
         <TextBlock Text="Counts active copies and saved files. On by default. A random code per launch counts active copies every 30 seconds and expires after 90 seconds. The public feed shows the latest 500 events (time, tool, type and count). Event logs and totals are retained on the server. No file names or content. The server sees your IP. Switch off and select Apply to stop sharing." Style="{StaticResource RowHelp}"/>
-        <Button Content="Read privacy notice" Click="OpenPrivacy" HorizontalAlignment="Left" Margin="0,10,0,0"/>
-        <TextBlock Text="Luca Castelli, Italy · privacy@getwinky.me" Style="{StaticResource RowHelp}"/>
        </StackPanel>
       </DockPanel>
+      <Border Style="{StaticResource Divider}" Margin="16,0"/>
+      <DockPanel Style="{StaticResource Row}">
+       <Button DockPanel.Dock="Right" Content="Privacy notice  ↗" Click="OpenPrivacy" Margin="12,0,0,0"
+               ToolTip="Open the privacy notice in your browser"/>
+       <StackPanel VerticalAlignment="Center">
+        <TextBlock Text="Luca Castelli, Italy" FontWeight="SemiBold"/>
+        <TextBlock Text="privacy@getwinky.me" Style="{StaticResource RowHelp}"/>
+       </StackPanel>
+      </DockPanel>
+      </StackPanel>
      </Border>
     </StackPanel>
 

@@ -38,7 +38,7 @@ internal sealed class Tutorial
         this.overlay = overlay;
         steps = new Step[]
         {
-            new("Hi, I'm Winky", "Five photo and video tools, one shortcut away. This quick tour takes about 30 seconds.", "Start", null),
+            new("Hi, I'm Winky", "Let’s try the palette with a sample photo. It takes about 30 seconds.", "Start", null),
             new("Your shortcut", $"Press {shortcut} to hide me. Press it again and I pop up next to your cursor, on top of any app.", "Next", null),
             new("Add a file", "Drag photos or videos onto me, or click the top row to browse. No file handy? Use a sample.", "Use a sample photo", TutorialMoment.FilesAdded),
             new("Pick a tool", "Click a tool or press 1 to 5 on your keyboard. Try 1, Compress.", "Next", TutorialMoment.ToolOpened),
@@ -71,19 +71,20 @@ internal sealed class Tutorial
 
     private void Build(string shortcut)
     {
-        card.Width = 292;
-        card.CornerRadius = new CornerRadius(16);
+        card.Width = 308;
+        card.CornerRadius = new CornerRadius(19);
         card.Padding = new Thickness(18, 16, 18, 16);
         card.BorderThickness = new Thickness(1);
         card.SetResourceReference(Border.BackgroundProperty, "PanelSurface");
-        card.SetResourceReference(Border.BorderBrushProperty, "Accent");
+        card.SetResourceReference(Border.BorderBrushProperty, "GlassEdge");
         card.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = .35 };
         AutomationProperties(card);
 
         counter.FontSize = 11.5;
-        counter.Opacity = .7;
+        counter.FontWeight = FontWeights.SemiBold;
+        counter.Opacity = .82;
         counter.Margin = new Thickness(0, 0, 0, 6);
-        title.FontSize = 18;
+        title.FontSize = 21;
         title.FontWeight = FontWeights.SemiBold;
         title.Margin = new Thickness(0, 0, 0, 6);
         body.FontSize = 13.5;
@@ -184,7 +185,7 @@ internal sealed class Tutorial
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             card.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
             var shift = new TranslateTransform();
-            card.RenderTransform = shift;
+            card.Child.RenderTransform = shift;
             shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
         }
         card.Dispatcher.BeginInvoke(() => { if (!stopped) primary.Focus(); }, System.Windows.Threading.DispatcherPriority.Input);

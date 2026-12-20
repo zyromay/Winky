@@ -370,8 +370,8 @@ public partial class App : Application
             var image = theme.PointerImage && settings == null ? await PointerImage.CaptureAsync() : null;
             if (OverlayShown) return;
             OpenOverlay();
-            if (image != null && OverlayShown && theme.PointerImage)
-                overlay!.ImportPointerImage(image);
+            if (OverlayShown && theme.PointerImage)
+                overlay!.ImportPointerTarget(image);
         }
         finally { openingFromShortcut = false; }
     }

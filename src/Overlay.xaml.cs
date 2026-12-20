@@ -78,7 +78,7 @@ public partial class Overlay : Window
         return extensions;
     }
 
-    private static bool IsSupportedFile(string path)
+    internal static bool IsSupportedFile(string path)
     {
         string extension = System.IO.Path.GetExtension(path);
         return (ImageExtensions.Contains(extension) || VideoExtensions.Contains(extension)) && File.Exists(path);
@@ -349,6 +349,8 @@ public partial class Overlay : Window
         var picker = compact ? GlassSurface(PaletteFace, PaletteRadius) : GlassSurface(WheelGlass, double.PositiveInfinity);
         var panel = GlassSurface(ToolPanel, PanelRadius);
         var status = GlassSurface(StatusCard, StatusRadius);
+        GlassScene.SetCoach(CoachLayer.Children.Count > 0 && CoachLayer.Children[0] is Border coach
+            ? GlassSurface(coach, coach.CornerRadius.TopLeft) : default);
         // Use the cached scene immediately. Live screen updates continue independently.
         if (paletteDragging && GlassScene.Move(picker, panel, status, out bool needsFollow))
         {
@@ -522,6 +524,8 @@ public partial class Overlay : Window
         Adapt(ResultCard, GlassScene.StatusLight);
         Adapt(HintCard, GlassScene.StatusLight);
         Adapt(UpdateNoteBody, GlassScene.BubbleLight);
+        if (CoachLayer.Children.Count > 0 && CoachLayer.Children[0] is Border coach)
+            Adapt(coach, GlassScene.CoachLight);
         UpdateNoteArrow.Fill = UpdateNoteBody.Background;
         if (!compact)
         {
@@ -969,7 +973,16 @@ public partial class Overlay : Window
     [DllImport("user32.dll")] private static extern int SetWindowLongW(IntPtr window, int index, int value);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
 
-    internal void ImportPointerImage(BitmapSource image)
+    internal void ImportPointerTarget(PointerImage? hit)
+    {
+        if (converting || copyingOutput || browserImport != null) return;
+        if (hit?.Link is string link) SetDownloadLink(link);
+        else if (hit?.File is string file) AddFiles(new[] { file });
+        else if (hit?.Bitmap is BitmapSource image) ImportPointerImage(image);
+        else if (CoachLayer.Children.Count == 0) Say("No link, file or image found. Press F8 to select an area.");
+    }
+
+    private void ImportPointerImage(BitmapSource image)
     {
         if (!converting && !copyingOutput && browserImport == null)
             ImportBrowserPhoto(new BrowserPhotoImport(null, image));
@@ -1027,6 +1040,7 @@ public partial class Overlay : Window
             {
                 if (paletteDragging && !glassCapturing)
                     OverlayGlass.IncludeInCapture(new WindowInteropHelper(this).Handle);
+                EndAreaSelection();
                 browserImport?.Cancel();
                 glassRefresh.Stop();
                 updateNoteTimer?.Stop();
@@ -1463,6 +1477,18 @@ public partial class Overlay : Window
 
     private void HandleKey(object sender, KeyEventArgs e)
     {
+        if (selectionLayer != null)
+        {
+            if (e.Key == Key.Escape) EndAreaSelection();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.F8 && appliedTheme?.PointerImage == true && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            BeginAreaSelection();
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.Escape && browserImport is { IsCancellationRequested: false })
         {
             browserImport.Cancel();
@@ -3955,7 +3981,8 @@ public partial class Overlay : Window
         CompareResultButton.IsEnabled = false;
         try
         {
-            var images = await Task.Run(() => (ResultPreview.Load(source), ResultPreview.Load(output)));
+            var crop = lastPhotoshopTransfer;
+            var images = await Task.Run(() => (ResultPreview.Load(source, crop), ResultPreview.Load(output)));
             if (!IsVisible || lastOutput != output)
                 return;
             inDialog = true;

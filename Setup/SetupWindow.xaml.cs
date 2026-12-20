@@ -22,10 +22,10 @@ public partial class SetupWindow : Window
 
     private static readonly (string Image, string Title, string Text)[] Tour =
     {
-        ("tour-1.png", "Open it anywhere", "Press your shortcut and Winky appears next to your cursor, over whatever you're working on."),
-        ("tour-2.png", "Drop a file, pick a tool", "Drag photos or videos onto the palette, then click a tool or press 1 to 5."),
-        ("tour-3.png", "Choose and save", "See the estimated size before you save. Enter saves, Ctrl + C copies the result."),
-        ("tour-4.png", "Your result, right there", "Copy it or open its folder. Settings, styles and the last result live in the tray."),
+        ("tour-1.png", "Meet your palette", "Start the quick tour after installation to try the tools with a sample photo."),
+        ("tour-2.png", "Open it anywhere", "Use the shortcut you chose to show or hide Winky beside your pointer."),
+        ("tour-3.png", "Drop in a file", "Drag photos or videos onto the top row. Pick a tool or press 1 to 5."),
+        ("tour-4.png", "Choose and save", "Check the size estimate before saving. Press Enter to save or Ctrl + C to copy."),
     };
 
     private Page page = Page.Welcome;
@@ -47,6 +47,8 @@ public partial class SetupWindow : Window
     public SetupWindow()
     {
         InitializeComponent();
+        Width = Math.Min(Width, SystemParameters.WorkArea.Width);
+        Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         VersionText.Text = "Version " + Installer.Version;
         FolderRun.Text = folder;
         RunningNote.Visibility = Installer.IsWinkyRunning() ? Visibility.Visible : Visibility.Collapsed;
@@ -92,6 +94,7 @@ public partial class SetupWindow : Window
     private void ShowPage(Page next)
     {
         page = next;
+        PageScroll.ScrollToTop();
         WelcomePage.Visibility = Visible(next == Page.Welcome);
         ShortcutPage.Visibility = Visible(next == Page.Shortcut);
         OptionsPage.Visibility = Visible(next == Page.Options);
@@ -101,10 +104,12 @@ public partial class SetupWindow : Window
         int stepIndex = next == Page.Error ? 3 : (int)next;
         for (int i = 0; i < Steps.Children.Count; i++)
         {
-            var step = (TextBlock)Steps.Children[i];
+            var row = (Border)Steps.Children[i];
+            var step = (TextBlock)row.Child;
+            row.Background = i == stepIndex ? (Brush)FindResource("Card") : Brushes.Transparent;
             step.Foreground = i == stepIndex ? (Brush)FindResource("Violet") : (Brush)FindResource("Muted");
             step.FontWeight = i == stepIndex ? FontWeights.SemiBold : FontWeights.Normal;
-            step.Opacity = i <= stepIndex ? 1 : .6;
+            step.Opacity = i <= stepIndex ? 1 : .78;
         }
         BackButton.Visibility = Visible(next is Page.Shortcut or Page.Options);
         CancelButton.Visibility = Visible(next is not (Page.Done or Page.Error));
@@ -350,11 +355,11 @@ public partial class SetupWindow : Window
             bitmap.Freeze();
             tourImages[tourIndex] = bitmap;
         }
-        TourImage.Source = tourImages[tourIndex];
+        TourImage.ImageSource = tourImages[tourIndex];
         TourTitle.Text = $"{tourIndex + 1}/{Tour.Length}  ·  {title}";
         TourText.Text = text;
         if (SystemParameters.ClientAreaAnimation)
-            TourImage.BeginAnimation(OpacityProperty, new DoubleAnimation(.2, 1, TimeSpan.FromMilliseconds(260)));
+            TourImage.BeginAnimation(Brush.OpacityProperty, new DoubleAnimation(.2, 1, TimeSpan.FromMilliseconds(260)));
     }
 
     private void TourBack(object sender, RoutedEventArgs e) { tourTimer.Stop(); tourTimer.Start(); ShowTour(tourIndex - 1); }
@@ -377,13 +382,23 @@ public partial class SetupWindow : Window
         Close();
     }
 
+    private void Minimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
     private void DarkTitleBar()
     {
         var handle = new WindowInteropHelper(this).Handle;
         int on = 1;
         DwmSetWindowAttribute(handle, 20, ref on, sizeof(int));
-        int caption = 0x00260D19; // Night #190D26 as COLORREF (0x00BBGGRR)
-        DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));
+        int corner = 2;
+        DwmSetWindowAttribute(handle, 33, ref corner, sizeof(int));
+        // Windows 11 Desktop Acrylic. Older systems and high contrast keep the opaque Night surface.
+        int acrylic = 3;
+        if (!PreviewOnly && !SystemParameters.HighContrast &&
+            DwmSetWindowAttribute(handle, 38, ref acrylic, sizeof(int)) == 0)
+        {
+            HwndSource.FromHwnd(handle).CompositionTarget.BackgroundColor = Colors.Transparent;
+            BaseTint.Background = new SolidColorBrush(Color.FromArgb(153, 24, 12, 41));
+        }
     }
 
     [DllImport("dwmapi.dll")]

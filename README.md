@@ -30,7 +30,7 @@ Several files at once, mixed photos and videos, styles and glass effects you can
 ## Make it yours
 
 - **Settings → General** lets you change the shortcut, enlarge the interface and turn on spoken feedback. The palette stays open across apps unless you enable **Hide when I switch away**.
-- **Image under the pointer** is an optional beta. Hover over a browser image and press your shortcut. Winky captures the visible image area when the browser identifies it. For the original resolution, drag the image or copy and paste it.
+- **Smart import (Beta)** is off by default. Select a web address in a supported app and press your shortcut to open the link panel. Winky reads the selection without changing your clipboard. Selected links take priority over files in Explorer, desktop files and visible images under the pointer. Press **F8** in Winky to select a screen area.
 - **Settings → Community** controls usage sharing. It starts on. Turn off **Share anonymous usage** and select **Apply** to stop it.
 
 ## Privacy

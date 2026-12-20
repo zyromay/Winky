@@ -17,6 +17,7 @@ internal sealed class OverlayGlass : FrameworkElement
     private Surface picker;
     private Surface panel;
     private Surface status;
+    private Surface coach;
     private Surface bubble; // the updates bubble above the palette
     private int sceneWidth;
     private int sceneHeight;
@@ -29,14 +30,16 @@ internal sealed class OverlayGlass : FrameworkElement
     // full garbage collections that froze the palette.
     private sealed record GlassImage(byte[] Pixels, int Width, int Height, double Luminance);
     private readonly object frameSync = new();
-    private readonly GlassImage?[] frames = new GlassImage?[4];
-    private readonly bool[] framesDirty = new bool[4];
-    private readonly WriteableBitmap?[] bitmaps = new WriteableBitmap?[4];
-    private readonly double[] lights = new double[4];
+    private readonly GlassImage?[] frames = new GlassImage?[5];
+    private readonly bool[] framesDirty = new bool[5];
+    private readonly WriteableBitmap?[] bitmaps = new WriteableBitmap?[5];
+    private readonly double[] lights = new double[5];
 
     private GlassImage? pickerGlass { set => Store(0, value); }
     private GlassImage? panelGlass { set => Store(1, value); }
     private GlassImage? statusGlass { set => Store(2, value); }
+    private GlassImage? coachGlass { set => Store(4, value); }
+    internal double? CoachLight => bitmaps[4] is null ? null : lights[4];
     private GlassImage? bubbleGlass { set => Store(3, value); }
 
     private void Store(int slot, GlassImage? image)
@@ -55,7 +58,7 @@ internal sealed class OverlayGlass : FrameworkElement
     // UI thread: the newest glass of each surface goes into its bitmap.
     private void Present()
     {
-        for (int slot = 0; slot < 4; slot++)
+        for (int slot = 0; slot < frames.Length; slot++)
         {
             GlassImage? image;
             lock (frameSync)
@@ -128,6 +131,7 @@ internal sealed class OverlayGlass : FrameworkElement
                 panelGlass = Refract(panel);
                 statusGlass = Refract(status);
                 bubbleGlass = Refract(bubble);
+                coachGlass = Refract(coach);
                 Redraw();
             }
         }
@@ -152,6 +156,7 @@ internal sealed class OverlayGlass : FrameworkElement
                 panelGlass = Refract(panel);
                 statusGlass = Refract(status);
                 bubbleGlass = Refract(bubble);
+                coachGlass = Refract(coach);
                 Redraw();
             }
             else if (desktop is not null)
@@ -341,6 +346,7 @@ internal sealed class OverlayGlass : FrameworkElement
             panelGlass = null;
             statusGlass = null;
             bubbleGlass = null;
+            coachGlass = null;
             Redraw();
         }
     }
@@ -365,7 +371,7 @@ internal sealed class OverlayGlass : FrameworkElement
         if (pixels is null || desktop is null || desktop.PixelWidth != sceneWidth || desktop.PixelHeight != sceneHeight)
             return null;
         var area = Rect.Empty;
-        foreach (var surface in new[] { picker, panel, status, bubble })
+        foreach (var surface in new[] { picker, panel, status, bubble, coach })
             if (surface.IsVisible)
                 area.Union(surface.Bounds);
         if (area.IsEmpty)
@@ -430,14 +436,15 @@ internal sealed class OverlayGlass : FrameworkElement
             else
                 BlurArea(frost, frostWidth, frostHeight, FrostStep, Math.Max(1, (int)Math.Round(4 * scale)), 3, area);
             BlurArea(soft, softWidth, softHeight, SoftStep, Math.Max(1, (int)Math.Round(1.5 * scale)), 2, area);
-            Surface p, q, r, u;
+            Surface p, q, r, u, c;
             lock (surfaceSync)
-                (p, q, r, u) = (picker, panel, status, bubble);
+                (p, q, r, u, c) = (picker, panel, status, bubble, coach);
             int step = fast ? DragStep(p, q, r) : 1;
             pickerGlass = Refract(p, fast, step);
             panelGlass = Refract(q, fast, step);
             statusGlass = Refract(r, fast, step);
             bubbleGlass = Refract(u, fast);
+            coachGlass = Refract(c, fast);
             return true;
         }
     }
@@ -531,7 +538,10 @@ internal sealed class OverlayGlass : FrameworkElement
             if (rebuild || status != this.status)
                 statusGlass = Refract(status);
             if (rebuild)
+            {
                 bubbleGlass = Refract(bubble);
+                coachGlass = Refract(coach);
+            }
             if (!rebuild && picker == this.picker && panel == this.panel && status == this.status)
                 return;
 
@@ -544,7 +554,10 @@ internal sealed class OverlayGlass : FrameworkElement
     private readonly object surfaceSync = new();
 
     // The updates bubble: glass like the palette, recomputed only when it moves, appears or goes away.
-    internal void SetBubble(Surface surface)
+    internal void SetBubble(Surface surface) => SetAuxiliary(ref bubble, surface, 3);
+    internal void SetCoach(Surface surface) => SetAuxiliary(ref coach, surface, 4);
+
+    private void SetAuxiliary(ref Surface bubble, Surface surface, int slot)
     {
         lock (surfaceSync)
         {
@@ -559,7 +572,7 @@ internal sealed class OverlayGlass : FrameworkElement
                 bubble = surface;
             if (desktop is null || pixels is null)
                 return;
-            bubbleGlass = Refract(surface);
+            Store(slot, Refract(surface));
             Redraw();
         }
     }
@@ -627,14 +640,15 @@ internal sealed class OverlayGlass : FrameworkElement
                     {
                         if (pixels is null || frost is null || soft is null)
                             return false;
-                        Surface p, q, r, u;
+                        Surface p, q, r, u, c;
                         lock (surfaceSync)
-                            (p, q, r, u) = (picker, panel, status, bubble);
+                            (p, q, r, u, c) = (picker, panel, status, bubble, coach);
                         int step = light ? DragStep(p, q, r) : 1;
                         pickerGlass = Refract(p, light, step);
                         panelGlass = Refract(q, light, step);
                         statusGlass = Refract(r, light, step);
                         bubbleGlass = Refract(u, light);
+                        coachGlass = Refract(c, light);
                         return true;
                     }
                 });
@@ -660,6 +674,7 @@ internal sealed class OverlayGlass : FrameworkElement
         Draw(dc, panel, bitmaps[1]);
         Draw(dc, status, bitmaps[2]);
         Draw(dc, bubble, bitmaps[3]);
+        Draw(dc, coach, bitmaps[4]);
     }
 
     private void SampleDesktop()
