@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 
 namespace Winky;
 
-// Anonymous community numbers, only with the user's consent: the live count of running copies and,
+// Anonymous community numbers, when enabled in Settings: the live count of running copies and,
 // for every processed file, which tool was used and whether it was a photo, a video or audio.
 // File names, files and account details never leave the PC.
 internal sealed class LivePresence : IDisposable

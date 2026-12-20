@@ -762,10 +762,6 @@
         <TextBlock Text="Crop" Width="92" VerticalAlignment="Center" Opacity="0.75"/>
         <StackPanel x:Name="CropChoices" Orientation="Horizontal"/>
        </StackPanel>
-       <StackPanel Orientation="Horizontal">
-        <TextBlock Text="Model" Width="92" VerticalAlignment="Center" Opacity="0.75"/>
-        <StackPanel x:Name="CutoutModels" Orientation="Horizontal"/>
-       </StackPanel>
       </StackPanel>
       <DockPanel Margin="4,8,0,0" HorizontalAlignment="Left" Visibility="{Binding Visibility, ElementName=FormatChoices}">
        <TextBlock Text="Format" Width="92" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,6,0,0" Opacity="0.75"/>

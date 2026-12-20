@@ -378,7 +378,7 @@ public partial class Overlay : Window
     // The wider margin while dragging covers where the palette is going before the next capture lands.
     private const int GlassPatchMargin = 48, GlassDragMargin = 96;
     private static readonly TimeSpan GlassIdleInterval = TimeSpan.FromMilliseconds(32),
-        GlassQuietInterval = TimeSpan.FromMilliseconds(64), GlassDragInterval = TimeSpan.FromMilliseconds(15);
+        GlassQuietInterval = TimeSpan.FromMilliseconds(125), GlassDragInterval = TimeSpan.FromMilliseconds(15);
     private int glassQuietCount;
     private bool glassMotion, refineGlass;
     private bool glassCapturing, glassPatching;
@@ -965,9 +965,43 @@ public partial class Overlay : Window
     private void UpdateHintVisibility() =>
         Hint.Visibility = compact && Hint.Text == DefaultHint ? Visibility.Collapsed : Visibility.Visible;
 
+    [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr window, int index);
+    [DllImport("user32.dll")] private static extern int SetWindowLongW(IntPtr window, int index, int value);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
+
+    internal void ImportPointerImage(BitmapSource image)
+    {
+        if (!converting && !copyingOutput && browserImport == null)
+            ImportBrowserPhoto(new BrowserPhotoImport(null, image));
+    }
+
     public Overlay()
     {
         InitializeComponent();
+        SourceInitialized += (_, _) =>
+        {
+            var handle = new WindowInteropHelper(this).Handle;
+            // WS_EX_TOOLWINDOW excludes the palette from Alt+Tab. Keep the notification icon.
+            SetWindowLongW(handle, -20, (GetWindowLongW(handle, -20) | 0x80) & ~0x40000);
+        };
+        Deactivated += (_, _) =>
+        {
+            if (!inDialog && appliedTheme?.HideOnBlur == true && IsVisible && IsWindowEnabled(new WindowInteropHelper(this).Handle))
+                Hide();
+        };
+        SpeechFeedback.Attach(this, () => appliedTheme?.Speak == true);
+        foreach (var label in new[] { Hint, JobTitle, ResultDetail })
+        {
+            AutomationProperties.SetLiveSetting(label, System.Windows.Automation.AutomationLiveSetting.Polite);
+            System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock))
+                .AddValueChanged(label, (_, _) =>
+                {
+                    if (!IsVisible || string.IsNullOrWhiteSpace(label.Text) || label.Text == DefaultHint) return;
+                    if (appliedTheme?.Speak == true) SpeechFeedback.Say(label.Text);
+                    System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(label)?.RaiseAutomationEvent(
+                        System.Windows.Automation.Peers.AutomationEvents.LiveRegionChanged);
+                });
+        }
         ToolPicker.SizeChanged += (_, _) => SyncPanelHeight();
         GlassScene.Refracted += AdaptTint;
         LayoutUpdated += (_, _) =>
@@ -1137,6 +1171,7 @@ public partial class Overlay : Window
     {
         double dpi = DpiScaleOf(screen);
         double scale = PaletteSize > 0 ? PaletteSize : AutoPaletteScale(screen, dpi);
+        if (appliedTheme?.LargeText == true) scale = Math.Max(scale, 1.3);
         AppliedPaletteScale = scale;
         Transform transform = compact && scale != 1 ? new ScaleTransform(scale, scale) : Transform.Identity;
         Wheel.LayoutTransform = transform;
@@ -1547,6 +1582,14 @@ public partial class Overlay : Window
             Hide();
     }
 
+    private bool inDialog;
+    private bool? ShowPicker(Microsoft.Win32.CommonDialog picker)
+    {
+        inDialog = true;
+        try { return picker.ShowDialog(this); }
+        finally { inDialog = false; }
+    }
+
     private void ChooseFile(object sender, RoutedEventArgs e)
     {
         var picker = new Microsoft.Win32.OpenFileDialog
@@ -1556,7 +1599,7 @@ public partial class Overlay : Window
             CheckFileExists = true,
             Multiselect = true
         };
-        if (picker.ShowDialog(this) == true)
+        if (ShowPicker(picker) == true)
             SetFiles(picker.FileNames);
     }
 
@@ -2579,10 +2622,9 @@ public partial class Overlay : Window
         else if (activeTool == BackgroundTool)
         {
             bool crop = cropToSubject;
-            var model = cutoutModel;
             StartBatchExport("png", "-no-background", "Photo",
                 async (source, destination, token) =>
-                    await BackgroundRemover.RemoveAsync(source, crop, destination, null, token, overwrite: false, model: model),
+                    await BackgroundRemover.RemoveAsync(source, crop, destination, null, token, overwrite: false),
                 skip: source => !BackgroundRemover.Supports(source));
         }
         else if (activeTool == UpscaleTool)
@@ -2643,7 +2685,7 @@ public partial class Overlay : Window
     {
         string[] sources = batchFiles;
         var picker = new Microsoft.Win32.OpenFolderDialog { Title = "Choose an output folder" };
-        if (picker.ShowDialog(this) != true)
+        if (ShowPicker(picker) != true)
             return;
 
         ClosePanel();
@@ -3233,7 +3275,6 @@ public partial class Overlay : Window
 
     // The crop choice is kept while the app is open: people preparing logos or products usually always want it.
     private bool cropToSubject;
-    private CutoutModel cutoutModel = CutoutModel.General;
     private static readonly (string Label, bool Crop, string Note)[] CropModes =
     {
         ("Full image", false, "Full image · Keeps the original dimensions"),
@@ -3263,22 +3304,6 @@ public partial class Overlay : Window
 
         UsePanelFor(BackgroundTool);
         string kind = Converter.KindOf(file);
-        PixelSize? measured = null;
-        CutoutModels.Children.Clear();
-        foreach (var model in Enum.GetValues<CutoutModel>())
-        {
-            var chip = Chip(model.ToString(), model.ToString(), "CutoutModel", CutoutModels);
-            chip.ToolTip = model == CutoutModel.General
-                ? "General · Recommended for people, products and solid objects"
-                : "Matting · Try for fur and translucent edges. May fade solid details.";
-            chip.IsChecked = model == cutoutModel;
-            chip.Checked += (_, _) =>
-            {
-                cutoutModel = model;
-                if (measured is PixelSize dimensions)
-                    RefreshBackground(dimensions);
-            };
-        }
         CropChoices.Children.Clear();
         foreach (var (label, crop, note) in CropModes)
         {
@@ -3309,7 +3334,6 @@ public partial class Overlay : Window
             ActionButton.IsEnabled = false;
             Hint.Text = "Photo is too large. Reduce its long edge with Compress photo.";
         }
-        measured = size;
         RefreshBackground(size);
     }
 
@@ -3318,7 +3342,7 @@ public partial class Overlay : Window
         if (currentFile is not string file)
             return;
         string kind = Converter.KindOf(file);
-        int seconds = BackgroundRemover.EstimateSeconds(size, cutoutModel);
+        int seconds = BackgroundRemover.EstimateSeconds(size);
         // The model starts right away, while options and destination are chosen: little is left after the click.
         if (BackgroundRemover.Fits(size))
             WarmUpBackground(file);
@@ -3334,7 +3358,7 @@ public partial class Overlay : Window
         backgroundWarmup = cancellation;
         try
         {
-            await BackgroundRemover.Prepare(file, cancellation.Token, cutoutModel);
+            await BackgroundRemover.Prepare(file, cancellation.Token);
         }
         finally
         {
@@ -3348,7 +3372,6 @@ public partial class Overlay : Window
         if (IsPhotoBatch || currentFile is not string source || !ActionButton.IsEnabled)
             return;
         bool crop = cropToSubject;
-        var model = cutoutModel;
         DateTime sourceTime = File.GetLastWriteTimeUtc(source);
         string? destination = ChooseOutput(copy, source, "png", "-no-background", "Save photo with background removed");
         if (destination is null)
@@ -3364,12 +3387,12 @@ public partial class Overlay : Window
                     ReportJob(null, step);
             });
             var timer = System.Diagnostics.Stopwatch.StartNew();
-            var result = await BackgroundRemover.RemoveAsync(source, crop, destination, progress, cancellation.Token, model: model);
+            var result = await BackgroundRemover.RemoveAsync(source, crop, destination, progress, cancellation.Token);
             lastPhotoshopTransfer = PhotoshopTransfer.FromCutout(source, sourceTime, result);
             (Application.Current as App)?.PhotoshopBridge?.Offer(lastPhotoshopTransfer);
             return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {result.Size.Width} × {result.Size.Height} px · " +
                 $"{FormatDuration(timer.Elapsed.TotalSeconds)}{DeviceNote(result.OnGpu, BackgroundRemover.PreferCpu)}");
-        }, cancellation, sourceSize is PixelSize measured ? Math.Max(1, BackgroundRemover.EstimateSeconds(measured, model)) : null, timedBar: true);
+        }, cancellation, sourceSize is PixelSize measured ? Math.Max(1, BackgroundRemover.EstimateSeconds(measured)) : null, timedBar: true);
     }
 
     private static string DeviceNote(bool onGpu, bool preferCpu) =>
@@ -3788,7 +3811,7 @@ public partial class Overlay : Window
             AddExtension = true,
             OverwritePrompt = true
         };
-        return picker.ShowDialog(this) == true ? picker.FileName : null;
+        return ShowPicker(picker) == true ? picker.FileName : null;
     }
 
     internal static string SuggestedExportPath(string source, string target, string suffix)
@@ -3935,7 +3958,9 @@ public partial class Overlay : Window
             var images = await Task.Run(() => (ResultPreview.Load(source), ResultPreview.Load(output)));
             if (!IsVisible || lastOutput != output)
                 return;
-            new ResultPreview(images.Item1, images.Item2, this) { Owner = this }.ShowDialog();
+            inDialog = true;
+            try { new ResultPreview(images.Item1, images.Item2, this) { Owner = this }.ShowDialog(); }
+            finally { inDialog = false; }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException
             or ArgumentException or FileFormatException or System.Runtime.InteropServices.COMException)
@@ -4103,7 +4128,7 @@ public partial class Overlay : Window
         Hint.Text = DefaultHint;
     }
 
-    // Anonymous community count (only with consent, see LivePresence): the tool and the type of file, never its name.
+    // Anonymous community count (when enabled, see LivePresence): the tool and the type of file, never its name.
     private void RecordProcessed(string? source, string output)
     {
         string tool = jobTool switch

@@ -18,7 +18,7 @@
     <AssemblyTitle>Winky</AssemblyTitle>
     <Company>Winky</Company>
     <Copyright>Winky contributors</Copyright>
-    <!-- Community service (live count and processed-file totals, opt-in). Override with -p:WinkyServiceUrl=… for local tests. -->
+    <!-- Community service (live count and processed-file totals, on by default). Override with -p:WinkyServiceUrl=… for local tests. -->
     <WinkyServiceUrl Condition="'$(WinkyServiceUrl)' == ''">https://130-61-139-232.sslip.io/</WinkyServiceUrl>
   </PropertyGroup>
   <ItemGroup>

@@ -40,7 +40,7 @@ internal static class Program
             string[] required =
             {
                 Installer.AppExe, "Winky.dll", "Winky.Core.dll", Installer.UninstallExe,
-                @"Models\BiRefNet-lite.onnx", @"Models\BiRefNet-lite-matting.onnx", @"Models\WinkyUpscaler-Fast_x4.onnx", @"Models\WinkyUpscaler-Detailed_x4.onnx",
+                @"Models\BiRefNet-lite.onnx", @"Models\WinkyUpscaler-Fast_x4.onnx", @"Models\WinkyUpscaler-Detailed_x4.onnx",
                 @"Assets\sample-photo.jpg", "THIRD-PARTY-NOTICES.md", "LICENSE.txt", "Winky-Photoshop.ccx"
             };
             var missing = required.Where(file => !File.Exists(Path.Combine(folder, file))).ToArray();

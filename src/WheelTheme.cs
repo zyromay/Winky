@@ -14,7 +14,8 @@ internal sealed record SavedStyle(string Name, string Background, string Accent)
 internal sealed record WheelTheme(string Background, string Accent, OpeningShortcut? Shortcut = null, bool UpscaleOnCpu = false,
     SavedStyle[]? Styles = null, double GlassStrength = WheelTheme.DefaultGlass,
     double PrismStrength = WheelTheme.DefaultPrism, bool ShareUsage = true,
-    double PaletteSize = 0, bool? CutoutOnCpu = null)
+    double PaletteSize = 0, bool? CutoutOnCpu = null, bool HideOnBlur = false,
+    bool PointerImage = false, bool LargeText = false, bool Speak = false)
 {
     // Older themes stored a single device for both tools.
     internal bool EffectiveCutoutOnCpu => CutoutOnCpu ?? UpscaleOnCpu;

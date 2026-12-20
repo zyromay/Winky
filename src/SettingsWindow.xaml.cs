@@ -74,6 +74,20 @@ public partial class SettingsWindow : Window
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         StartupSwitch.IsChecked = Startup.IsEnabled;
+        HideOnBlurSwitch.IsChecked = theme.HideOnBlur;
+        PointerImageSwitch.IsChecked = theme.PointerImage;
+        LargeTextSwitch.IsChecked = theme.LargeText;
+        SpeakSwitch.IsChecked = theme.Speak;
+        if (theme.LargeText)
+        {
+            double zoom = Math.Clamp(SystemParameters.WorkArea.Width / 900, 1, 1.25);
+            Width = Math.Min(900 * zoom, SystemParameters.WorkArea.Width);
+            Height = Math.Min(720 * zoom, SystemParameters.WorkArea.Height);
+            ((Grid)Content).LayoutTransform = new ScaleTransform(zoom, zoom);
+        }
+        SpeechFeedback.Attach(this, () => SpeakSwitch.IsChecked == true);
+        SpeakSwitch.Checked += (_, _) => SpeechFeedback.Say("Spoken feedback on");
+        SpeakSwitch.Unchecked += (_, _) => SpeechFeedback.Stop();
         PresenceSwitch.IsChecked = theme.ShareUsage;
         paletteSize = theme.PaletteSize;
         foreach (RadioButton choice in SizeChoices.Children)
@@ -388,7 +402,7 @@ public partial class SettingsWindow : Window
     // Credits: models, libraries, external programs and typefaces used by Winky (full texts in THIRD-PARTY-NOTICES.md).
     private static readonly (string Name, string What, string License, string Url)[] Credits =
     {
-        ("BiRefNet Lite (General and Matting)", "Remove background model · © 2024 Zheng Peng et al.", "MIT", "https://github.com/ZhengPeng7/BiRefNet"),
+        ("BiRefNet Lite (General)", "Remove background model · © 2024 Zheng Peng et al.", "MIT", "https://github.com/ZhengPeng7/BiRefNet"),
         ("WinkyUpscaler", "Upscaling models (Fast and Detailed), made by the Winky team. Built on the PLKSR architecture by Dongheon Lee et al.", "Apache 2.0", "https://github.com/dslisleedh/PLKSR"),
         ("ONNX Runtime", "Runs the AI models on the CPU and GPU · © Microsoft Corporation", "MIT", "https://github.com/microsoft/onnxruntime"),
         ("DirectML", "GPU acceleration on any DirectX 12 graphics card · © Microsoft Corporation", "Microsoft DirectML license", "https://github.com/microsoft/DirectML"),
@@ -1258,13 +1272,20 @@ public partial class SettingsWindow : Window
         Status.Text = message;
     }
 
+    private void OpenPrivacy(object sender, RoutedEventArgs e)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://getwinky.me/privacy.html") { UseShellExecute = true }); }
+        catch (System.ComponentModel.Win32Exception) { ReportStatus("Visit getwinky.me/privacy.html", error: true); }
+    }
+
     private void Save(object sender, RoutedEventArgs e)
     {
         if (!validHex || capturing)
             return;
         bool wantStartup = StartupSwitch.IsChecked == true;
         string? error = saveSettings(new WheelTheme(FormatHex(background), FormatHex(accent), shortcut, upscaleOnCpu,
-            styles.Count > 0 ? styles.ToArray() : null, glassStrength, prismStrength, PresenceSwitch.IsChecked == true, paletteSize, cutoutOnCpu));
+            styles.Count > 0 ? styles.ToArray() : null, glassStrength, prismStrength, PresenceSwitch.IsChecked == true, paletteSize, cutoutOnCpu,
+            HideOnBlurSwitch.IsChecked == true, PointerImageSwitch.IsChecked == true, LargeTextSwitch.IsChecked == true, SpeakSwitch.IsChecked == true));
         if (error is not null)
         {
             ReportStatus(error, error: true);

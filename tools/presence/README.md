@@ -1,6 +1,6 @@
 # Winky community service
 
-One small Node service behind the opt-in switch "Share anonymous usage" (Settings → General). It is off by default.
+One small Node service behind the switch "Share anonymous usage" (Settings → Community). It is on by default. Turn it off and select Apply to stop sharing.
 
 ## What the app sends
 - `PUT /presence/{random code}` every 30 seconds while Winky runs (also in the tray). The code changes at every start and expires after 90 seconds. The reply is the number of copies online.

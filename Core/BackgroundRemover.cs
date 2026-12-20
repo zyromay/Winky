@@ -7,8 +7,6 @@ using Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace Winky;
 
-internal enum CutoutModel { General, Matting }
-
 internal readonly record struct Cutout(string Output, PixelSize Size, bool OnGpu, int Left, int Top);
 
 // Local background removal with BiRefNet-lite (Swin-T backbone, MIT license, © Zheng Peng), weights stored in FP16
@@ -21,8 +19,7 @@ internal readonly record struct Cutout(string Output, PixelSize Size, bool OnGpu
 // is rewritten with GridSample, otherwise the standard export needs up to 10 GB of memory.
 internal static class BackgroundRemover
 {
-    private static string ModelFile(CutoutModel model) =>
-        model == CutoutModel.Matting ? "BiRefNet-lite-matting.onnx" : "BiRefNet-lite.onnx";
+    private const string ModelFile = "BiRefNet-lite.onnx";
     public static bool PreferCpu { get => AiSession.Cutout.PreferCpu; set => AiSession.Cutout.PreferCpu = value; }
     private const int Side = 1024;
     public const long MaxPixels = 50_000_000;
@@ -34,10 +31,10 @@ internal static class BackgroundRemover
 
     // Estimate measured on a GTX 1660 Ti and its CPU: opening and running the model has a fixed cost,
     // reading, edge refinement and saving grow with the photo.
-    public static int EstimateSeconds(PixelSize size, CutoutModel selected = CutoutModel.General)
+    public static int EstimateSeconds(PixelSize size)
     {
         double megapixels = (double)size.Width * size.Height / 1e6;
-        double model = (AiSession.Cutout.IsLoaded(ModelFile(selected)) ? 0 : 3) + (AiSession.Cutout.UseGpu ? 0.3 : 6);
+        double model = (AiSession.Cutout.IsLoaded(ModelFile) ? 0 : 3) + (AiSession.Cutout.UseGpu ? 0.3 : 6);
         return (int)Math.Ceiling(model + megapixels * 0.2);
     }
 
@@ -48,12 +45,12 @@ internal static class BackgroundRemover
 
     static BackgroundRemover() => AiSession.Released += () => ready = null;
 
-    private static string? KeyOf(string source, CutoutModel model)
+    private static string? KeyOf(string source)
     {
         try
         {
             var info = new FileInfo(source);
-            return info.Exists ? $"{model}|{AiSession.Cutout.UseGpu}|{info.FullName}|{info.LastWriteTimeUtc.Ticks}|{info.Length}" : null;
+            return info.Exists ? $"{AiSession.Cutout.UseGpu}|{info.FullName}|{info.LastWriteTimeUtc.Ticks}|{info.Length}" : null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -63,15 +60,15 @@ internal static class BackgroundRemover
 
     // Call when the panel opens: loads the model and analyzes the photo in the background. Errors
     // show up again, with their message, at RemoveAsync time.
-    public static Task Prepare(string source, CancellationToken cancellationToken, CutoutModel model = CutoutModel.General) => Task.Run(async () =>
+    public static Task Prepare(string source, CancellationToken cancellationToken) => Task.Run(async () =>
     {
         try { await AiSession.Gate.WaitAsync(cancellationToken); }
         catch (OperationCanceledException) { return; }
         try
         {
-            string? key = KeyOf(source, model);
+            string? key = KeyOf(source);
             if (key is null || ready?.Key != key)
-                ready = await Analyze(source, cancellationToken, model);
+                ready = await Analyze(source, cancellationToken);
         }
         catch (Exception) { ready = null; }
         finally
@@ -81,33 +78,33 @@ internal static class BackgroundRemover
         }
     });
 
-    private static async Task<Analysis> Analyze(string source, CancellationToken cancellationToken, CutoutModel model)
+    private static async Task<Analysis> Analyze(string source, CancellationToken cancellationToken)
     {
         ready = null;
         cancellationToken.ThrowIfCancellationRequested();
-        string? key = KeyOf(source, model);
+        string? key = KeyOf(source);
         var (pixels, width, height) = await ImageCodec.Current.ReadAsync(source, Fits,
             "Photo is too large. Reduce its long edge with Compress photo and try again.", cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        var mask = Predict(pixels, width, height, model);
+        var mask = Predict(pixels, width, height);
         cancellationToken.ThrowIfCancellationRequested();
-        return new Analysis(KeyOf(source, model) ?? key ?? $"{model}|{Path.GetFullPath(source)}", pixels, width, height, mask, AiSession.OnGpu);
+        return new Analysis(KeyOf(source) ?? key ?? $"{Path.GetFullPath(source)}", pixels, width, height, mask, AiSession.OnGpu);
     }
 
     // Progress in words: first finding the subject, then refining edges, then saving.
     public static Task<Cutout> RemoveAsync(string source, bool crop, string destination, IProgress<string>? progress,
-        CancellationToken cancellationToken = default, bool overwrite = true, CutoutModel model = CutoutModel.General) => Task.Run(async () =>
+        CancellationToken cancellationToken = default, bool overwrite = true) => Task.Run(async () =>
     {
         await AiSession.Gate.WaitAsync(cancellationToken);
         try
         {
             using var staged = new StagedOutput(source, destination, "png");
             var analysis = ready;
-            string? key = KeyOf(source, model);
+            string? key = KeyOf(source);
             if (key is null || analysis?.Key != key)
             {
                 progress?.Report("Finding the subject…");
-                analysis = await Analyze(source, cancellationToken, model);
+                analysis = await Analyze(source, cancellationToken);
             }
             ready = null;
             var (_, pixels, width, height, mask, onGpu) = analysis;
@@ -152,7 +149,7 @@ internal static class BackgroundRemover
 
     // Fast in-memory cutout mask for the Photoshop bridge: skips PNG disk round-trips and RGB foreground estimation.
     public static Task<byte[]> RemoveMaskAsync(byte[] pixels, int width, int height, IProgress<string>? progress,
-        CancellationToken cancellationToken = default, CutoutModel model = CutoutModel.General) => Task.Run(async () =>
+        CancellationToken cancellationToken = default) => Task.Run(async () =>
     {
         if (!Fits(new PixelSize(width, height)))
             throw new ConversionException("This layer is too large (over 50 MP).");
@@ -161,7 +158,7 @@ internal static class BackgroundRemover
         {
             progress?.Report("Finding the subject…");
             cancellationToken.ThrowIfCancellationRequested();
-            var mask = Predict(pixels, width, height, model);
+            var mask = Predict(pixels, width, height);
             cancellationToken.ThrowIfCancellationRequested();
             var (alpha, hasSubject) = Enlarge(mask, pixels, width, height);
             mask = null!;
@@ -201,7 +198,7 @@ internal static class BackgroundRemover
     // ---- Model ----
 
     // As in BiRefNet's code: photo stretched to 1024 × 1024, ImageNet-normalized RGB, sigmoid on the last output.
-    private static float[] Predict(byte[] pixels, int width, int height, CutoutModel model)
+    private static float[] Predict(byte[] pixels, int width, int height)
     {
         // Already transparent areas are shown to the model on white, not with the hidden colors they contain.
         var flat = Upscaler.HasTransparency(pixels) ? new byte[pixels.LongLength] : pixels;
@@ -220,7 +217,7 @@ internal static class BackgroundRemover
                     span[channel * plane + to] = (resized[to * 4 + 2 - channel] / 255f - Mean[channel]) / Deviation[channel];
         });
 
-        AiSession.Cutout.Prepare(ModelFile(model));
+        AiSession.Cutout.Prepare(ModelFile);
         using var results = AiSession.Cutout.Run("input_image", input);
         return Sigmoid(results[0]);
     }

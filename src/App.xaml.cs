@@ -359,6 +359,23 @@ public partial class App : Application
         overlay!.SetDownloadLink("https://www.youtube.com/watch?v=" + id);
     }
 
+    private bool openingFromShortcut;
+
+    private async void OpenFromShortcut()
+    {
+        if (openingFromShortcut) return;
+        openingFromShortcut = true;
+        try
+        {
+            var image = theme.PointerImage && settings == null ? await PointerImage.CaptureAsync() : null;
+            if (OverlayShown) return;
+            OpenOverlay();
+            if (image != null && OverlayShown && theme.PointerImage)
+                overlay!.ImportPointerImage(image);
+        }
+        finally { openingFromShortcut = false; }
+    }
+
     private void OpenOverlay()
     {
         if (settings != null)
@@ -515,7 +532,7 @@ public partial class App : Application
             if (overlay?.IsVisible == true)
                 overlay.Hide();
             else
-                OpenOverlay();
+                OpenFromShortcut();
         }
         return IntPtr.Zero;
     }

@@ -90,7 +90,9 @@ internal static class Installer
         foreach (var entry in zip.Entries)
         {
             cancel.ThrowIfCancellationRequested();
-            string path = Path.GetFullPath(Path.Combine(root, entry.FullName));
+            bool packed = entry.FullName.EndsWith(".dll.lzms", StringComparison.OrdinalIgnoreCase);
+            string name = packed ? Path.ChangeExtension(entry.FullName, null) : entry.FullName;
+            string path = Path.GetFullPath(Path.Combine(root, name));
             if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("The setup package contains an invalid path.");
             if (entry.Name.Length == 0)
@@ -103,7 +105,12 @@ internal static class Installer
             {
                 try
                 {
-                    entry.ExtractToFile(path, overwrite: true);
+                    if (packed)
+                    {
+                        using var stream = entry.Open();
+                        PackedLibrary.Extract(stream, path);
+                    }
+                    else entry.ExtractToFile(path, overwrite: true);
                     break;
                 }
                 catch (Exception error) when ((error is IOException or UnauthorizedAccessException) && attempt < 6)

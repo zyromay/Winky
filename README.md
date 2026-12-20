@@ -1,26 +1,16 @@
-<p align="center">
-  <img src="Assets/Brand/winky-gloss-icon-512.png" alt="Winky icon" width="96">
-</p>
-
-<h1 align="center">Winky</h1>
-
-<p align="center">Photo and video tools for Windows. Five tools, one keyboard shortcut.</p>
+![Winky for Windows · Ctrl + Shift + Space](docs/assets/winky/winky.png)
 
 <p align="center">
-  <a href="../../releases/latest"><b>Download</b></a> ·
-  <a href="#what-you-can-do">Tools</a> ·
-  <a href="#install">Install</a> ·
-  <a href="#photoshop-plugin">Photoshop</a> ·
-  <a href="#build-from-source">Build from source</a>
+  <a href="https://github.com/zyromay/Winky-Releases/releases/latest/download/Winky-Setup-1.0.0.exe"><b>Download for Windows</b></a>　·　
+  <a href="https://getwinky.me">Explore Winky</a>　·　
+  <a href="https://github.com/zyromay/Winky-Releases/releases/latest">Release notes &amp; checksum</a>
 </p>
 
-<p align="center">
-  <img src="docs/assets/winky/winky-readme-screenshot.png" alt="The Winky palette with the Upscaling panel open on the Windows desktop." width="900">
-</p>
+## Keep your canvas open
 
-Press **Ctrl + Shift + Space** anywhere and a compact palette opens next to your pointer. Drop in a file, pick a tool, save, and keep working in the app you already have open. Photo and video processing runs on your PC: no account, no upload. Only Download from link needs internet.
+Press **Ctrl + Shift + Space** to open Winky beside your pointer. Drop in a photo, remove its background and paste the result into your design. For a whole folder of exports, drop several files at once.
 
-**Winky, in a blink.**
+![Compress, save from a link, remove backgrounds, upscale and convert](docs/assets/winky/tools.png)
 
 ## What you can do
 
@@ -34,20 +24,22 @@ Press **Ctrl + Shift + Space** anywhere and a compact palette opens next to your
 
 Several files at once, mixed photos and videos, styles and glass effects you can tune in Settings, and a quick tour on first launch.
 
-## Results
+## Make it yours
 
-![Winky for Windows. The compact palette and Compress photo panel, opened with Ctrl + Shift + Space.](docs/assets/winky/winky-readme-hero.png)
+- **Settings → General** lets you change the shortcut, enlarge the interface and turn on spoken feedback. The palette stays open across apps unless you enable **Hide when I switch away**.
+- **Image under the pointer** is an optional beta. Hover over a browser image and press your shortcut. Winky captures the visible image area when the browser identifies it. For the original resolution, drag the image or copy and paste it.
+- **Settings → Community** controls usage sharing. It starts on. Turn off **Share anonymous usage** and select **Apply** to stop it.
 
-![A red camera photographed on blue beside a transparent PNG of the same camera.](docs/assets/winky/winky-remove-background.png)
+## Privacy
 
-![A butterfly-wing crop at 224 pixels wide beside the same crop upscaled by Winky to 896 pixels, both shown at the same zoom.](docs/assets/winky/winky-upscale.png)
+Photos, video processing and AI models stay on your PC. Link previews and downloads contact the relevant sites. Winky checks GitHub for updates. Online services receive your IP address.
 
-The examples use generated input images and actual Winky outputs. See [visual credits](docs/assets/winky/credits.md).
+When sharing is enabled, a random session code counts active copies every 30 seconds and expires after 90 seconds of inactivity. Winky reports tool, file type and count after saves. The server keeps event logs and totals. The public feed shows up to 500 recent events with timestamps, without file names or content. [Privacy notice](https://getwinky.me/privacy.html) · [Contact](mailto:privacy@getwinky.me)
 
 ## Install
 
 1. Download `Winky-Setup-<version>.exe` from **[Releases](../../releases/latest)**.
-2. Windows SmartScreen may warn you because the setup isn't code-signed yet: click **More info → Run anyway**.
+2. This build is unsigned. Verify the installer against the release checksum before running it.
 3. Pick your shortcut and options. The setup installs Winky for your user only (no admin rights) into `%LOCALAPPDATA%\Programs\Winky` and can download FFmpeg and yt-dlp from their official builds, verified by SHA-256.
 4. At the end Winky opens with a short interactive tour.
 
@@ -90,8 +82,4 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 
 The source code is under the [MIT License](LICENSE). The WinkyUpscaler models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-
-Read the full [code signing policy](docs/CODE-SIGNING.md).
+See the [code signing policy](docs/CODE-SIGNING.md).

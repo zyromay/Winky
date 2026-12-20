@@ -1,6 +1,6 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+The current beta is unsigned. The planned signing workflow uses [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
 ## What is signed
 
@@ -20,10 +20,8 @@ Every signing request is approved by hand. All team members use multi-factor aut
 
 ## Privacy
 
-Winky works offline. It only connects to the internet when you:
+Photos, video processing and AI models stay on your PC. Link previews and downloads contact the relevant sites. Winky checks GitHub for updates. Online services receive your IP address.
 
-- download from a link (Download from link, through yt-dlp);
-- check for updates (GitHub releases of Winky-Releases);
-- leave **Share anonymous usage** on (Settings → Community): it sends the tool and the file kind (photo, video, audio) after a file is saved, never names or contents, plus an anonymous "online" signal every 30 seconds. You can turn it off any time.
+When sharing is enabled, a random session code counts active copies every 30 seconds and expires after 90 seconds of inactivity. Winky reports tool, file type and count after saves. The server keeps event logs and totals. The public feed shows up to 500 recent events with timestamps, without file names or content. [Privacy notice](https://getwinky.me/privacy.html) · [Contact](mailto:privacy@getwinky.me)
 
 The setup downloads FFmpeg and yt-dlp from their official releases and checks their SHA-256.

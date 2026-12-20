@@ -480,6 +480,46 @@
          <TextBlock Text="Winky waits in the tray, ready for the shortcut" Style="{StaticResource RowHelp}"/>
         </StackPanel>
        </DockPanel>
+       <Border Style="{StaticResource Divider}"/>
+       <DockPanel Style="{StaticResource Row}">
+        <ToggleButton x:Name="HideOnBlurSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" Margin="12,0,0,0"
+                      AutomationProperties.Name="Hide when I switch away" AutomationProperties.HelpText="Click outside or switch apps to hide the palette. Jobs keep running."/>
+        <StackPanel VerticalAlignment="Center">
+         <TextBlock Text="Hide when I switch away" FontWeight="SemiBold"/>
+         <TextBlock Text="Click outside or switch apps to hide the palette. Jobs keep running." Style="{StaticResource RowHelp}"/>
+        </StackPanel>
+       </DockPanel>
+       <Border Style="{StaticResource Divider}"/>
+       <DockPanel Style="{StaticResource Row}">
+        <ToggleButton x:Name="PointerImageSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" Margin="12,0,0,0"
+                      AutomationProperties.Name="Image under the pointer (beta)" AutomationProperties.HelpText="Use the shortcut over a browser image to capture visible pixels locally. Overlays may appear in the capture."/>
+        <StackPanel VerticalAlignment="Center">
+         <TextBlock Text="Image under the pointer (beta)" FontWeight="SemiBold"/>
+         <TextBlock Text="Use the shortcut over a browser image to capture visible pixels locally. Overlays may appear in the capture." Style="{StaticResource RowHelp}"/>
+        </StackPanel>
+       </DockPanel>
+      </StackPanel>
+     </Border>
+     <TextBlock Text="Accessibility" Style="{StaticResource Section}"/>
+     <Border Style="{StaticResource Card}" Padding="0">
+      <StackPanel>
+       <DockPanel Style="{StaticResource Row}">
+        <ToggleButton x:Name="LargeTextSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" Margin="12,0,0,0"
+                      AutomationProperties.Name="Larger text and controls" AutomationProperties.HelpText="Enlarge Settings and use at least 130% for the palette."/>
+        <StackPanel VerticalAlignment="Center">
+         <TextBlock Text="Larger text and controls" FontWeight="SemiBold"/>
+         <TextBlock Text="Enlarge Settings and use at least 130% for the palette." Style="{StaticResource RowHelp}"/>
+        </StackPanel>
+       </DockPanel>
+       <Border Style="{StaticResource Divider}"/>
+       <DockPanel Style="{StaticResource Row}">
+        <ToggleButton x:Name="SpeakSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" Margin="12,0,0,0"
+                      AutomationProperties.Name="Spoken feedback" AutomationProperties.HelpText="Use the Windows voice for focused controls, messages and results."/>
+        <StackPanel VerticalAlignment="Center">
+         <TextBlock Text="Spoken feedback" FontWeight="SemiBold"/>
+         <TextBlock Text="Use the Windows voice for focused controls, messages and results." Style="{StaticResource RowHelp}"/>
+        </StackPanel>
+       </DockPanel>
       </StackPanel>
      </Border>
 
@@ -523,8 +563,10 @@
      <TextBlock Text="Privacy" Style="{StaticResource Section}"/>
      <Border Style="{StaticResource Card}" Padding="16,13">
       <StackPanel>
-       <TextBlock Text="Your files stay on your PC" FontWeight="SemiBold"/>
-       <TextBlock Text="Winky processes your files and runs its AI models locally. Download from link fetches the video or audio you request." Style="{StaticResource RowHelp}"/>
+       <TextBlock Text="Local processing and online services" FontWeight="SemiBold"/>
+       <TextBlock Text="Files and AI stay on this PC. Link previews and downloads contact the requested services. Winky checks GitHub for updates. Online services receive your IP. Usage sharing is on by default. Change it in Community and select Apply." Style="{StaticResource RowHelp}"/>
+        <Button Content="Read privacy notice" Click="OpenPrivacy" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+        <TextBlock Text="Luca Castelli, Italy · privacy@getwinky.me" Style="{StaticResource RowHelp}"/>
       </StackPanel>
      </Border>
     </StackPanel>
@@ -581,7 +623,9 @@
                      Margin="12,0,0,0" AutomationProperties.Name="Share anonymous usage"/>
        <StackPanel VerticalAlignment="Center">
         <TextBlock Text="Share anonymous usage" FontWeight="SemiBold"/>
-        <TextBlock Text="Counts the copies that are running and the files processed. Every 30 seconds Winky sends a temporary session code. After each file it sends only the tool and the type, for example &quot;Upscaling · photo&quot;. File names, files and account details never leave your PC." Style="{StaticResource RowHelp}"/>
+        <TextBlock Text="Counts active copies and saved files. On by default. A random code per launch counts active copies every 30 seconds and expires after 90 seconds. The public feed shows the latest 500 events (time, tool, type and count). Event logs and totals are retained on the server. No file names or content. The server sees your IP. Switch off and select Apply to stop sharing." Style="{StaticResource RowHelp}"/>
+        <Button Content="Read privacy notice" Click="OpenPrivacy" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+        <TextBlock Text="Luca Castelli, Italy · privacy@getwinky.me" Style="{StaticResource RowHelp}"/>
        </StackPanel>
       </DockPanel>
      </Border>

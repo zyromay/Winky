@@ -25,7 +25,7 @@ function Invoke-Step([string]$label, [scriptblock]$command) {
 
 Invoke-Step "Publishing Winky (self-contained, win-x64)" {
     & $dotnet publish (Join-Path $root "Winky.csproj") -c Release -r win-x64 --self-contained true `
-        -p:DebugType=None -p:Version=$Version -o $app -nologo -v q
+        -p:SatelliteResourceLanguages=en -p:DebugType=None -p:Version=$Version -o $app -nologo -v q
 }
 Copy-Item (Join-Path $root "THIRD-PARTY-NOTICES.md") $app
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $app "LICENSE.txt")
@@ -51,7 +51,19 @@ Copy-Item (Join-Path $stage "uninstall\Winky-Uninstall.exe") $app
 Write-Host "==> Packing" -ForegroundColor Magenta
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = Join-Path $stage "app.zip"
-[IO.Compression.ZipFile]::CreateFromDirectory($app, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+Add-Type -Path (Join-Path $root "Setup\PackedLibrary.cs")
+$archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
+try {
+    Get-ChildItem $app -File -Recurse | Where-Object Extension -ne ".pdb" | ForEach-Object {
+        $name = $_.FullName.Substring($app.Length + 1).Replace("\", "/")
+        if ($_.Extension -eq ".dll" -and $_.Length -gt 128KB -and $_.Length -le 128MB) {
+            $stream = $archive.CreateEntry("$name.lzms", [IO.Compression.CompressionLevel]::NoCompression).Open()
+            try { [WinkySetup.PackedLibrary]::Pack($_.FullName, $stream) } finally { $stream.Dispose() }
+        } else {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $name)
+        }
+    }
+} finally { $archive.Dispose() }
 
 Invoke-Step "Building the setup" {
     & $dotnet build $setupProject -c Release --no-incremental -p:PayloadZip=$zip -p:Version=$Version `
@@ -65,6 +77,10 @@ $verify = Join-Path $stage "verify"
 $process = Start-Process $setup -ArgumentList "--verify", "`"$verify`"" -Wait -PassThru -NoNewWindow
 if ($process.ExitCode -ne 0) { throw "Package verification failed (exit $($process.ExitCode))" }
 
+Get-ChildItem $app -File -Recurse | Where-Object Extension -ne ".pdb" | ForEach-Object {
+    $copy = Join-Path $verify $_.FullName.Substring($app.Length + 1)
+    if ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash $copy).Hash) { throw "Mismatch: $copy" }
+}
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 "$hash  $(Split-Path $setup -Leaf)" | Set-Content (Join-Path $release "SHA256SUMS.txt") -Encoding ascii
 Remove-Item $stage -Recurse -Force
