@@ -30,25 +30,46 @@
   <img src="docs/assets/winky/demo.webp" alt="Winky removing a background, upscaling, compressing, converting and saving from a link" width="100%">
 </p>
 
-## What you can do
+<br>
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/assets/winky/card-compress.jpg" alt="Compress photos and videos"></td>
-    <td width="50%"><img src="docs/assets/winky/card-download.jpg" alt="Save video or audio from a link"></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/assets/winky/card-remove-background.jpg" alt="Remove backgrounds"></td>
-    <td width="50%"><img src="docs/assets/winky/card-upscale.jpg" alt="Upscale images"></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/assets/winky/card-convert.jpg" alt="Convert to any format"></td>
-    <td width="50%" align="center"><h3>Drop many files at once</h3><p>Photos and videos together,<br>one shortcut, no uploads.</p><p><a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><b>Download Winky &rarr;</b></a></p></td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/assets/winky/card-compress.jpg" alt="Compress photos and videos" width="720">
+</p>
+<p align="center">Smaller photos and videos, with the size shown <b>before</b> you save.</p>
+<br>
+
+<p align="center">
+  <img src="docs/assets/winky/card-remove-background.jpg" alt="Remove backgrounds" width="720">
+</p>
+<p align="center">Transparent PNG in one click, or straight into Photoshop with an editable mask.</p>
+<br>
+
+<p align="center">
+  <img src="docs/assets/winky/card-upscale.jpg" alt="Upscale images" width="720">
+</p>
+<p align="center">2&times; or 4&times; on your own GPU. Nothing leaves your PC.</p>
+<br>
+
+<p align="center">
+  <img src="docs/assets/winky/card-convert.jpg" alt="Convert to any format" width="720">
+</p>
+<p align="center">Photos and videos, many files at once.</p>
+<br>
+
+<p align="center">
+  <img src="docs/assets/winky/card-download.jpg" alt="Save video or audio from a link" width="720">
+</p>
+<p align="center">Paste a link, get MP4 or MP3.</p>
+<br>
+
+<p align="center">
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="https://img.shields.io/badge/Download_for_Windows-free-7C4DFF?style=for-the-badge" alt="Download for Windows" height="44"></a>
+</p>
+
+## More
 
 <details>
-<summary><b>Formats and details for each tool</b></summary>
+<summary><b>Formats and details</b></summary>
 <br>
 
 | Tool | What it does |
@@ -59,23 +80,15 @@
 | **Upscale** | ×2 or ×4 with the WinkyUpscaler models (Fast / Detailed), on the GPU through DirectML or on the CPU. |
 | **Convert** | Photos to PNG, JPG, WEBP, AVIF, GIF, BMP, TIFF, ICO (SVG, HEIC, RAW, PSD and more as input); videos to MP4, MOV, WebM. |
 
-</details>
-
-Several files at once, mixed photos and videos, styles and glass effects you can tune in Settings, and a quick tour on first launch.
-
-## Make it yours
-
 - **Settings → General** lets you change the shortcut, enlarge the interface and turn on spoken feedback. The palette stays open across apps unless you enable **Hide when I switch away**.
 - **Smart import (Beta)** is off by default. Select a web address in a supported app and press your shortcut to open the link panel. Winky reads the selection without changing your clipboard. Selected links take priority over files in Explorer, desktop files and visible images under the pointer. Press **F8** in Winky to select a screen area.
 - **Settings → Community** controls usage sharing. On first use Winky shows its terms and privacy notice; accept to continue. Statistics are on by default: switch them off there or anytime here and select **Apply**.
 
-## Privacy
+</details>
 
-Photos, video processing and AI models stay on your PC. Link previews and downloads contact the relevant sites. Winky checks GitHub for updates. Online services receive your IP address.
-
-When sharing is enabled, a random session code counts active copies every 30 seconds and expires after 90 seconds of inactivity. Winky reports tool, file type and count after saves. Only aggregate counters are public. Recent counts are grouped in five-minute totals for 30 days and overall totals are kept indefinitely. No file names or content are sent for statistics. [Privacy notice](https://getwinky.me/privacy.html) · [Contact](mailto:privacy@getwinky.me)
-
-## Install
+<details>
+<summary><b>Install and uninstall</b></summary>
+<br>
 
 1. Download `Winky-Setup-<version>.exe` from **[Releases](../../releases/latest)**.
 2. This build is unsigned. Verify the installer against the release checksum before running it.
@@ -95,6 +108,18 @@ Uninstall from **Settings → Apps → Winky** or with `Winky-Uninstall.exe` in 
 - Windows 10 or 11, 64-bit. The setup includes .NET, nothing else to install.
 - Any DirectX 12 GPU for fast AI tools (it falls back to the CPU automatically).
 - FFmpeg for video, WebP, AVIF and compressed PNG; yt-dlp for Download from link. The setup can install both.
+
+</details>
+
+<details>
+<summary><b>Privacy: files stay on your PC, usage statistics are on by default and can be switched off</b></summary>
+<br>
+
+Photos, video processing and AI models stay on your PC. Link previews and downloads contact the relevant sites. Winky checks GitHub for updates. Online services receive your IP address.
+
+When sharing is enabled, a random session code counts active copies every 30 seconds and expires after 90 seconds of inactivity. Winky reports tool, file type and count after saves. Only aggregate counters are public. Recent counts are grouped in five-minute totals for 30 days and overall totals are kept indefinitely. No file names or content are sent for statistics. [Privacy notice](https://getwinky.me/privacy.html) · [Contact](mailto:privacy@getwinky.me)
+
+</details>
 
 <details>
 <summary><b>Build from source</b></summary>
@@ -132,4 +157,3 @@ If Winky saves you time, leave a ⭐
 The source code is under the [MIT License](LICENSE). The WinkyUpscaler models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 See the [code signing policy](docs/CODE-SIGNING.md).
-
