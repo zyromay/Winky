@@ -38,7 +38,7 @@
 <br>
 
 <p align="center">
-  <img src="docs/assets/winky/features.webp" alt="Make it lighter: compress photos and videos. Even the hair: background removal on your PC. Small in, sharp out: 4x AI upscaling. Any format out: convert and resize. Paste, save: video or audio from a link." width="100%">
+  <img src="docs/assets/winky/features-full.webp" alt="What you can do. Make it lighter: compress photos and videos. Even the hair: background removal on your PC. Small in, sharp out: 4x AI upscaling. Any format out: convert and resize. Paste, save: video or audio from a link." width="100%">
 </p>
 
 <p align="center">
