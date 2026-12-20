@@ -22,6 +22,6 @@ Every signing request is approved by hand. All team members use multi-factor aut
 
 Photos, video processing and AI models stay on your PC. Link previews and downloads contact the relevant sites. Winky checks GitHub for updates. Online services receive your IP address.
 
-When sharing is enabled, a random session code counts active copies every 30 seconds and expires after 90 seconds of inactivity. Winky reports tool, file type and count after saves. The server keeps event logs and totals. The public feed shows up to 500 recent events with timestamps, without file names or content. [Privacy notice](https://getwinky.me/privacy.html) · [Contact](mailto:privacy@getwinky.me)
+When sharing is enabled, a random session code counts active copies every 30 seconds and expires after 90 seconds of inactivity. Winky reports tool, file type and count after saves. Only aggregate counters are public. Recent counts are grouped in five-minute totals for 30 days and overall totals are kept indefinitely. No file names or content are sent for statistics. [Privacy notice](https://getwinky.me/privacy.html) · [Contact](mailto:privacy@getwinky.me)
 
 The setup downloads FFmpeg and yt-dlp from their official releases and checks their SHA-256.

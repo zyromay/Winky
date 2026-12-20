@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { performance } from "node:perf_hooks";
-import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 // Winky community service: live presence, processed-file events and public totals.
@@ -14,54 +14,68 @@ const eventsFile = join(dataDir, "events.jsonl");
 const lifetimeMs = Number(process.env.PRESENCE_LIFETIME_MS ?? 90_000); // shorter only for local demos
 const sessionLimit = 20_000;
 const sessions = new Map();
-const presenceRoute = /^\/presence\/([0-9a-f]{32})$/;
+const presenceRoute = /^\/v2\/presence\/([0-9a-f]{32})$/;
 
 // Only these keys are accepted, so the public numbers can't be filled with arbitrary data.
 const tools = ["compress", "convert", "upscale", "background", "download"];
 const kinds = ["photo", "video", "audio"];
 const maxCountPerEvent = 50;
-const recentLimit = 500;
-
-// Photos of the last 30 days, oldest first, for the hour / 24 h / 30 days totals: [time in ms, count].
 const monthMs = 30 * 24 * 3600_000;
-const photoLog = [];
-
+const bucket = time => Math.floor(time / 300_000) * 300_000;
 const totals = await loadTotals();
-const recent = await loadRecent();
-let dirty = false;
+let dirty = true;
 
+// buckets: photos per five minutes. fileBuckets: every saved file (photo, video or audio) per five minutes.
 async function loadTotals() {
-  const empty = { since: new Date().toISOString(), tools: Object.fromEntries(tools.map(t => [t, Object.fromEntries(kinds.map(k => [k, 0]))])) };
+  const state = { buckets: {}, fileBuckets: {}, tools: Object.fromEntries(tools.map(t => [t, Object.fromEntries(kinds.map(k => [k, 0]))])) };
   try {
     const saved = JSON.parse(await readFile(totalsFile, "utf8"));
-    for (const t of tools) for (const k of kinds) empty.tools[t][k] = Number(saved.tools?.[t]?.[k]) || 0;
-    empty.since = saved.since ?? empty.since;
-  } catch { /* first start */ }
-  return empty;
+    for (const t of tools) for (const k of kinds) state.tools[t][k] = Number(saved.tools?.[t]?.[k]) || 0;
+    if (saved.buckets) {
+      state.buckets = saved.buckets;
+      // Files missing from older data: start from the photos, the only kind those versions kept per period.
+      state.fileBuckets = saved.fileBuckets ?? { ...saved.buckets };
+    }
+    else {
+      // Migrate only the rolling window. All-time totals already include beta saves.
+      let legacy = "";
+      try { legacy = await readFile(eventsFile, "utf8"); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+      for (const line of legacy.split("\n").filter(Boolean)) {
+        const e = JSON.parse(line);
+        const key = bucket(Date.parse(e.time));
+        if (!(key >= Date.now() - monthMs) || !kinds.includes(e.kind)) continue;
+        state.fileBuckets[key] = (state.fileBuckets[key] || 0) + e.count;
+        if (e.kind === "photo") state.buckets[key] = (state.buckets[key] || 0) + e.count;
+      }
+    }
+  } catch (error) { if (error.code !== "ENOENT") throw error; }
+  return state;
 }
 
-async function loadRecent() {
-  try {
-    const events = (await readFile(eventsFile, "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
-    const since = Date.now() - monthMs;
-    for (const e of events)
-      if (e.kind === "photo" && Date.parse(e.time) >= since) photoLog.push([Date.parse(e.time), e.count]);
-    return events.slice(-recentLimit);
-  } catch { return []; }
+function prune() {
+  const cutoff = Date.now() - monthMs;
+  for (const map of [totals.buckets, totals.fileBuckets])
+    for (const key of Object.keys(map))
+      if (Number(key) < cutoff) { delete map[key]; dirty = true; }
 }
 
-function photosSince(ms) {
+function since(map, ms) {
   const from = Date.now() - ms;
-  while (photoLog.length && photoLog[0][0] < Date.now() - monthMs) photoLog.shift();
   let total = 0;
-  for (let i = photoLog.length - 1; i >= 0 && photoLog[i][0] >= from; i--) total += photoLog[i][1];
+  for (const [key, count] of Object.entries(map)) if (Number(key) >= from) total += count;
   return total;
+}
+
+function add(map, count) {
+  const key = bucket(Date.now());
+  map[key] = (map[key] || 0) + count;
 }
 
 // Writes run one after another, so two events never race on the temporary file.
 let writing = Promise.resolve();
 function saveTotals() {
-  writing = writing.then(async () => {
+  writing = writing.catch(() => { dirty = true; }).then(async () => {
     if (!dirty) return;
     dirty = false;
     const temporary = `${totalsFile}.tmp`;
@@ -71,11 +85,13 @@ function saveTotals() {
   return writing;
 }
 
+// photos/photosBy stay for the 1.0.0 beta and older pages; files/filesBy count every saved photo, video and audio.
 function summary() {
   const sum = kind => tools.reduce((all, t) => all + totals.tools[t][kind], 0);
-  const byTool = Object.fromEntries(tools.map(t => [t, kinds.reduce((all, k) => all + totals.tools[t][k], 0)]));
-  const photos = { hour: photosSince(3600_000), day: photosSince(24 * 3600_000), month: photosSince(monthMs), all: sum("photo") };
-  return { online: sessions.size, photos: photos.all, photosBy: photos, videos: sum("video"), audio: sum("audio"), byTool, tools: totals.tools, since: totals.since };
+  const periods = (map, all) => ({ hour: since(map, 3600_000), day: since(map, 24 * 3600_000), month: since(map, monthMs), all });
+  const photos = periods(totals.buckets, sum("photo"));
+  const files = periods(totals.fileBuckets, kinds.reduce((all, k) => all + sum(k), 0));
+  return { online: sessions.size, files: files.all, filesBy: files, photos: photos.all, photosBy: photos, videos: sum("video"), audio: sum("audio") };
 }
 
 function expireSessions(now) {
@@ -136,7 +152,8 @@ async function handle(request, response) {
     return send(response, 200, String(sessions.size));
   }
 
-  if (url.pathname === "/events" && request.method === "POST") {
+  if (url.pathname === "/events" && request.method === "POST") return send(response, 400, "");
+  if (url.pathname === "/v2/events" && request.method === "POST") {
     if (!allowed(request)) return send(response, 429, "");
     let event;
     try { event = JSON.parse(await readBody(request)); } catch { return send(response, 400, ""); }
@@ -145,26 +162,24 @@ async function handle(request, response) {
         !Number.isInteger(count) || count < 1 || count > maxCountPerEvent) return send(response, 400, "");
     totals.tools[event.tool][event.kind] += count;
     dirty = true;
-    const entry = { time: new Date().toISOString(), tool: event.tool, kind: event.kind, count };
-    recent.push(entry);
-    if (entry.kind === "photo") photoLog.push([Date.parse(entry.time), count]);
-    if (recent.length > recentLimit) recent.shift();
-    await appendFile(eventsFile, JSON.stringify(entry) + "\n");
+    add(totals.fileBuckets, count);
+    if (event.kind === "photo") add(totals.buckets, count);
     await saveTotals();
     return send(response, 204, "");
   }
 
-  if (request.method === "GET" && (url.pathname === "/stats" || url.pathname === "/events")) {
-    const headers = { "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=15" };
-    if (url.pathname === "/stats") return send(response, 200, summary(), headers);
-    const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 100, 1), recentLimit);
-    return send(response, 200, recent.slice(-limit).reverse(), headers);
+  if (request.method === "GET" && url.pathname === "/stats") {
+    expireSessions(performance.now());
+    return send(response, 200, summary(), { "Access-Control-Allow-Origin": "*" });
   }
 
   send(response, 404, "");
 }
 
 await mkdir(dataDir, { recursive: true });
+prune();
+await saveTotals();
+setInterval(() => { prune(); saveTotals().catch(console.error); }, 300_000).unref();
 const server = createServer({ requestTimeout: 10_000 }, (request, response) =>
   handle(request, response).catch(error => { console.error(error); if (!response.headersSent) send(response, 500, ""); }));
 

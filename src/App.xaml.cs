@@ -137,7 +137,7 @@ public partial class App : Application
             CheckForUpdates(manual: false);
         };
         updateTimer.Start();
-        presence.SetEnabled(theme.ShareUsage);
+        presence.SetEnabled(theme.MayShare);
         if (registeredId is null)
             tray.ShowBalloonTip(4000, "Winky", "This shortcut is already in use. Open Winky from the system tray.", Forms.ToolTipIcon.Info);
 
@@ -354,7 +354,7 @@ public partial class App : Application
     {
         pendingVideo = id;
         OpenOverlay();
-        if (settings != null) return;
+        if (settings != null || choice != null) return;
         pendingVideo = null;
         overlay!.SetDownloadLink("https://www.youtube.com/watch?v=" + id);
     }
@@ -363,7 +363,7 @@ public partial class App : Application
 
     private async void OpenFromShortcut()
     {
-        if (openingFromShortcut) return;
+        if (openingFromShortcut || !ReadyForInteraction()) return;
         openingFromShortcut = true;
         try
         {
@@ -376,8 +376,36 @@ public partial class App : Application
         finally { openingFromShortcut = false; }
     }
 
+    private UsageChoice? choice;
+
+    private bool ReadyForInteraction()
+    {
+        if (choice != null) { choice.Activate(); return false; }
+        if (theme.ChoiceRecorded || !presence.IsConfigured) return true;
+        choice = new UsageChoice(theme);
+        try
+        {
+            bool allow = choice.ShowDialog() == true;
+            var updated = theme.ChooseSharing(allow);
+            try
+            {
+                updated.Save();
+                theme = updated;
+                presence.SetEnabled(theme.MayShare);
+            }
+            catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
+            {
+                theme = theme.ChooseSharing(false);
+                MessageBox.Show("Winky could not save your choice. Sharing is off.", "Winky");
+            }
+        }
+        finally { choice = null; }
+        return true;
+    }
+
     private void OpenOverlay()
     {
+        if (!ReadyForInteraction()) return;
         if (settings != null)
         {
             settings.Activate();
@@ -399,6 +427,7 @@ public partial class App : Application
 
     private void OpenSettings(string? page)
     {
+        if (!ReadyForInteraction()) return;
         if (settings != null)
         {
             if (page is not null)
@@ -446,6 +475,7 @@ public partial class App : Application
 
     private string? SaveSettings(WheelTheme candidate)
     {
+        candidate = candidate.PreserveChoice(theme);
         int? newId = null;
         if (registeredId is null || !candidate.EffectiveShortcut.SameBinding(theme.EffectiveShortcut))
         {
@@ -472,7 +502,7 @@ public partial class App : Application
             registeredId = replacement;
         }
         theme = candidate;
-        presence.SetEnabled(theme.ShareUsage);
+        presence.SetEnabled(theme.MayShare);
         Upscaler.PreferCpu = candidate.UpscaleOnCpu;
         BackgroundRemover.PreferCpu = candidate.EffectiveCutoutOnCpu;
         RefreshTrayIcon();

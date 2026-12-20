@@ -13,10 +13,24 @@ internal sealed record SavedStyle(string Name, string Background, string Accent)
 // (The old GlassEnabled field in existing theme.json files is ignored: the glass is always on.)
 internal sealed record WheelTheme(string Background, string Accent, OpeningShortcut? Shortcut = null, bool UpscaleOnCpu = false,
     SavedStyle[]? Styles = null, double GlassStrength = WheelTheme.DefaultGlass,
-    double PrismStrength = WheelTheme.DefaultPrism, bool ShareUsage = true,
+    double PrismStrength = WheelTheme.DefaultPrism, bool ShareUsage = false,
     double PaletteSize = 0, bool? CutoutOnCpu = null, bool HideOnBlur = false,
-    bool PointerImage = false, bool LargeText = false, bool Speak = false)
+    bool PointerImage = false, bool LargeText = false, bool Speak = false,
+    int UsageNotice = 0, DateTimeOffset? UsageChosenAt = null)
 {
+    internal const int CurrentNotice = 1;
+    internal bool ChoiceRecorded => UsageNotice == CurrentNotice && UsageChosenAt.HasValue;
+    internal bool MayShare => ChoiceRecorded && ShareUsage;
+    internal WheelTheme ChooseSharing(bool allow) => this with
+    {
+        ShareUsage = allow, UsageNotice = CurrentNotice, UsageChosenAt = DateTimeOffset.UtcNow
+    };
+
+    internal WheelTheme PreserveChoice(WheelTheme previous) =>
+        ShareUsage == previous.MayShare
+            ? this with { UsageNotice = previous.UsageNotice, UsageChosenAt = previous.UsageChosenAt }
+            : ChooseSharing(ShareUsage);
+
     // Older themes stored a single device for both tools.
     internal bool EffectiveCutoutOnCpu => CutoutOnCpu ?? UpscaleOnCpu;
     internal const int MaxStyles = 8;
@@ -69,7 +83,7 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
                     if (valid.Length != theme.Styles.Length)
                         theme = theme with { Styles = valid };
                 }
-                return theme;
+                return theme.ChoiceRecorded ? theme : theme with { ShareUsage = false };
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }

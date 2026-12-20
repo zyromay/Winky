@@ -1,20 +1,10 @@
-# Winky community service
+# Winky community counters
 
-One small Node service behind the switch "Share anonymous usage" (Settings → Community). It is on by default. Turn it off and select Apply to stop sharing.
+Run `node server.mjs` behind HTTPS with writable `DATA_DIR`. The app requests opt-in before reporting. A route version separates older builds. It does not authenticate consent.
 
-## What the app sends
-- `PUT /presence/{random code}` every 30 seconds while Winky runs (also in the tray). The code changes at every start and expires after 90 seconds. The reply is the number of copies online.
-- `POST /events` after each processed file, with a JSON body such as `{"tool":"upscale","kind":"photo","count":1}`. Tools: `compress`, `convert`, `upscale`, `background`, `download`. Kinds: `photo`, `video`, `audio`. Anything else is refused. File names, files and account details are never sent.
+- PUT /v2/presence/{32 lowercase hex digits} renews an in-memory session for 90 seconds. No identifier goes into event counts.
+- POST /v2/events accepts tool, kind and count (1–50). The limiter clears addresses every minute.
+- GET /stats returns aggregate numbers only: `files`/`filesBy` (photos, videos and audio, shown on the site and in Settings) and `photos`/`photosBy` (kept for the 1.0.0 beta). Period windows use five-minute buckets, pruned at startup and every five minutes after 30 days. Cumulative counts by tool and kind have no expiry.
+- Legacy writes are refused. No event feed. When upgrading, check totals.json for buckets before restricting and retiring the former events.jsonl. Exclude request paths from proxy logs and review backup retention.
 
-## Public API (CORS open, cached 15 s)
-- `GET /stats`: `{ online, photos, videos, audio, byTool, tools, since }`. `photos` is the number shown on the site and in Settings.
-- `GET /events?limit=100`: the latest events, newest first, each with `time`, `tool`, `kind`, `count`. At most 500.
-
-## Storage
-`DATA_DIR/totals.json` holds the totals and is rewritten atomically after every event. `DATA_DIR/events.jsonl` keeps one line per event. Presence lives in memory only. No IP addresses are stored: the per-address limit of 120 events a minute is kept in memory and reset every minute.
-
-## Running
-- Local: `node tools/presence/server.mjs` on `127.0.0.1:8787`. Build a test app with `-p:WinkyServiceUrl=http://127.0.0.1:8787/`.
-- Production: the app and the site use `https://130-61-139-232.sslip.io/`, set as the default `WinkyServiceUrl` in `Winky.csproj`. On the server the service runs as `winky-service.service` (user `winky`, data in `/var/lib/winky-service`) behind Caddy (`caddy.service`, `/etc/caddy/Caddyfile`). Caddy takes its certificate on port 443 only (TLS-ALPN), so port 80 stays free for other services.
-
-The numbers are unauthenticated and approximate: they count only people who opted in and can be inflated by someone sending fake events. They are fine for a public counter, not for billing.
+Use a separate temporary DATA_DIR and PORT for tests.

@@ -31,13 +31,13 @@ Several files at once, mixed photos and videos, styles and glass effects you can
 
 - **Settings → General** lets you change the shortcut, enlarge the interface and turn on spoken feedback. The palette stays open across apps unless you enable **Hide when I switch away**.
 - **Smart import (Beta)** is off by default. Select a web address in a supported app and press your shortcut to open the link panel. Winky reads the selection without changing your clipboard. Selected links take priority over files in Explorer, desktop files and visible images under the pointer. Press **F8** in Winky to select a screen area.
-- **Settings → Community** controls usage sharing. It starts on. Turn off **Share anonymous usage** and select **Apply** to stop it.
+- **Settings → Community** controls usage sharing. Choose Allow sharing or No thanks on first use. Change your choice anytime and select **Apply**.
 
 ## Privacy
 
 Photos, video processing and AI models stay on your PC. Link previews and downloads contact the relevant sites. Winky checks GitHub for updates. Online services receive your IP address.
 
-When sharing is enabled, a random session code counts active copies every 30 seconds and expires after 90 seconds of inactivity. Winky reports tool, file type and count after saves. The server keeps event logs and totals. The public feed shows up to 500 recent events with timestamps, without file names or content. [Privacy notice](https://getwinky.me/privacy.html) · [Contact](mailto:privacy@getwinky.me)
+When sharing is enabled, a random session code counts active copies every 30 seconds and expires after 90 seconds of inactivity. Winky reports tool, file type and count after saves. Only aggregate counters are public. Recent counts are grouped in five-minute totals for 30 days and overall totals are kept indefinitely. No file names or content are sent for statistics. [Privacy notice](https://getwinky.me/privacy.html) · [Contact](mailto:privacy@getwinky.me)
 
 ## Install
 

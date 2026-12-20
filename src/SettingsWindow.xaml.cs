@@ -88,7 +88,7 @@ public partial class SettingsWindow : Window
         SpeechFeedback.Attach(this, () => SpeakSwitch.IsChecked == true);
         SpeakSwitch.Checked += (_, _) => SpeechFeedback.Say("Spoken feedback on");
         SpeakSwitch.Unchecked += (_, _) => SpeechFeedback.Stop();
-        PresenceSwitch.IsChecked = theme.ShareUsage;
+        PresenceSwitch.IsChecked = theme.MayShare;
         paletteSize = theme.PaletteSize;
         foreach (RadioButton choice in SizeChoices.Children)
             choice.IsChecked = Math.Abs(double.Parse((string)choice.Tag, System.Globalization.CultureInfo.InvariantCulture) - paletteSize) < .01;
@@ -122,13 +122,13 @@ public partial class SettingsWindow : Window
                     PresenceStatus.Text = presence.Status;
                 }
 
-                long? photos = presence.Photos?.GetValueOrDefault(period);
-                ProcessedBlock.Visibility = photos is null ? Visibility.Collapsed : Visibility.Visible;
-                if (photos is long value)
+                long? files = presence.Files?.GetValueOrDefault(period);
+                ProcessedBlock.Visibility = files is null ? Visibility.Collapsed : Visibility.Visible;
+                if (files is long value)
                 {
                     long before = counts.TryGetValue(ProcessedStatus, out var old) ? old : value;
                     CountTo(ProcessedStatus, value, n => n.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("en-US")), pulse: !periodChanged);
-                    // A new arrival (not a switch of period) shows how many photos just came in.
+                    // A new arrival (not a switch of period) shows how many files just came in.
                     if (!periodChanged && value > before)
                         ShowDelta(value - before);
                 }

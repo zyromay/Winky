@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 
 namespace Winky;
 
-// Anonymous community numbers, when enabled in Settings: the live count of running copies and,
+// Optional community numbers, when enabled in Settings: the live count of running copies and,
 // for every processed file, which tool was used and whether it was a photo, a video or audio.
 // File names, files and account details never leave the PC.
 internal sealed class LivePresence : IDisposable
@@ -28,7 +28,6 @@ internal sealed class LivePresence : IDisposable
 
     private const int MaxPending = 200;
     private readonly Uri? service = GetServiceUrl();
-    private readonly string sessionId = Guid.NewGuid().ToString("N");
     private readonly object pendingLock = new();
     private readonly List<(string Tool, string Kind, int Count)> pending = new();
     private bool flushScheduled;
@@ -41,8 +40,9 @@ internal sealed class LivePresence : IDisposable
     internal int? Online { get; private set; }
     // How often the numbers refresh; only demos and tests shorten it.
     internal static TimeSpan RefreshInterval = TimeSpan.FromSeconds(30);
-    // Photos processed by everyone who shares, by period: "hour", "day", "month", "all". Null until the first answer.
-    internal IReadOnlyDictionary<string, long>? Photos { get; private set; }
+    // Files (photos, videos and audio) processed by everyone who shares, by period: "hour", "day", "month", "all".
+    // Null until the first answer.
+    internal IReadOnlyDictionary<string, long>? Files { get; private set; }
     internal event Action? Changed;
 
     internal LivePresence() => Shared = this;
@@ -70,7 +70,7 @@ internal sealed class LivePresence : IDisposable
                 pending.Clear();
                 flushScheduled = false;
             }
-            Photos = null;
+            Files = null;
             Online = null;
             SetStatus("Sharing is off.", "");
             return;
@@ -88,12 +88,15 @@ internal sealed class LivePresence : IDisposable
         var shared = Shared;
         if (shared?.active is not { } cts || shared.service is null)
             return;
-        var token = cts.Token;
+        CancellationToken token;
+        try { token = cts.Token; }
+        catch (ObjectDisposedException) { return; }
         if (token.IsCancellationRequested)
             return;
         bool schedule = false;
         lock (shared.pendingLock)
         {
+            if (token.IsCancellationRequested || shared.active != cts) return;
             shared.EnqueueLocked((tool, kind, 1));
             if (!shared.flushScheduled)
             {
@@ -113,15 +116,15 @@ internal sealed class LivePresence : IDisposable
         }
         catch (OperationCanceledException)
         {
-            lock (pendingLock) flushScheduled = false;
             return;
         }
 
         (string Tool, string Kind, int Count)[] batch;
         lock (pendingLock)
         {
+            if (token.IsCancellationRequested) return;
             flushScheduled = false;
-            if (token.IsCancellationRequested || pending.Count == 0)
+            if (pending.Count == 0)
                 return;
             batch = pending.ToArray();
             pending.Clear();
@@ -141,7 +144,7 @@ internal sealed class LivePresence : IDisposable
             {
                 string json = JsonSerializer.Serialize(new { tool = item.Tool, kind = item.Kind, count = item.Count });
                 using var content = new StringContent(json, Encoding.UTF8, "application/json");
-                using var response = await Http.PostAsync(new Uri(service!, "events"), content, token).ConfigureAwait(false);
+                using var response = await Http.PostAsync(new Uri(service!, "v2/events"), content, token).ConfigureAwait(false);
                 sent = response.IsSuccessStatusCode || (int)response.StatusCode == 400; // 400: never retry a refused event
             }
             catch (HttpRequestException) { }
@@ -153,7 +156,7 @@ internal sealed class LivePresence : IDisposable
                 {
                     // Stop hammering an unreachable server: requeue this and all remaining items for the next heartbeat.
                     lock (pendingLock)
-                        for (int rest = index; rest < events.Length; rest++)
+                        for (int rest = index; !token.IsCancellationRequested && rest < events.Length; rest++)
                             EnqueueLocked(events[rest]);
                 }
                 return;
@@ -173,7 +176,7 @@ internal sealed class LivePresence : IDisposable
 
     private async Task RefreshAsync(CancellationToken token)
     {
-        var session = new Uri(service!, $"presence/{sessionId}");
+        var session = new Uri(service!, $"v2/presence/{Guid.NewGuid():N}");
         using var timer = new PeriodicTimer(RefreshInterval);
         try
         {
@@ -210,13 +213,14 @@ internal sealed class LivePresence : IDisposable
                         string statsBody = await stats.Content.ReadAsStringAsync(token);
                         token.ThrowIfCancellationRequested();
                         using var json = JsonDocument.Parse(statsBody);
-                        long photos = json.RootElement.GetProperty("photos").GetInt64();
-                        processed = photos == 1 ? "1 photo processed with Winky" : $"{photos:N0} photos processed with Winky";
-                        var by = json.RootElement.GetProperty("photosBy");
+                        // A service without "filesBy" (older version) only knows photos.
+                        var by = json.RootElement.TryGetProperty("filesBy", out var files) ? files : json.RootElement.GetProperty("photosBy");
                         var periods = new[] { "hour", "day", "month", "all" }.ToDictionary(p => p, p => by.GetProperty(p).GetInt64());
-                        if (Photos is null || !periods.OrderBy(p => p.Key).SequenceEqual(Photos.OrderBy(p => p.Key)))
+                        long all = periods["all"];
+                        processed = all == 1 ? "1 file processed with Winky" : $"{all.ToString("N0", CultureInfo.GetCultureInfo("en-US"))} files processed with Winky";
+                        if (Files is null || !periods.OrderBy(p => p.Key).SequenceEqual(Files.OrderBy(p => p.Key)))
                         {
-                            Photos = periods;
+                            Files = periods;
                             Changed?.Invoke();
                         }
                     }

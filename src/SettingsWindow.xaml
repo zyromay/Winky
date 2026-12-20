@@ -130,7 +130,7 @@
     </Setter.Value>
    </Setter>
   </Style>
-  <!-- small pill choices (period of the processed-photos count) -->
+  <!-- small pill choices (period of the processed-files count) -->
   <Style x:Key="Period" TargetType="RadioButton">
    <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
    <Setter Property="Cursor" Value="Hand"/>
@@ -565,7 +565,7 @@
       <StackPanel>
       <StackPanel Margin="16,13">
        <TextBlock Text="Local processing and online services" FontWeight="SemiBold"/>
-       <TextBlock Text="Files and AI stay on this PC. Link previews and downloads contact the requested services. Winky checks GitHub for updates. Online services receive your IP. Usage sharing is on by default. Change it in Community and select Apply." Style="{StaticResource RowHelp}"/>
+       <TextBlock Text="Files and AI stay on this PC. Link previews and downloads contact the requested services. Winky checks GitHub for updates. Online services receive your IP. Community statistics are optional. Manage them in Community and select Apply." Style="{StaticResource RowHelp}"/>
       </StackPanel>
       <Border Style="{StaticResource Divider}" Margin="16,0"/>
       <DockPanel Style="{StaticResource Row}">
@@ -604,12 +604,12 @@
       </Border>
       <Border x:Name="ProcessedBlock" Grid.Column="1" Style="{StaticResource Card}" Padding="20,16,20,18" Margin="6,0,0,0" Visibility="Collapsed">
        <StackPanel>
-        <TextBlock Text="Photos processed" Foreground="{DynamicResource Muted}"/>
+        <TextBlock Text="Files processed" Foreground="{DynamicResource Muted}" ToolTip="Photos, videos and audio saved with Winky"/>
         <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
          <TextBlock x:Name="ProcessedStatus" FontSize="44" FontWeight="SemiBold" RenderTransformOrigin="0,0.6">
           <TextBlock.RenderTransform><ScaleTransform/></TextBlock.RenderTransform>
          </TextBlock>
-         <!-- "+N" that rises and fades when new photos arrive -->
+         <!-- "+N" that rises and fades when new files arrive -->
          <TextBlock x:Name="ProcessedDelta" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource AccentMark}"
                     VerticalAlignment="Center" Margin="10,6,0,0" Opacity="0" IsHitTestVisible="False">
           <TextBlock.RenderTransform><TranslateTransform/></TextBlock.RenderTransform>
@@ -630,10 +630,10 @@
       <StackPanel>
       <DockPanel Style="{StaticResource Row}">
        <ToggleButton x:Name="PresenceSwitch" DockPanel.Dock="Right" VerticalAlignment="Top" Style="{StaticResource Switch}"
-                     Margin="12,0,0,0" AutomationProperties.Name="Share anonymous usage"/>
+                     Margin="12,0,0,0" AutomationProperties.Name="Share community statistics"/>
        <StackPanel VerticalAlignment="Center">
-        <TextBlock Text="Share anonymous usage" FontWeight="SemiBold"/>
-        <TextBlock Text="Counts active copies and saved files. On by default. A random code per launch counts active copies every 30 seconds and expires after 90 seconds. The public feed shows the latest 500 events (time, tool, type and count). Event logs and totals are retained on the server. No file names or content. The server sees your IP. Switch off and select Apply to stop sharing." Style="{StaticResource RowHelp}"/>
+        <TextBlock Text="Share community statistics" FontWeight="SemiBold"/>
+        <TextBlock Text="With your consent, Luca Castelli publishes aggregate counters. Winky sends a random session code every 30 seconds, even in the tray (expires after 90 seconds), and tool, media type and count after saves. No file names or content. The server sees your IP. Recent counts are grouped in five-minute totals for 30 days. Overall totals are kept indefinitely. Switch off and select Apply to withdraw at any time." Style="{StaticResource RowHelp}"/>
        </StackPanel>
       </DockPanel>
       <Border Style="{StaticResource Divider}" Margin="16,0"/>
