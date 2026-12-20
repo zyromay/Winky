@@ -81,6 +81,12 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 | `tools/` | Scripts used to export the BiRefNet model to ONNX |
 | `docs/` | README artwork |
 
+## Star history
+
+If Winky saves you time, leave a ⭐
+
+[![Star History Chart](https://api.star-history.com/svg?repos=zyromay/Winky&type=Date)](https://star-history.com/#zyromay/Winky&Date)
+
 ## License
 
 The source code is under the [MIT License](LICENSE). The WinkyUpscaler models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
