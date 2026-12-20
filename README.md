@@ -1,21 +1,51 @@
-![Winky for Windows · Ctrl + Shift + Space](docs/assets/winky/winky.png)
+<p align="center">
+  <a href="https://getwinky.me"><img src="docs/assets/winky/banner.jpg" alt="Winky: free photo and video tools for Windows" width="100%"></a>
+</p>
+
+<h3 align="center">Five tools. One shortcut. Your files stay on your PC.</h3>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><b>Download for Windows</b></a> &nbsp; &middot; &nbsp;
-  <a href="https://github.com/zyromay/Winky/releases/latest">Release notes &amp; checksum</a>
+  Compress, convert, upscale, remove backgrounds and save from a link:<br>
+  press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> anywhere on Windows.
 </p>
 
 <p align="center">
-  <a href="https://getwinky.me">Website</a>  &nbsp; &middot; &nbsp;  <a href="https://www.youtube.com/@winkytools">YouTube</a>  &nbsp; &middot; &nbsp;  <a href="https://www.instagram.com/winkytools/">Instagram</a>  &nbsp; &middot; &nbsp;  <a href="https://www.tiktok.com/@winkytools">TikTok</a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="https://img.shields.io/badge/Download_for_Windows-free-7C4DFF?style=for-the-badge" alt="Download for Windows" height="44"></a>
 </p>
 
-## Keep your canvas open
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-10_%7C_11-1b1530?style=flat-square" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/license-MIT-1b1530?style=flat-square" alt="MIT license">
+  <img src="https://img.shields.io/badge/account-not_needed-1b1530?style=flat-square" alt="No account needed">
+  <img src="https://img.shields.io/badge/watermark-none-1b1530?style=flat-square" alt="No watermark">
+</p>
 
-Press **Ctrl + Shift + Space** to open Winky beside your pointer. Drop in a photo, remove its background and paste the result into your design. For a whole folder of exports, drop several files at once.
+<p align="center">
+  <a href="https://getwinky.me">Website</a> &nbsp;&middot;&nbsp; <a href="https://github.com/zyromay/Winky/releases/latest">Release notes &amp; checksum</a> &nbsp;&middot;&nbsp; <a href="https://www.youtube.com/@winkytools">YouTube</a> &nbsp;&middot;&nbsp; <a href="https://www.instagram.com/winkytools/">Instagram</a> &nbsp;&middot;&nbsp; <a href="https://www.tiktok.com/@winkytools">TikTok</a>
+</p>
 
-![Compress, save from a link, remove backgrounds, upscale and convert](docs/assets/winky/tools.png)
+## See it in action
+
+<p align="center">
+  <img src="docs/assets/winky/demo.webp" alt="Winky removing a background, upscaling, compressing, converting and saving from a link" width="100%">
+</p>
 
 ## What you can do
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/winky/card-compress.jpg" alt="Compress photos and videos"></td>
+    <td width="50%"><img src="docs/assets/winky/card-download.jpg" alt="Save video or audio from a link"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/assets/winky/card-remove-background.jpg" alt="Remove backgrounds"></td>
+    <td width="50%"><img src="docs/assets/winky/card-upscale.jpg" alt="Upscale images"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/assets/winky/card-convert.jpg" alt="Convert to any format"></td>
+    <td width="50%" align="center"><h3>Drop many files at once</h3><p>Photos and videos together,<br>one shortcut, no uploads.</p><p><a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><b>Download Winky &rarr;</b></a></p></td>
+  </tr>
+</table>
 
 | Tool | What it does |
 |---|---|
@@ -60,7 +90,9 @@ Uninstall from **Settings → Apps → Winky** or with `Winky-Uninstall.exe` in 
 - Any DirectX 12 GPU for fast AI tools (it falls back to the CPU automatically).
 - FFmpeg for video, WebP, AVIF and compressed PNG; yt-dlp for Download from link. The setup can install both.
 
-## Build from source
+<details>
+<summary><b>Build from source</b></summary>
+<br>
 
 Needs Windows x64 and the [.NET 9 SDK](https://dotnet.microsoft.com/download). From the repository root:
 
@@ -81,6 +113,8 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 | `tools/` | Scripts used to export the BiRefNet model to ONNX |
 | `docs/` | README artwork |
 
+</details>
+
 ## Star history
 
 If Winky saves you time, leave a ⭐
@@ -92,3 +126,4 @@ If Winky saves you time, leave a ⭐
 The source code is under the [MIT License](LICENSE). The WinkyUpscaler models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 See the [code signing policy](docs/CODE-SIGNING.md).
+
