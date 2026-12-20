@@ -1,9 +1,12 @@
 ![Winky for Windows · Ctrl + Shift + Space](docs/assets/winky/winky.png)
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky-Releases/releases/latest/download/Winky-Setup-1.0.0.exe"><b>Download for Windows</b></a>　·　
-  <a href="https://getwinky.me">Explore Winky</a>　·　
+  <a href="https://github.com/zyromay/Winky-Releases/releases/latest/download/Winky-Setup-1.0.0.exe"><b>Download for Windows</b></a> &nbsp; &middot; &nbsp;
   <a href="https://github.com/zyromay/Winky-Releases/releases/latest">Release notes &amp; checksum</a>
+</p>
+
+<p align="center">
+  <a href="https://getwinky.me">Website</a>  &nbsp; &middot; &nbsp;  <a href="https://www.youtube.com/@winkytools">YouTube</a>  &nbsp; &middot; &nbsp;  <a href="https://www.instagram.com/winkytools/">Instagram</a>  &nbsp; &middot; &nbsp;  <a href="https://www.tiktok.com/@winkytools">TikTok</a>
 </p>
 
 ## Keep your canvas open
