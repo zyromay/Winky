@@ -85,7 +85,7 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 
 If Winky saves you time, leave a ⭐
 
-[![Star History Chart](https://api.star-history.com/svg?repos=zyromay/Winky&type=Date)](https://star-history.com/#zyromay/Winky&Date)
+[![Star history of Winky since launch](https://getwinky.me/download/stars.svg?v=1)](https://github.com/zyromay/Winky/stargazers)
 
 ## License
 
