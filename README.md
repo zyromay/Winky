@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://getwinky.me"><img src="docs/assets/winky/banner.jpg" alt="Winky: free photo and video tools for Windows" width="100%"></a>
+  <a href="https://getwinky.me"><img src="docs/assets/winky/banner.webp" alt="Winky: free photo and video tools for Windows" width="100%"></a>
 </p>
 
 <h3 align="center">Five tools. One shortcut. Your files stay on your PC.</h3>
@@ -32,15 +32,13 @@
 <p align="center"><img src="docs/assets/winky/head-action.png" alt="See it in action" width="100%"></p>
 
 <p align="center">
-  <img src="docs/assets/winky/demo.webp" alt="Winky removing a background, upscaling, compressing, converting and saving from a link" width="100%">
+  <img src="docs/assets/winky/demo-round.webp" alt="Winky removing a background, upscaling, compressing, converting and saving from a link" width="100%">
 </p>
 
 <br>
 
-<p align="center"><img src="docs/assets/winky/head-tools.png" alt="What you can do" width="100%"></p>
-
 <p align="center">
-  <img src="docs/assets/winky/features.jpg" alt="Make it lighter: compress photos and videos. Even the hair: background removal on your PC. Small in, sharp out: 4x AI upscaling. Any format out: convert and resize. Paste, save: video or audio from a link." width="100%">
+  <img src="docs/assets/winky/features.webp" alt="Make it lighter: compress photos and videos. Even the hair: background removal on your PC. Small in, sharp out: 4x AI upscaling. Any format out: convert and resize. Paste, save: video or audio from a link." width="100%">
 </p>
 
 <p align="center">
@@ -127,11 +125,11 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 
 </details>
 
-<p align="center"><img src="docs/assets/winky/head-stars.png" alt="Star history" width="100%"></p>
+<p align="center">If Winky saves you time, leave a ⭐</p>
 
-If Winky saves you time, leave a ⭐
-
-[![Star history of Winky since launch](https://getwinky.me/download/stars.svg?v=2)](https://github.com/zyromay/Winky)
+<p align="center">
+  <a href="https://github.com/zyromay/Winky"><img src="https://getwinky.me/download/stars.svg?v=2" alt="Star history of Winky since launch" width="100%"></a>
+</p>
 
 <p align="center"><img src="docs/assets/winky/head-license.png" alt="License" width="100%"></p>
 
