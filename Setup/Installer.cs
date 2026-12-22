@@ -186,7 +186,7 @@ internal static class Installer
         uninstall.SetValue("InstallLocation", folder);
         uninstall.SetValue("UninstallString", $"\"{Path.Combine(folder, UninstallExe)}\"");
         uninstall.SetValue("QuietUninstallString", $"\"{Path.Combine(folder, UninstallExe)}\" --quiet");
-        uninstall.SetValue("URLInfoAbout", "https://github.com/zyromay/Winky-Releases");
+        uninstall.SetValue("URLInfoAbout", "https://github.com/zyromay/Winky");
         uninstall.SetValue("NoModify", 1, RegistryValueKind.DWord);
         uninstall.SetValue("NoRepair", 1, RegistryValueKind.DWord);
         uninstall.SetValue("EstimatedSize", (int)Math.Min(int.MaxValue, sizeKb), RegistryValueKind.DWord);

@@ -21,7 +21,16 @@ internal sealed class WpfImageCodec : IImageCodec
             // DirectML needs these two settings; it works on any DirectX 12 card (NVIDIA, AMD, Intel).
             options.EnableMemoryPattern = false;
             options.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
-            options.AppendExecutionProvider_DML(0);
+            // Laptops often list the integrated graphics first: ask for the fastest card, not simply the first one.
+            try
+            {
+                options.AppendExecutionProvider("DML", new System.Collections.Generic.Dictionary<string, string>
+                    { ["performance_preference"] = "high_performance", ["device_filter"] = "gpu" });
+            }
+            catch (Microsoft.ML.OnnxRuntime.OnnxRuntimeException)
+            {
+                options.AppendExecutionProvider_DML(0);
+            }
         };
     }
 
@@ -88,12 +97,7 @@ internal sealed class WpfImageCodec : IImageCodec
             try
             {
                 string png = ExternalTools.Temporary(temporary, "png");
-                await Converter.OnSta(() =>
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    EncodeCore(pixels, width, height, alpha, png, "png", area);
-                    return true;
-                });
+                await Task.Run(() => WritePng(pixels, width, height, alpha, png, area, cancellationToken), cancellationToken);
                 await Converter.ConvertAsync(png, "webp", null, path, cancellationToken: cancellationToken);
             }
             finally
@@ -102,6 +106,8 @@ internal sealed class WpfImageCodec : IImageCodec
                     ExternalTools.Delete(file);
             }
         }
+        else if (target == "png")
+            await Task.Run(() => WritePng(pixels, width, height, alpha, path, area, cancellationToken), cancellationToken);
         else
         {
             await Converter.OnSta(() =>
@@ -113,13 +119,20 @@ internal sealed class WpfImageCodec : IImageCodec
         }
     }
 
+    private static void WritePng(byte[] pixels, int width, int height, bool alpha, string path,
+        (int Left, int Top, int Width, int Height)? area, CancellationToken cancellationToken)
+    {
+        var (left, top, columns, rows) = area ?? (0, 0, width, height);
+        using var file = new FileStream(path, FileMode.Create);
+        PngWriter.Write(file, pixels, width, left, top, columns, rows, alpha, cancellationToken);
+    }
+
     private static void EncodeCore(byte[] pixels, int width, int height, bool alpha, string path, string target,
         (int Left, int Top, int Width, int Height)? area)
     {
         BitmapEncoder encoder = target switch
         {
             "jpg" => new JpegBitmapEncoder { QualityLevel = 92 },
-            "png" => new PngBitmapEncoder(),
             _ => throw new ConversionException("Unsupported format.")
         };
         BitmapSource image = BitmapSource.Create(width, height, 96, 96, alpha ? PixelFormats.Bgra32 : PixelFormats.Bgr32,

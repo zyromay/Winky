@@ -22,6 +22,21 @@ internal sealed record OpeningShortcut(uint Modifiers, uint VirtualKey, bool Alt
     internal bool IsValid => (!AltGr || (Modifiers & 3) == 3) && VirtualKey <= 255 && (Modifiers & 7) != 0 && (Modifiers & ~7u) == 0 &&
         MainKeyAllowed(KeyInterop.KeyFromVirtualKey((int)VirtualKey));
 
+    // Screen selection inside the palette: a function key alone, or a combination that text fields don't need.
+    internal static readonly OpeningShortcut DefaultScreenshot = new(0, 0x77);
+
+    internal bool IsPaletteKey
+    {
+        get
+        {
+            var key = VirtualKey <= 255 ? KeyInterop.KeyFromVirtualKey((int)VirtualKey) : Key.None;
+            if (AltGr || (Modifiers & ~7u) != 0 || !MainKeyAllowed(key)) return false;
+            if (key is >= Key.F1 and <= Key.F24) return true;
+            bool reserved = Modifiers == 2 && key is (Key.A or Key.C or Key.O or Key.V or Key.X or Key.Y or Key.Z);
+            return (Modifiers & 3) != 0 && !reserved;
+        }
+    }
+
     internal static bool MainKeyAllowed(Key key) => key is
         >= Key.A and <= Key.Z or >= Key.D0 and <= Key.D9 or
         >= Key.F1 and <= Key.F24 and not Key.F12 or Key.Space or

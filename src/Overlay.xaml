@@ -138,10 +138,12 @@
           </Setter.Value>
          </Setter>
         </Style>
+  <!-- Glass buttons: OverlayGlass draws the lens under every control marked IsButton; here only a thin fill and a bright edge. -->
   <Style x:Key="Chip" TargetType="ButtonBase">
+   <Setter Property="local:OverlayGlass.IsButton" Value="True"/>
    <Setter Property="Foreground" Value="{DynamicResource WheelInk}"/>
    <Setter Property="Background" Value="{DynamicResource ChipBackground}"/>
-   <Setter Property="BorderBrush" Value="{DynamicResource WheelBorder}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource ButtonEdge}"/>
    <Setter Property="BorderThickness" Value="1.2"/>
    <Setter Property="FontSize" Value="15"/>
    <Setter Property="FontWeight" Value="SemiBold"/>
@@ -153,7 +155,7 @@
     <Setter.Value>
      <ControlTemplate TargetType="ButtonBase">
       <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-              BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+              BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource ButtonCorners}" Padding="{TemplateBinding Padding}">
        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
       </Border>
      </ControlTemplate>
@@ -168,22 +170,38 @@
    </Style.Triggers>
   </Style>
   <Style x:Key="PaletteCommand" TargetType="Button" BasedOn="{StaticResource Chip}">
+   <Setter Property="local:OverlayGlass.IsButton" Value="False"/>
    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
    <Setter Property="Background" Value="Transparent"/>
    <Setter Property="BorderBrush" Value="Transparent"/>
    <Setter Property="Margin" Value="0,1"/>
    <Setter Property="Padding" Value="9,5"/>
    <Setter Property="FontSize" Value="13"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Grid>
+       <Border x:Name="Hover" Background="{DynamicResource SourceSurface}" BorderBrush="{DynamicResource ButtonEdge}" BorderThickness="1"
+               CornerRadius="{DynamicResource ButtonCorners}" Opacity="0"/>
+       <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+               BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource ButtonCorners}" Padding="{TemplateBinding Padding}">
+        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+       </Border>
+      </Grid>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True">
+        <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.1"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+        <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.18"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+       </Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
    <Style.Triggers>
-    <MultiTrigger>
-     <MultiTrigger.Conditions>
-      <Condition Property="IsMouseOver" Value="True"/>
-      <Condition Property="IsEnabled" Value="True"/>
-     </MultiTrigger.Conditions>
-     <Setter Property="Background" Value="{DynamicResource SourceSurface}"/>
-    </MultiTrigger>
+    <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="Transparent"/></Trigger>
     <Trigger Property="Tag" Value="Active">
-     <Setter Property="Background" Value="{DynamicResource AccentSurface}"/>
+     <Setter Property="Background" Value="{DynamicResource AccentGlass}"/>
+     <Setter Property="BorderBrush" Value="{DynamicResource ButtonEdge}"/>
      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
     </Trigger>
    </Style.Triggers>
@@ -197,7 +215,7 @@
      <ControlTemplate TargetType="Button">
       <Border Background="Transparent" Padding="0,1">
        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-               BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+               BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource InnerCorners}" Padding="{TemplateBinding Padding}">
         <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
        </Border>
       </Border>
@@ -209,32 +227,33 @@
    <Setter Property="GroupName" Value="Format"/>
    <Style.Triggers>
     <Trigger Property="IsChecked" Value="True">
-     <Setter Property="Background" Value="{DynamicResource AccentSurface}"/>
+     <Setter Property="Background" Value="{DynamicResource AccentGlass}"/>
      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
     </Trigger>
    </Style.Triggers>
   </Style>
   <Style x:Key="PrimaryChip" TargetType="Button" BasedOn="{StaticResource Chip}">
-   <Setter Property="Background" Value="{DynamicResource AccentSurface}"/>
+   <Setter Property="Background" Value="{DynamicResource AccentGlass}"/>
    <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
    <Setter Property="Padding" Value="26,8"/>
   </Style>
   <!-- every text field: rounded like the chips, accent border while typing -->
   <Style x:Key="FieldBox" TargetType="TextBox">
+   <Setter Property="local:OverlayGlass.IsButton" Value="True"/>
    <Setter Property="FontSize" Value="15"/>
    <Setter Property="Padding" Value="10,7"/>
    <Setter Property="Background" Value="{DynamicResource ChipBackground}"/>
    <Setter Property="Foreground" Value="{DynamicResource WheelInk}"/>
    <Setter Property="CaretBrush" Value="{DynamicResource WheelInk}"/>
    <Setter Property="SelectionBrush" Value="{DynamicResource Accent}"/>
-   <Setter Property="BorderBrush" Value="{DynamicResource WheelBorder}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource ButtonEdge}"/>
    <Setter Property="BorderThickness" Value="1.2"/>
    <Setter Property="VerticalContentAlignment" Value="Center"/>
    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
    <Setter Property="Template">
     <Setter.Value>
      <ControlTemplate TargetType="TextBox">
-      <Border x:Name="Field" CornerRadius="9" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+      <Border x:Name="Field" CornerRadius="{DynamicResource ButtonCorners}" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
               BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
        <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
       </Border>
@@ -355,13 +374,13 @@
         </Border>
         <StackPanel>
         <DockPanel Height="30">
-         <Button x:Name="ClosePaletteButton" DockPanel.Dock="Right" Width="28" Margin="0" Padding="0"
+         <Button x:Name="ClosePaletteButton" DockPanel.Dock="Right" Width="28" Height="28" Margin="0,0,1,0" Padding="0"
                  Style="{StaticResource PaletteCommand}" HorizontalContentAlignment="Center"
                  AutomationProperties.Name="Close palette" ToolTip="Close palette" Click="ClosePalette">
-          <Path Width="11" Height="11" Stretch="Uniform" Data="M 2,2 L 10,10 M 10,2 L 2,10" Stroke="{DynamicResource WheelInk}"
+          <Path Width="14" Height="14" Data="M 2.5,2.5 L 11.5,11.5 M 11.5,2.5 L 2.5,11.5" Stroke="{DynamicResource WheelInk}"
                 StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
          </Button>
-         <Button x:Name="UpdateButton" DockPanel.Dock="Right" Width="28" Margin="0" Padding="0"
+         <Button x:Name="UpdateButton" DockPanel.Dock="Right" Width="28" Height="28" Margin="0" Padding="0"
                  Style="{StaticResource PaletteCommand}" HorizontalContentAlignment="Center" Click="ClickUpdate"
                  ToolTip="Check for updates" AutomationProperties.Name="Check for updates">
           <Grid Width="18" Height="18" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
@@ -383,10 +402,11 @@
                     StrokeThickness="1.5" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-3,0" Visibility="Collapsed"/>
           </Grid>
          </Button>
-         <Button DockPanel.Dock="Right" Width="28" Margin="0" Padding="0" Style="{StaticResource PaletteCommand}"
+         <Button x:Name="SettingsButton" DockPanel.Dock="Right" Width="28" Height="28" Margin="0" Padding="0" Style="{StaticResource PaletteCommand}"
                  HorizontalContentAlignment="Center" AutomationProperties.Name="Settings"
                  ToolTip="Settings" Click="OpenPaletteSettings">
-          <Path Width="13" Height="13" Stretch="Uniform" Data="M 2,3 H 12 M 2,7 H 12 M 2,11 H 12 M 5,1 V 5 M 9,5 V 9 M 6,9 V 13"
+          <!-- drawn around the middle of a 14 x 14 box: stretched to fit, it sat to the left of its highlight -->
+          <Path Width="14" Height="14" Data="M 2,3 H 12 M 2,7 H 12 M 2,11 H 12 M 5,1 V 5 M 9,5 V 9 M 6,9 V 13"
                 Stroke="{DynamicResource WheelInk}" StrokeThickness="1.25"
                 StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
          </Button>
@@ -394,12 +414,15 @@
                 DragStarted="StartPaletteDrag" DragDelta="MovePaletteDrag" DragCompleted="EndPaletteDrag">
           <Thumb.Template>
            <ControlTemplate TargetType="Thumb">
-            <Border Background="Transparent" Padding="7,0">
+            <Border Background="Transparent" Padding="9,0,0,0">
              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <Image x:Name="PaletteLogo" Width="22" Height="22" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality"
+              <!-- The plate is as tall as the name, from the top of the W to the tail of the y (22.9). -->
+              <Image x:Name="PaletteLogo" Width="24" Height="24" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality"
                      Source="{DynamicResource GlossIcon}" RenderTransformOrigin="0.5,0.5"/>
-              <Path x:Name="Wordmark" Width="68" Height="23" Stretch="Uniform" VerticalAlignment="Center"
-                    Data="{StaticResource WinkyWordmark}" Fill="{DynamicResource WheelInk}" IsHitTestVisible="False"/>
+              <Path x:Name="Wordmark" Width="68" Height="24" Stretch="Uniform" VerticalAlignment="Center"
+                    Data="{StaticResource WinkyWordmark}" Fill="{DynamicResource WheelInk}" IsHitTestVisible="False">
+               <Path.RenderTransform><TranslateTransform Y="0.56"/></Path.RenderTransform>
+              </Path>
              </StackPanel>
             </Border>
            </ControlTemplate>
@@ -408,7 +431,7 @@
         </DockPanel>
         <!-- Pressing the drop row shrinks the whole row (surface, outline, icon, text) as one piece:
              the button inside keeps still, otherwise only its border moved inside a box that didn't. -->
-        <Grid Margin="0,8,0,6" Height="48" RenderTransformOrigin="0.5,0.5">
+        <Grid Margin="0,8,0,8" Height="48" RenderTransformOrigin="0.5,0.5">
          <Grid.Style>
           <Style TargetType="Grid">
            <Style.Triggers>
@@ -418,14 +441,14 @@
            </Style.Triggers>
           </Style>
          </Grid.Style>
-         <Border Background="{DynamicResource DropGlass}" BorderBrush="{DynamicResource DropEdge}"
-                 BorderThickness="1" CornerRadius="10" IsHitTestVisible="False"/>
-         <Border x:Name="CompactDropFill" Background="{DynamicResource Accent}" CornerRadius="10"
+         <Border local:OverlayGlass.IsButton="True" Background="{DynamicResource DropGlass}" BorderBrush="{DynamicResource DropEdge}"
+                 BorderThickness="1" CornerRadius="{DynamicResource InnerCorners}" IsHitTestVisible="False"/>
+         <Border x:Name="CompactDropFill" Background="{DynamicResource Accent}" CornerRadius="{DynamicResource InnerCorners}"
                  Opacity="0" IsHitTestVisible="False"/>
          <Border x:Name="CompactDropOutline" BorderBrush="{DynamicResource Accent}" BorderThickness="1.5"
-                 CornerRadius="10" Visibility="Collapsed" IsHitTestVisible="False"/>
+                 CornerRadius="{DynamicResource InnerCorners}" Visibility="Collapsed" IsHitTestVisible="False"/>
          <DockPanel>
-          <Button x:Name="CompactClearInput" DockPanel.Dock="Right" Width="28" Height="28" Margin="0,0,4,0"
+          <Button x:Name="CompactClearInput" DockPanel.Dock="Right" Width="28" Height="28" Margin="0,0,2,0"
                   Padding="0" HorizontalContentAlignment="Center" Style="{StaticResource PaletteCommand}"
                   AutomationProperties.Name="Remove file or link" ToolTip="Remove file or link"
                   Visibility="Collapsed" Click="ClearInput">
@@ -438,7 +461,7 @@
                   Style="{StaticResource PaletteCommand}" AutomationProperties.Name="{Binding Text, ElementName=CompactSourceTitle}"
                   ToolTip="{Binding Text, ElementName=HubTitle}">
            <Button.RenderTransform><ScaleTransform/></Button.RenderTransform>
-           <StackPanel x:Name="CompactSourceLabels" Margin="45,0,0,0">
+           <StackPanel x:Name="CompactSourceLabels" Margin="42,0,0,0">
             <TextBlock x:Name="CompactSourceTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
             <TextBlock x:Name="CompactSourceHelp" Opacity="0.90" FontSize="12" TextTrimming="CharacterEllipsis"/>
            </StackPanel>
@@ -473,14 +496,20 @@
           </Path>
          </Grid>
          <TextBlock x:Name="CompactDropFeedback" Text="Drop here" FontWeight="SemiBold" Foreground="{DynamicResource WheelInk}"
-                    Margin="53,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
+                    Margin="52,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
         </Grid>
         <ScrollViewer x:Name="MediaPreviews" Visibility="Collapsed" Margin="0,0,0,5" MaxHeight="176" ScrollChanged="FadeMediaEdges"
                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
          <StackPanel x:Name="MediaTiles"/>
         </ScrollViewer>
-        <Border Background="{DynamicResource WheelBorder}" Height="1" Margin="6,3,6,3"/>
-        <StackPanel x:Name="PaletteTools"/>
+        <!-- One highlight for all the tools: it glides from row to row under the pointer. -->
+        <Grid x:Name="ToolRows" Background="Transparent" MouseMove="GlideToolHover" MouseLeave="HideToolHover">
+         <Border x:Name="ToolHover" VerticalAlignment="Top" Opacity="0" IsHitTestVisible="False" Background="{DynamicResource SourceSurface}"
+                 BorderBrush="{DynamicResource ButtonEdge}" BorderThickness="1" CornerRadius="{DynamicResource InnerCorners}">
+          <Border.RenderTransform><TranslateTransform x:Name="ToolHoverShift"/></Border.RenderTransform>
+         </Border>
+         <StackPanel x:Name="PaletteTools"/>
+        </Grid>
         </StackPanel>
        </Grid>
       </Border>
@@ -537,17 +566,17 @@
     <StackPanel x:Name="OverlayStatus" Grid.Row="2" Grid.ColumnSpan="2" MaxWidth="900">
     <!-- Messages under the palette: same glass card as progress and result, with an X; they also leave on their own. -->
     <Border x:Name="HintCard" Background="{DynamicResource PanelSurface}" BorderBrush="{DynamicResource GlassEdge}"
-            BorderThickness="1" CornerRadius="12" Padding="12,8,6,8" Margin="0,8,0,0"
+            BorderThickness="1" CornerRadius="12" Padding="11,8,11,8" Margin="0,8,0,0"
             Visibility="{Binding Visibility, ElementName=Hint}" HorizontalAlignment="Stretch">
      <DockPanel>
-      <Button x:Name="DismissHintButton" DockPanel.Dock="Right" Width="22" Height="22" Padding="0" Margin="6,-2,0,0"
+      <Button x:Name="DismissHintButton" DockPanel.Dock="Right" Width="22" Height="22" Padding="0" Margin="4,-2,-7,0"
               VerticalAlignment="Top" HorizontalContentAlignment="Center" Style="{StaticResource PaletteCommand}"
               AutomationProperties.Name="Close message" ToolTip="Close" Click="DismissHint">
        <Path Data="M 0,0 L 8,8 M 8,0 L 0,8" Stroke="{DynamicResource WheelInk}" StrokeThickness="1.4"
              StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
       </Button>
       <TextBlock x:Name="Hint" Text="Esc to close · Arrow keys to navigate"
-                 Foreground="{DynamicResource WheelInk}" TextAlignment="Center" FontSize="13.5" TextWrapping="Wrap"
+                 Foreground="{DynamicResource WheelInk}" TextAlignment="Left" FontSize="13" TextWrapping="Wrap"
                  VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" IsHitTestVisible="False"/>
      </DockPanel>
     </Border>
@@ -582,42 +611,44 @@
       </DockPanel>
      </StackPanel>
     </Border>
+    <!-- One left and right edge for everything in the card: tick, details, buttons and X. -->
     <Border x:Name="ResultCard" Background="{DynamicResource PanelSurface}" BorderBrush="{DynamicResource GlassEdge}"
-            BorderThickness="1" CornerRadius="12" Padding="9,7" Margin="0,8,0,0" HorizontalAlignment="Stretch"
+            BorderThickness="1" CornerRadius="12" Padding="11,10,11,11" Margin="0,8,0,0" HorizontalAlignment="Stretch"
             Visibility="{Binding Visibility, ElementName=ResultActions}">
-     <Grid>
-     <Button x:Name="DismissResultButton" Width="22" Height="22" Padding="0" Margin="0,-2,-4,0" Panel.ZIndex="1"
-             HorizontalAlignment="Right" VerticalAlignment="Top" HorizontalContentAlignment="Center"
-             Style="{StaticResource PaletteCommand}" AutomationProperties.Name="Close" ToolTip="Close"
-             Click="DismissResult">
-      <Path Data="M 0,0 L 8,8 M 8,0 L 0,8" Stroke="{DynamicResource WheelInk}" StrokeThickness="1.4"
-            StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
-     </Button>
      <StackPanel>
-      <DockPanel LastChildFill="True" HorizontalAlignment="Center" Margin="5,1,5,0">
+      <DockPanel>
+       <!-- the X is 8 px in a 22 px button: the negative margin puts the cross itself on the edge -->
+       <Button x:Name="DismissResultButton" DockPanel.Dock="Right" Width="22" Height="22" Padding="0" Margin="4,0,-7,0"
+               VerticalAlignment="Center" HorizontalContentAlignment="Center"
+               Style="{StaticResource PaletteCommand}" AutomationProperties.Name="Close" ToolTip="Close"
+               Click="DismissResult">
+        <Path Data="M 0,0 L 8,8 M 8,0 L 0,8" Stroke="{DynamicResource WheelInk}" StrokeThickness="1.4"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+       </Button>
        <Border x:Name="ResultCheckBadge" Width="18" Height="18" Margin="0,0,7,0" CornerRadius="9"
                Background="{DynamicResource AccentSurface}" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
         <Path x:Name="ResultCheckTick" Data="M 1,4 L 4,7 L 9,1" Stroke="{DynamicResource AccentInk}" StrokeThickness="1.6"
               StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
               HorizontalAlignment="Center" VerticalAlignment="Center"/>
        </Border>
-       <TextBlock x:Name="ResultLabel" Foreground="{DynamicResource WheelInk}" FontWeight="SemiBold"
+       <TextBlock x:Name="ResultLabel" Foreground="{DynamicResource WheelInk}" FontWeight="SemiBold" FontSize="13"
                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
       </DockPanel>
       <TextBlock x:Name="ResultDetail" Foreground="{DynamicResource WheelInk}" Opacity="0.8" FontSize="12"
-                 HorizontalAlignment="Center" Margin="5,2,5,0" TextTrimming="CharacterEllipsis"
+                 Margin="0,4,0,0" TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Polite" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-      <WrapPanel x:Name="ResultActions" HorizontalAlignment="Center" Margin="0,3,0,0" Visibility="Collapsed">
-     <Button x:Name="CopyButton" Style="{StaticResource Chip}" Content="Copy" ToolTip="Copy the result to the clipboard" Click="CopyOutput"/>
-     <Button x:Name="PhotoshopCopyButton" Style="{StaticResource Chip}" Content="Copy for Photoshop"
-             IsEnabled="{Binding IsEnabled, ElementName=CopyButton}" Visibility="Collapsed" Click="CopyOutput"/>
-     <Button x:Name="CompareResultButton" Style="{StaticResource Chip}" Content="Before and after" Visibility="Collapsed" Click="CompareResult"/>
-     <Button x:Name="SaveCopiedButton" Style="{StaticResource PrimaryChip}" Content="Save to disk" Visibility="Collapsed" Click="SaveCopiedOutput"/>
-     <Button x:Name="OpenOutputButton" Style="{StaticResource PrimaryChip}" Content="Open folder" Click="OpenOutputFolder"/>
-      </WrapPanel>
+      <StackPanel x:Name="ResultActions" Margin="0,9,0,0" Visibility="Collapsed">
+       <Button x:Name="SaveCopiedButton" Style="{StaticResource PrimaryChip}" Content="Save to disk" FontSize="13" Padding="8,6" Margin="0" Visibility="Collapsed" Click="SaveCopiedOutput"/>
+       <Button x:Name="OpenOutputButton" Style="{StaticResource PrimaryChip}" Content="Open folder" FontSize="13" Padding="8,6" Margin="0" Click="OpenOutputFolder"/>
+       <UniformGrid Rows="1" Margin="-3,6,-3,0" Visibility="{Binding Visibility, ElementName=CopyButton}">
+        <Button x:Name="CopyButton" Style="{StaticResource Chip}" Content="Copy" ToolTip="Copy the result to the clipboard" FontSize="13" Padding="6,6" Margin="3,0" Click="CopyOutput"/>
+        <Button x:Name="CompareResultButton" Style="{StaticResource Chip}" Content="Compare" ToolTip="Before and after" FontSize="13" Padding="6,6" Margin="3,0" Visibility="Collapsed" Click="CompareResult"/>
+       </UniformGrid>
+       <Button x:Name="PhotoshopCopyButton" Style="{StaticResource Chip}" Content="Copy for Photoshop" FontSize="13" Padding="8,6" Margin="0,6,0,0"
+               IsEnabled="{Binding IsEnabled, ElementName=CopyButton}" Visibility="Collapsed" Click="CopyOutput"/>
+      </StackPanel>
      </StackPanel>
-     </Grid>
     </Border>
     </StackPanel>
     <!-- One panel for every tool: Convert shows format and size,
@@ -640,11 +671,15 @@
        <TextBlock x:Name="FormatNote" TextWrapping="Wrap" FontSize="13" MaxWidth="340" Visibility="Collapsed"
                   AutomationProperties.LiveSetting="Polite"/>
       </DockPanel>
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+      <!-- the estimate sits beside the buttons, always in view, instead of being cut at the end of the scrolling options -->
+      <DockPanel>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
        <Button x:Name="CopyActionButton" Style="{StaticResource Chip}" Content="Copy"
                ToolTip="Ctrl + C" IsEnabled="{Binding IsEnabled, ElementName=ActionButton}" Click="RunPanelAction"/>
        <Button x:Name="ActionButton" Style="{StaticResource PrimaryChip}" Content="Save to disk" Click="RunPanelAction"/>
       </StackPanel>
+      <TextBlock x:Name="SizeEstimate" FontSize="13" Margin="4,0,8,0" VerticalAlignment="Center" TextWrapping="Wrap" Visibility="Collapsed"/>
+      </DockPanel>
       <!-- as in the demo: the panel's keys, small and dimmed, under the buttons -->
       <TextBlock x:Name="PanelKeysHint" Text="Enter to save · Ctrl + C to copy" HorizontalAlignment="Right" Margin="0,6,6,0"
                  FontSize="11.5" IsHitTestVisible="False"
@@ -661,9 +696,18 @@
       </TextBlock>
       </StackPanel>
       <!-- the panel is never taller than the palette: longer options scroll here, the buttons stay at the bottom -->
-      <ScrollViewer x:Name="PanelScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+      <!-- The bar scrolls in the panel's own margin: showing it doesn't push Back out of line with the buttons below. -->
+      <ScrollViewer x:Name="PanelScroll" Margin="0,0,-14,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
 
       <StackPanel x:Name="PanelBody">
+       <StackPanel.Style>
+        <Style TargetType="StackPanel">
+         <Setter Property="Margin" Value="0,0,14,0"/>
+         <Style.Triggers>
+          <DataTrigger Binding="{Binding ComputedVerticalScrollBarVisibility, ElementName=PanelScroll}" Value="Visible"><Setter Property="Margin" Value="0"/></DataTrigger>
+         </Style.Triggers>
+        </Style>
+       </StackPanel.Style>
       <DockPanel>
        <Button x:Name="BackButton" DockPanel.Dock="Right" Style="{StaticResource Chip}" Content="Back" ToolTip="Esc" Click="ReturnToWheel"/>
        <TextBlock x:Name="PanelTitle" Margin="4,0,10,0" FontWeight="SemiBold" FontSize="22" VerticalAlignment="Center"/>
@@ -686,11 +730,11 @@
        <DockPanel>
        <TextBlock Text="Link" Width="92" DockPanel.Dock="Left" VerticalAlignment="Center" Opacity="0.75"/>
        <!-- the link field: icon, text, and Paste / Use link inside the same rounded frame; a tick once the link is in use -->
-       <Border x:Name="DownloadField" Height="38" CornerRadius="9" BorderThickness="1.2" Padding="10,0,4,0" Margin="4,0,0,0"
+       <Border x:Name="DownloadField" local:OverlayGlass.IsButton="True" Height="38" CornerRadius="{DynamicResource ButtonCorners}" BorderThickness="1.2" Padding="10,0,4,0" Margin="4,0,0,0"
                Background="{DynamicResource ChipBackground}" Cursor="IBeam" MouseLeftButtonDown="FocusDownloadAddress">
         <Border.Style>
          <Style TargetType="Border">
-          <Setter Property="BorderBrush" Value="{DynamicResource WheelBorder}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource ButtonEdge}"/>
           <Style.Triggers>
            <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
@@ -764,28 +808,21 @@
        </StackPanel>
       </StackPanel>
       <DockPanel Margin="4,8,0,0" HorizontalAlignment="Left" Visibility="{Binding Visibility, ElementName=FormatChoices}">
-       <TextBlock Text="Format" Width="92" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,6,0,0" Opacity="0.75"/>
+       <TextBlock Text="Format" Width="92" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,12,0,0" Opacity="0.75"/>
        <WrapPanel x:Name="FormatChoices" MaxWidth="480"/>
       </DockPanel>
       <StackPanel x:Name="SizeRow" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,10,0,0">
        <TextBlock Text="Size" Width="92" VerticalAlignment="Center" Opacity="0.75"/>
-       <TextBox x:Name="OutputWidth" Style="{StaticResource SizeBox}" AutomationProperties.Name="Width in pixels"
+       <TextBox x:Name="OutputWidth" Style="{StaticResource SizeBox}" Margin="4,0,0,0" AutomationProperties.Name="Width in pixels"
                 PreviewTextInput="DigitsOnly" TextChanged="WidthChanged"/>
        <TextBlock Text="×" VerticalAlignment="Center" Margin="8,0"/>
        <TextBox x:Name="OutputHeight" Style="{StaticResource SizeBox}" AutomationProperties.Name="Height in pixels"
                 PreviewTextInput="DigitsOnly" TextChanged="HeightChanged"/>
        <TextBlock Text="px" VerticalAlignment="Center" Margin="8,0,0,0" Opacity="0.75"/>
+       <TextBox x:Name="OutputPercent" Style="{StaticResource SizeBox}" Width="58" MaxLength="4" Margin="18,0,0,0" AutomationProperties.Name="Percent of the original size"
+                ToolTip="Percent of the original size. Up and down arrows change it by 10." PreviewTextInput="DigitsOnly" TextChanged="PercentChanged" PreviewKeyDown="StepPercent"/>
+       <TextBlock Text="%" VerticalAlignment="Center" Margin="8,0,0,0" Opacity="0.75"/>
       </StackPanel>
-      <!-- the quick sizes go on their own line, under the pixel fields, so the narrow panel never cuts them -->
-      <StackPanel Orientation="Horizontal" Margin="92,2,0,0" Visibility="{Binding Visibility, ElementName=SizeRow}">
-       <Button Style="{StaticResource Chip}" Content="50%" Tag="0.5" Click="ScaleSize"/>
-       <Button Style="{StaticResource Chip}" Content="100%" Tag="1" Click="ScaleSize"/>
-       <Button Style="{StaticResource Chip}" Content="200%" Tag="2" Click="ScaleSize"/>
-      </StackPanel>
-      <Border CornerRadius="8" HorizontalAlignment="Left"
-              Margin="99,10,0,0" Padding="0" Visibility="{Binding Visibility, ElementName=SizeEstimate}">
-       <TextBlock x:Name="SizeEstimate" TextAlignment="Center" Visibility="Collapsed"/>
-      </Border>
       </StackPanel>
       </ScrollViewer>
      </DockPanel>

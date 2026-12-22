@@ -25,14 +25,19 @@ const maxCountPerEvent = 50;
 const monthMs = 30 * 24 * 3600_000;
 const bucket = time => Math.floor(time / 300_000) * 300_000;
 const totals = await loadTotals();
+// App openings per day (Italian time): only a number. A code that is not online right now counts once,
+// so reopening or waking the PC counts again. No code is kept beyond the live session.
+const romeDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Rome" });
+const startedAt = performance.now(); // after a restart, copies already open come back: not new openings
 let dirty = true;
 
 // buckets: photos per five minutes. fileBuckets: every saved file (photo, video or audio) per five minutes.
 async function loadTotals() {
-  const state = { buckets: {}, fileBuckets: {}, tools: Object.fromEntries(tools.map(t => [t, Object.fromEntries(kinds.map(k => [k, 0]))])) };
+  const state = { buckets: {}, fileBuckets: {}, opens: {}, tools: Object.fromEntries(tools.map(t => [t, Object.fromEntries(kinds.map(k => [k, 0]))])) };
   try {
     const saved = JSON.parse(await readFile(totalsFile, "utf8"));
     for (const t of tools) for (const k of kinds) state.tools[t][k] = Number(saved.tools?.[t]?.[k]) || 0;
+    state.opens = saved.opens ?? {};
     if (saved.buckets) {
       state.buckets = saved.buckets;
       // Files missing from older data: start from the photos, the only kind those versions kept per period.
@@ -149,7 +154,13 @@ async function handle(request, response) {
     if (Number(request.headers["content-length"] ?? 0) !== 0) return send(response, 400, "", { Connection: "close" });
     const now = performance.now();
     expireSessions(now);
-    if (!sessions.delete(session) && sessions.size >= sessionLimit) return send(response, 503, "");
+    const known = sessions.delete(session);
+    if (!known && sessions.size >= sessionLimit) return send(response, 503, "");
+    if (!known && now - startedAt > lifetimeMs) {
+      const day = romeDay.format(Date.now());
+      totals.opens[day] = (totals.opens[day] || 0) + 1;
+      dirty = true;
+    }
     sessions.set(session, now + lifetimeMs);
     return send(response, 200, String(sessions.size));
   }
@@ -168,6 +179,15 @@ async function handle(request, response) {
     if (event.kind === "photo") add(totals.buckets, count);
     await saveTotals();
     return send(response, 204, "");
+  }
+
+  // For the private dashboard only: requests coming through the public proxy carry X-Forwarded-For.
+  if (request.method === "GET" && url.pathname === "/daily" && !request.headers["x-forwarded-for"]) {
+    const days = {};
+    const day = key => (days[key] ??= { opens: 0, files: 0 });
+    for (const [key, count] of Object.entries(totals.opens)) day(key).opens = count;
+    for (const [key, count] of Object.entries(totals.fileBuckets)) day(romeDay.format(Number(key))).files += count;
+    return send(response, 200, days);
   }
 
   if (request.method === "GET" && url.pathname === "/stats") {

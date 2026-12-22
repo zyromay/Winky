@@ -13,9 +13,12 @@ namespace Winky;
 // External programs (FFmpeg, ffprobe, yt-dlp, Node): where to find them and how to start them.
 internal static class ExternalTools
 {
-    public const string FfmpegSetup = "Run the Winky setup again to add the video tools, or install FFmpeg with: winget install ffmpeg";
-    public const string DownloaderSetup =
-        "Downloading needs yt-dlp, a free helper. Run the Winky setup again to add it, or install it with: winget install yt-dlp.yt-dlp";
+    public static string FfmpegSetup => OperatingSystem.IsWindows()
+        ? "Run the Winky setup again to add the video tools, or install FFmpeg with: winget install ffmpeg"
+        : "Install FFmpeg with Homebrew: brew install ffmpeg";
+    public static string DownloaderSetup => OperatingSystem.IsWindows()
+        ? "Downloading needs yt-dlp, a free helper. Run the Winky setup again to add it, or install it with: winget install yt-dlp.yt-dlp"
+        : "Downloading needs yt-dlp, a free helper. Install it with Homebrew: brew install yt-dlp ffmpeg";
     private const int MaxErrorChars = 64 * 1024;
     private static readonly ConcurrentDictionary<string, string> FoundCache = new(StringComparer.OrdinalIgnoreCase);
 
@@ -26,12 +29,19 @@ internal static class ExternalTools
     // Looks next to the app first (where the setup puts the tools), then in PATH and in the WinGet links folder.
     public static string? Find(string name)
     {
+        // Callers ask for "ffmpeg.exe": on macOS the tools have no extension.
+        if (!OperatingSystem.IsWindows() && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            name = name[..^4];
         if (FoundCache.TryGetValue(name, out string? cached) && File.Exists(cached))
             return cached;
 
         var folders = new List<string> { AppContext.BaseDirectory };
         folders.AddRange((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
-        folders.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Links"));
+        if (OperatingSystem.IsWindows())
+            folders.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Links"));
+        else
+            // Apps opened from Finder don't get the shell PATH: look where Homebrew installs (Apple Silicon, then Intel).
+            folders.AddRange(new[] { "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin" });
         foreach (string folder in folders)
         {
             try

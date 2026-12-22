@@ -193,7 +193,7 @@ internal static class GlossIcon
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr handle);
 
-    private static (double H, double S, double L) ToHsl(Color c)
+    internal static (double H, double S, double L) ToHsl(Color c)
     {
         double r = c.R / 255.0, g = c.G / 255.0, b = c.B / 255.0;
         double max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b)), d = max - min;
@@ -207,7 +207,7 @@ internal static class GlossIcon
         return (h, s, l);
     }
 
-    private static Color FromHsl(double h, double s, double l)
+    internal static Color FromHsl(double h, double s, double l)
     {
         h = ((h % 360) + 360) % 360 / 360;
         static double Channel(double p, double q, double t)

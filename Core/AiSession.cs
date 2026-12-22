@@ -84,20 +84,35 @@ internal sealed class AiSession
         }
     }
 
-    public IDisposableReadOnlyCollection<DisposableNamedOnnxValue> Run(string inputName, DenseTensor<float> input)
+    public IDisposableReadOnlyCollection<DisposableNamedOnnxValue> Run(string inputName, DenseTensor<float> input, string? output = null)
     {
         var active = current!;
         var inputs = new[] { NamedOnnxValue.CreateFromTensor(inputName, input) };
         try
         {
-            return active.Session.Run(inputs);
+            return RunOn(active.Session);
         }
         catch (OnnxRuntimeException) when (active.Gpu)
         {
             // The GPU refused the work (old driver, full video memory…): continue on the CPU.
             gpuUnavailable = true;
-            return Open(active.File, false).Run(inputs);
+            return RunOn(Open(active.File, false));
         }
+
+        IDisposableReadOnlyCollection<DisposableNamedOnnxValue> RunOn(InferenceSession session) =>
+            output is null ? session.Run(inputs) : session.Run(inputs, new[] { output });
+    }
+
+    // Call inside Gate, after a result that can't be right: the same model again, from scratch.
+    public void Reopen(string file, bool gpu)
+    {
+        if (!gpu)
+        {
+            Open(file, false);
+            return;
+        }
+        try { Open(file, true); }
+        catch (OnnxRuntimeException) { Open(file, false); }
     }
 
     // Call inside Gate once work is done: the model stays ready for the next job, then closes on its own.

@@ -65,7 +65,7 @@ internal static class Upscaler
             if (AiSession.OnGpu && !cancellationToken.IsCancellationRequested)
             {
                 int tile = core + 2 * margin;
-                using var warm = AiSession.Upscaling.Run(inputName, new DenseTensor<float>(new[] { 1, 3, tile, tile }));
+                using var warm = AiSession.Upscaling.Run(inputName, new DenseTensor<float>(new[] { 1, 3, tile, tile }), OutputName(2));
             }
         }
         catch (Exception error)
@@ -132,7 +132,9 @@ internal static class Upscaler
 
     // ---- Model ----
 
-    // The model always works at ×4; for ×2 each 2×2 block of the result is averaged.
+    // The model always works at ×4. Its last nodes (tools/upscaler_tail.py) drop the context margin, average each 2×2 block
+    // for ×2 and round to bytes, so the graphics card hands back finished pixels instead of 4–20 times as much raw data.
+    // While it works on a tile, the processor prepares the next one and places the previous one.
     private static byte[] Enlarge(byte[] source, int width, int height, int factor, UpscaleModel model, IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
@@ -144,86 +146,88 @@ internal static class Upscaler
         int tileWidth = coreWidth + 2 * margin, tileHeight = coreHeight + 2 * margin;
         int outWidth = width * factor;
         var output = new byte[(long)outWidth * height * factor * 4];
-        int columns = (width + coreWidth - 1) / coreWidth, rows = (height + coreHeight - 1) / coreHeight;
-        int step = 4 / factor, plane = tileWidth * tileHeight, bigWidth = tileWidth * 4, bigPlane = bigWidth * tileHeight * 4;
-        var input = new DenseTensor<float>(new[] { 1, 3, tileHeight, tileWidth });
-        var buffer = input.Buffer;
-        int done = 0;
+        int columns = (width + coreWidth - 1) / coreWidth, rows = (height + coreHeight - 1) / coreHeight, count = columns * rows;
+        int plane = tileWidth * tileHeight, bigWidth = coreWidth * factor, bigPlane = bigWidth * coreHeight * factor;
         const float inv255 = 1f / 255f;
-        float outputScale = 255f / (step * step);
-        for (int row = 0; row < rows; row++)
-            for (int column = 0; column < columns; column++)
+
+        void Fill(int tile, DenseTensor<float> input)
+        {
+            int left = tile % columns * coreWidth, top = tile / columns * coreHeight;
+            var buffer = input.Buffer;
+            Parallel.For(0, tileHeight, y =>
             {
-                int left = column * coreWidth, top = row * coreHeight;
-                Parallel.For(0, tileHeight, y =>
+                var span = buffer.Span;
+                int sy = Math.Clamp(top - margin + y, 0, height - 1);
+                for (int x = 0; x < tileWidth; x++)
                 {
-                    var span = buffer.Span;
-                    int sy = Math.Clamp(top - margin + y, 0, height - 1);
-                    for (int x = 0; x < tileWidth; x++)
+                    int sx = Math.Clamp(left - margin + x, 0, width - 1);
+                    long at = ((long)sy * width + sx) * 4;
+                    int to = y * tileWidth + x;
+                    span[to] = source[at + 2] * inv255;
+                    span[plane + to] = source[at + 1] * inv255;
+                    span[2 * plane + to] = source[at] * inv255;
+                }
+            });
+        }
+
+        void Place(int tile, IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results)
+        {
+            using (results)
+            {
+                int left = tile % columns * coreWidth, top = tile / columns * coreHeight;
+                var result = ((DenseTensor<byte>)results[0].AsTensor<byte>()).Buffer;
+                int outRows = Math.Min(coreHeight, height - top) * factor, outCols = Math.Min(coreWidth, width - left) * factor;
+                Parallel.For(0, outRows, y =>
+                {
+                    var big = result.Span;
+                    int from = y * bigWidth;
+                    long to = ((long)(top * factor + y) * outWidth + left * factor) * 4;
+                    for (int x = 0; x < outCols; x++, from++, to += 4)
                     {
-                        int sx = Math.Clamp(left - margin + x, 0, width - 1);
-                        long at = ((long)sy * width + sx) * 4;
-                        int to = y * tileWidth + x;
-                        span[to] = source[at + 2] * inv255;
-                        span[plane + to] = source[at + 1] * inv255;
-                        span[2 * plane + to] = source[at] * inv255;
+                        output[to] = big[2 * bigPlane + from];
+                        output[to + 1] = big[bigPlane + from];
+                        output[to + 2] = big[from];
+                        output[to + 3] = 255;
                     }
                 });
-                cancellationToken.ThrowIfCancellationRequested();
-                using (var results = AiSession.Upscaling.Run(inputName, input))
-                {
-                    var result = ((DenseTensor<float>)results[0].AsTensor<float>()).Buffer;
-                    int usedWidth = Math.Min(coreWidth, width - left), usedHeight = Math.Min(coreHeight, height - top);
-                    int outRows = usedHeight * factor, outCols = usedWidth * factor;
-                    if (step == 1)
-                    {
-                        Parallel.For(0, outRows, y =>
-                        {
-                            var big = result.Span;
-                            int by = margin * 4 + y;
-                            int baseIndex = by * bigWidth + margin * 4;
-                            long rowStart = ((long)(top * factor + y) * outWidth + left * factor) * 4;
-                            for (int x = 0; x < outCols; x++)
-                            {
-                                int idx = baseIndex + x;
-                                long to = rowStart + x * 4L;
-                                output[to + 2] = (byte)Math.Clamp(big[idx] * 255f + 0.5f, 0, 255);
-                                output[to + 1] = (byte)Math.Clamp(big[bigPlane + idx] * 255f + 0.5f, 0, 255);
-                                output[to] = (byte)Math.Clamp(big[2 * bigPlane + idx] * 255f + 0.5f, 0, 255);
-                                output[to + 3] = 255;
-                            }
-                        });
-                    }
-                    else
-                    {
-                        Parallel.For(0, outRows, y =>
-                        {
-                            var big = result.Span;
-                            int by = margin * 4 + y * step;
-                            long rowStart = ((long)(top * factor + y) * outWidth + left * factor) * 4;
-                            for (int x = 0; x < outCols; x++)
-                            {
-                                int bx = margin * 4 + x * step;
-                                long to = rowStart + x * 4L;
-                                for (int channel = 0; channel < 3; channel++)
-                                {
-                                    float sum = 0;
-                                    int offset = channel * bigPlane;
-                                    for (int dy = 0; dy < step; dy++)
-                                        for (int dx = 0; dx < step; dx++)
-                                            sum += big[offset + (by + dy) * bigWidth + bx + dx];
-                                    output[to + 2 - channel] = (byte)Math.Clamp(sum * outputScale + 0.5f, 0, 255);
-                                }
-                                output[to + 3] = 255;
-                            }
-                        });
-                    }
-                }
-                progress?.Report(Math.Min(0.99, ++done / (double)(rows * columns)));
             }
+        }
+
+        var input = new DenseTensor<float>(new[] { 1, 3, tileHeight, tileWidth });
+        var next = count > 1 ? new DenseTensor<float>(new[] { 1, 3, tileHeight, tileWidth }) : input;
+        Fill(0, input);
+        Task placing = Task.CompletedTask, filling = Task.CompletedTask;
+        try
+        {
+            for (int tile = 0; tile < count; tile++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (tile + 1 < count)
+                {
+                    int following = tile + 1;
+                    var free = next;
+                    filling = Task.Run(() => Fill(following, free));
+                }
+                var results = AiSession.Upscaling.Run(inputName, input, OutputName(factor));
+                int current = tile;
+                try { placing.GetAwaiter().GetResult(); }
+                catch { results.Dispose(); throw; }
+                placing = Task.Run(() => Place(current, results));
+                filling.GetAwaiter().GetResult();
+                (input, next) = (next, input);
+                progress?.Report(Math.Min(0.99, (tile + 1) / (double)count));
+            }
+        }
+        finally
+        {
+            // Canceled or failed: nothing may still be using the results or the photo once this returns.
+            Task.WaitAll(placing, filling);
+        }
         progress?.Report(1);
         return output;
     }
+
+    private static string OutputName(int factor) => factor == 2 ? "x2" : "x4";
 
     // ---- Pixels ----
 

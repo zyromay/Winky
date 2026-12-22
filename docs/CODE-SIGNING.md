@@ -5,7 +5,7 @@ The current beta is unsigned. The planned signing workflow uses [SignPath.io](ht
 ## What is signed
 
 Only the Winky setup (`Winky-Setup-<version>.exe`) published in the
-[Winky-Releases](https://github.com/zyromay/Winky-Releases/releases) repository.
+[Winky](https://github.com/zyromay/Winky/releases) repository.
 It is built from this repository's source by the GitHub Actions workflow
 [`.github/workflows/release.yml`](../.github/workflows/release.yml); nothing built on a personal computer is signed.
 

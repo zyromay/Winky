@@ -13,9 +13,12 @@ namespace Winky;
 
 public partial class SettingsWindow : Window
 {
-    private (Color Background, Color Accent)? chromeColors;
+    private (Color Background, Color Accent, double Gradient)? chromeColors;
+    private double Gradient => GradientSlider.Value / 100;
     private readonly Func<WheelTheme, string?> saveSettings;
     private OpeningShortcut shortcut;
+    private OpeningShortcut screenshot;
+    private bool forScreenshot;
     private Color background;
     private Color accent;
     private bool editingAccent = true;
@@ -38,6 +41,7 @@ public partial class SettingsWindow : Window
     {
         this.saveSettings = saveSettings;
         shortcut = theme.EffectiveShortcut;
+        screenshot = theme.EffectiveScreenshot;
         WheelTheme.TryColor(theme.Background, out background);
         WheelTheme.TryColor(theme.Accent, out accent);
         styles = (theme.Styles ?? Array.Empty<SavedStyle>())
@@ -64,13 +68,14 @@ public partial class SettingsWindow : Window
             RenderShortcut();
             UpdateStatus();
         };
-        ChangeShortcut.LostKeyboardFocus += (_, _) =>
-        {
-            if (!Capturing) return;
-            Capturing = false;
-            RenderShortcut();
-            UpdateStatus();
-        };
+        foreach (var button in new[] { ChangeShortcut, ChangeScreenshot })
+            button.LostKeyboardFocus += (_, _) =>
+            {
+                if (!Capturing) return;
+                Capturing = false;
+                RenderShortcut();
+                UpdateStatus();
+            };
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         StartupSwitch.IsChecked = Startup.IsEnabled;
@@ -147,24 +152,25 @@ public partial class SettingsWindow : Window
         AboutVersion.Text += " · Photo and video tools for Windows";
         RenderCredits();
         RenderQuickColors();
+        GradientSlider.Value = Math.Round(Math.Clamp(theme.Gradient, 0, 1) * 100); // before the window takes its colors
         LoadColor();
         RenderStyles();
         RenderShortcut();
         upscaleOnCpu = theme.UpscaleOnCpu;
         cutoutOnCpu = theme.EffectiveCutoutOnCpu;
         RenderDevices();
-        glassStrength = Math.Clamp(theme.GlassStrength, 0, 1);
         darkBackdrop = GlassSampleScene(light: false);
         GlassSample.Source = darkBackdrop;
-        GlassPreviewScene.SetDesktop(GlassSample.Source as BitmapSource);
-        GlassPreviewScene.SetStrength(glassStrength);
-        GlassSlider.Value = Math.Round(glassStrength * 100);
-        GlassValue.Text = $"{GlassSlider.Value}%";
-        prismStrength = Math.Clamp(theme.PrismStrength, 0, 1);
-        GlassPreviewScene.SetPrism(prismStrength);
-        PrismSlider.Value = Math.Round(prismStrength * 100);
-        PrismValue.Text = $"{PrismSlider.Value}%";
-        GlassPreviewScene.Refracted += UpdateGlassPreviewTint;
+        GlassPreviewScene.SetDesktop(darkBackdrop);
+        GlassSlider.Value = Math.Round(Math.Clamp(theme.GlassStrength, 0, 1) * 100);
+        TintSlider.Value = Math.Round(Math.Clamp(theme.Tint, 0, 1) * 100);
+        EdgeSlider.Value = Math.Round(Math.Clamp(theme.EdgeLight, 0, 1) * 100);
+        ShadowSlider.Value = Math.Round(Math.Clamp(theme.Shadow, 0, 1) * 100);
+        CornersSlider.Value = Math.Round(Math.Clamp(theme.Corners, 0, 1) * 100);
+        BuildPreviewTools();
+        lookReady = true;
+        ReadLook();
+        Loaded += (_, _) => WatchChanges();
         GlassPreview.SizeChanged += (_, _) => UpdateGlassPreviewGeometry();
         GlassPreviewTint.SizeChanged += (_, _) => UpdateGlassPreviewGeometry();
         GlassPreviewTint.IsVisibleChanged += (_, _) => UpdateGlassPreviewGeometry();
@@ -172,56 +178,162 @@ public partial class SettingsWindow : Window
     }
 
     private double glassStrength;
-    private double prismStrength;
+    private bool lookReady;
 
-    private void PrismChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void LookChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        prismStrength = e.NewValue / 100;
-        GlassPreviewScene?.SetPrism(prismStrength);
-        TuneWindowGlass();
-        if (PrismValue is not null)
-            PrismValue.Text = $"{Math.Round(prismStrength * 100)}%";
-    }
-
-    private void GlassChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        glassStrength = e.NewValue / 100;
-        if (GlassValue is not null)
-            GlassValue.Text = $"{e.NewValue}%";
-        GlassPreviewScene?.SetStrength(glassStrength);
-        UpdateGlassPreviewTint();
-        TuneWindowGlass();
+        if (!lookReady)
+            return;
+        ReadLook();
+        if (sender == GradientSlider)
+        {
+            UpdateChrome();
+            UpdateGlassPreviewColors();
+        }
+        GlassPreviewTint.UpdateLayout(); // new corners leave it unarranged, and its glass would keep the old ones
+        UpdateGlassPreviewGeometry();
+        glassTune.Stop();
+        glassTune.Start();
         UpdateWindowTint();
     }
 
-    private void TuneWindowGlass()
+    private void PercentFocus(object sender, KeyboardFocusChangedEventArgs e) => ((TextBox)sender).SelectAll();
+
+    // The first click selects the number, so typing replaces it; the next ones place the caret.
+    private void PercentClick(object sender, MouseButtonEventArgs e)
     {
-        if (!glassOn)
+        var box = (TextBox)sender;
+        if (box.IsKeyboardFocusWithin)
             return;
-        glassTune.Stop();
-        glassTune.Start();
+        box.Focus();
+        e.Handled = true;
+    }
+
+    private void PercentLeave(object sender, KeyboardFocusChangedEventArgs e) => CommitPercent((TextBox)sender);
+
+    // Enter keeps the number and Esc puts the old one back: neither presses Apply or Cancel.
+    private void PercentKey(object sender, KeyEventArgs e)
+    {
+        var box = (TextBox)sender;
+        if (e.Key is Key.Up or Key.Down && box.Tag is Slider slider)
+            slider.Value += e.Key == Key.Up ? 1 : -1;
+        else if (e.Key == Key.Enter)
+            CommitPercent(box);
+        else if (e.Key == Key.Escape)
+            ShowPercents();
+        else
+            return;
+        box.SelectAll();
+        e.Handled = true;
+    }
+
+    private void CommitPercent(TextBox box)
+    {
+        if (box.Tag is Slider slider && int.TryParse(box.Text.Trim().TrimEnd('%').Trim(), out int value))
+            slider.Value = Math.Clamp(value, 0, 100);
+        ShowPercents();
+    }
+
+    private void ReadLook()
+    {
+        glassStrength = GlassSlider.Value / 100;
+        ShowPercents();
+        TintSlider.IsEnabled = EdgeSlider.IsEnabled = TintValue.IsEnabled = EdgeValue.IsEnabled = glassStrength > 0; // nothing to tint or light without glass
+        TintSlider.Opacity = TintValue.Opacity = EdgeSlider.Opacity = EdgeValue.Opacity = glassStrength > 0 ? 1 : .4;
+        UpdateGlassPreviewTint();
+        UpdateResetLook();
+    }
+
+    private void ShowPercents()
+    {
+        GlassValue.Text = GlassSlider.Value == 0 ? "Off" : $"{GlassSlider.Value:0}%";
+        TintValue.Text = $"{TintSlider.Value:0}%";
+        GradientValue.Text = $"{GradientSlider.Value:0}%";
+        EdgeValue.Text = $"{EdgeSlider.Value:0}%";
+        ShadowValue.Text = $"{ShadowSlider.Value:0}%";
+        CornersValue.Text = $"{CornersSlider.Value:0}%";
+    }
+
+    private static readonly WheelTheme Factory = WheelTheme.Default;
+
+    private void UpdateResetLook() => ResetLookButton.IsEnabled = FormatHex(background) != Factory.Background || FormatHex(accent) != Factory.Accent
+        || GlassSlider.Value != Math.Round(Factory.GlassStrength * 100) || TintSlider.Value != Math.Round(Factory.Tint * 100)
+        || GradientSlider.Value != Math.Round(Factory.Gradient * 100) || EdgeSlider.Value != Math.Round(Factory.EdgeLight * 100) || ShadowSlider.Value != Math.Round(Factory.Shadow * 100)
+        || CornersSlider.Value != Math.Round(Factory.Corners * 100);
+
+    // Factory look, in the preview: like any other change it only counts after Apply.
+    private void ResetLook(object sender, RoutedEventArgs e)
+    {
+        lookReady = false; // one refresh at the end instead of one for each slider
+        GlassSlider.Value = Math.Round(Factory.GlassStrength * 100);
+        TintSlider.Value = Math.Round(Factory.Tint * 100);
+        EdgeSlider.Value = Math.Round(Factory.EdgeLight * 100);
+        GradientSlider.Value = Math.Round(Factory.Gradient * 100);
+        ShadowSlider.Value = Math.Round(Factory.Shadow * 100);
+        CornersSlider.Value = Math.Round(Factory.Corners * 100);
+        lookReady = true;
+        preferredStyle = null;
+        WheelTheme.TryColor(Factory.Background, out background);
+        WheelTheme.TryColor(Factory.Accent, out accent);
+        LoadColor();
+        LookChanged(sender, new RoutedPropertyChangedEventArgs<double>(0, 0));
+        ReportStatus("Factory look restored.");
     }
 
     // Glass preview: a fake colorful scene behind a box with the same tint and the same engine as the palette.
     private void UpdateGlassPreviewTint()
     {
-        if (GlassValue is null || GlassPreviewScene is null)
+        if (!lookReady)
             return;
-        var tint = WheelTheme.GlassTint(background, glassStrength, GlassPreviewScene.PickerLight);
-        if (GlassPreviewTint.Background is not SolidColorBrush existing || existing.Color != tint)
-            GlassPreviewTint.Background = new SolidColorBrush(tint);
+        // The palette's glass mixes the tint in itself, under its highlights.
+        var color = background;
+        double strength = glassStrength, tint = TintSlider.Value / 100, shadow = ShadowSlider.Value / 100;
+        bool glass = strength > 0;
+        GlassPreviewScene.Visibility = glass ? Visibility.Visible : Visibility.Hidden;
+        double corners = WheelTheme.CornerScale(CornersSlider.Value / 100);
+        GlassPreviewTint.CornerRadius = new CornerRadius(19 * corners);
+        PreviewDropRow.CornerRadius = new CornerRadius(10 * corners);
+        foreach (Border tool in PreviewTools.Children)
+            tool.CornerRadius = PreviewDropRow.CornerRadius;
+        GlassPreviewTint.Background = glass ? Brushes.Transparent : WheelTheme.Sweep(WheelTheme.Shades(color, Gradient));
+        GlassPreviewTint.BorderBrush = glass ? Brushes.Transparent : new SolidColorBrush(Mix(color, WheelTheme.Ink(color), .33));
+        GlassPreviewTint.Effect = glass || shadow == 0 ? null
+            : new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 20, ShadowDepth = 5, Direction = 270, Opacity = .6 * shadow };
+        GlassPreviewScene.Tint = light => WheelTheme.GlassTint(color, strength, light, tint);
+        GlassPreviewScene.Edge = EdgeSlider.Value / 100;
+        GlassPreviewScene.Shadow = shadow;
+        GlassPreviewScene.Gradient = Gradient;
+        GlassPreviewScene.SetStrength(strength);
+        GlassPreviewScene.Retint();
     }
 
     private void UpdateGlassPreviewColors()
     {
         UpdateGlassPreviewTint();
         var ink = WheelTheme.Ink(background);
-        var edge = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-        edge.GradientStops.Add(new GradientStop(Color.FromArgb(224, 255, 255, 255), 0));
-        edge.GradientStops.Add(new GradientStop(Color.FromArgb(78, 255, 255, 255), .42));
-        edge.GradientStops.Add(new GradientStop(Color.FromArgb(173, accent.R, accent.G, accent.B), 1));
-        GlassPreviewTint.BorderBrush = edge;
-        GlassPreviewLabel.Foreground = new SolidColorBrush(ink);
+        GlassPreviewTint.Resources["PreviewInk"] = FrozenBrush(ink);
+        GlassPreviewTint.Resources["PreviewAccentInk"] = FrozenBrush(WheelTheme.Ink(accent));
+        PreviewDropRow.Background = FrozenBrush(Color.FromArgb(20, ink.R, ink.G, ink.B));
+        PreviewDropRow.BorderBrush = FrozenBrush(Color.FromArgb(60, ink.R, ink.G, ink.B));
+        if (PreviewTools.Children.Count > 0)
+            ((Border)PreviewTools.Children[0]).Background = WheelTheme.Sweep(WheelTheme.AccentShades(accent, Gradient));
+    }
+
+    private void BuildPreviewTools()
+    {
+        foreach (var (label, icon) in Overlay.ToolList)
+        {
+            string ink = PreviewTools.Children.Count == 0 ? "PreviewAccentInk" : "PreviewInk"; // the first one is shown selected
+            var glyph = new Path { Data = Geometry.Parse(icon), Width = 15, Height = 15, Stretch = Stretch.Uniform, StrokeThickness = 1.8, Margin = new Thickness(10, 0, 11, 0) };
+            glyph.SetResourceReference(Shape.StrokeProperty, ink);
+            var name = new TextBlock { Text = label, FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            name.SetResourceReference(TextBlock.ForegroundProperty, ink);
+            var row = new DockPanel();
+            row.Children.Add(glyph);
+            row.Children.Add(name);
+            PreviewTools.Children.Add(new Border { Height = 29, Margin = new Thickness(0, 1, 0, 1), Child = row });
+        }
+        UpdateGlassPreviewColors();
     }
 
     private void UpdateGlassPreviewGeometry()
@@ -229,14 +341,14 @@ public partial class SettingsWindow : Window
         if (!GlassPreviewTint.IsVisible || !GlassPreviewTint.IsArrangeValid || GlassPreviewTint.ActualWidth <= 0)
             return;
         var bounds = GlassPreviewTint.TransformToAncestor(GlassPreview).TransformBounds(new Rect(GlassPreviewTint.RenderSize));
-        var surface = new OverlayGlass.Surface(bounds, GlassPreviewTint.CornerRadius.TopLeft);
+        var surface = new OverlayGlass.Surface(bounds, GlassPreviewTint.CornerRadius.TopLeft * PreviewZoom.ScaleX);
         GlassPreviewScene.Update(surface, new OverlayGlass.Surface(Rect.Empty, 0));
     }
 
     private void ResizeGlassPreview(object sender, SizeChangedEventArgs e)
     {
         GlassPreview.Clip = new RectangleGeometry(new Rect(e.NewSize), 8, 8);
-        GlassPreviewTint.Width = Math.Min(172, Math.Max(0, e.NewSize.Width - 20));
+        PreviewZoom.ScaleX = PreviewZoom.ScaleY = Math.Clamp((e.NewSize.Width - 20) / GlassPreviewTint.Width, .3, .8);
     }
 
     private void ResizeAppearance(object sender, SizeChangedEventArgs e)
@@ -256,7 +368,7 @@ public partial class SettingsWindow : Window
 
     private static BitmapSource GlassSampleScene(bool light)
     {
-        const int width = 400, height = 172;
+        const int width = 400, height = 236;
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
@@ -264,7 +376,7 @@ public partial class SettingsWindow : Window
                 light ? Color.FromRgb(255, 246, 232) : Color.FromRgb(55, 33, 75), 33);
             dc.DrawRectangle(backdrop, null, new Rect(0, 0, width, height));
             var curve = new SolidColorBrush(light ? Color.FromRgb(188, 145, 161) : Color.FromRgb(125, 86, 175));
-            for (int i = -4; i < 13; i++)
+            for (int i = -4; i < 17; i++)
             {
                 double offset = i * 19;
                 var contour = new StreamGeometry();
@@ -585,7 +697,7 @@ public partial class SettingsWindow : Window
     private void ShowStyleEditor(bool open)
     {
         StyleEditor.Visibility = BackToStylesButton.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        StyleGallery.Visibility = CreateStyleButton.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        StyleGallery.Visibility = CreateStyleButton.Visibility = ResetLookButton.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
         AppearanceTitle.Text = open ? "Create a style" : "Appearance";
         StyleMessage.Text = "";
         Pages.ScrollToTop();
@@ -757,7 +869,6 @@ public partial class SettingsWindow : Window
         AccentSwatch.Background = accentBrush;
         BackgroundHex.Text = FormatHex(background);
         AccentHex.Text = FormatHex(accent);
-        PreviewTool.Background = accentBrush;
 
         // The icon changes gradient with the colors, in the preview and at the top of the window.
         var icon = GlossIcon.Create(accent, background);
@@ -766,8 +877,8 @@ public partial class SettingsWindow : Window
         AboutIcon.Source = icon;
         if (!pickingColor)
             Icon = GlossIcon.Render(icon, 32);
-        PreviewToolText.Foreground = PreviewKey.Foreground = FrozenBrush(WheelTheme.Ink(accent));
         UpdateStyleSelection();
+        UpdateResetLook();
         UpdateGlassPreviewColors();
         UpdatePickerMarkers();
     }
@@ -780,9 +891,12 @@ public partial class SettingsWindow : Window
     }
 
     // The Settings wear the palette's own glass (OverlayGlass): what's behind the window, captured with the
-    // window left out, blurred and bent at the edges, tuned by the same Glass and Prism sliders.
+    // window left out, blurred and bent at the edges, tuned by the same Glass slider.
     // Windows' acrylic was tried first: it only shows on the active window and can't follow those sliders.
     // Without capture exclusion (old Windows) or in high contrast the window keeps solid colors.
+    // It stops at frosted: Settings are pages of text, unreadable on clear glass.
+    private double WindowStrength => Math.Min(glassStrength, OverlayGlass.Frosted);
+
     private bool glassOn;
     private bool glassBusy, sceneStale = true;
     private long glassPrint;
@@ -839,6 +953,19 @@ public partial class SettingsWindow : Window
             || WindowGlass.ActualWidth <= 0 || WindowGlass.ActualHeight <= 0
             || (DateTime.UtcNow - movedAt).TotalMilliseconds < 140)
             return;
+        if (glassStrength <= 0)
+        {
+            if (glassOn)
+            {
+                glassOn = false;
+                WindowGlass.SetDesktop(null);
+                chromeColors = default;
+                UpdateChrome();
+            }
+            sceneStale = true; // the slider may bring the glass back
+            Reveal();
+            return;
+        }
         var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
         glassBusy = true;
         try
@@ -857,9 +984,8 @@ public partial class SettingsWindow : Window
                     return;
                 glassPrint = print;
                 var clock = System.Diagnostics.Stopwatch.StartNew();
-                WindowGlass.SetDesktop(null); // empty first, so strength and prism don't recompute the old scene
-                WindowGlass.SetStrength(glassStrength);
-                WindowGlass.SetPrism(prismStrength);
+                WindowGlass.SetDesktop(null); // empty first, so strength doesn't recompute the old scene
+                WindowGlass.SetStrength(WindowStrength);
                 WindowGlass.SetDesktop(snapshot);
                 WindowGlass.Update(WholeWindow(), new OverlayGlass.Surface(Rect.Empty, 0));
                 LastGlassTime = clock.Elapsed;
@@ -902,13 +1028,16 @@ public partial class SettingsWindow : Window
         if (!glassOn || Resources.MergedDictionaries.Count == 0)
             return;
         var canvas = CanvasColor();
-        var tint = WheelTheme.GlassTint(canvas, glassStrength, WindowGlass.PickerLight);
+        var tint = WheelTheme.GlassTint(canvas, WindowStrength, WindowGlass.PickerLight);
         tint.A = Math.Max(tint.A, (byte)105);
         var dictionary = Resources.MergedDictionaries[0];
-        if (dictionary["Canvas"] is SolidColorBrush current && current.Color == tint)
+        if (dictionary["Canvas"] is Brush current && current != Brushes.Transparent && windowTint == (tint, Gradient))
             return;
-        dictionary["Canvas"] = new SolidColorBrush(tint);
+        windowTint = (tint, Gradient);
+        dictionary["Canvas"] = WheelTheme.Sweep(WheelTheme.GlassShades(tint, Gradient), tint.A);
     }
+
+    private (Color, double) windowTint;
 
     private Color CanvasColor() => Mix(background, WheelTheme.Ink(background) == Colors.Black ? Colors.White : Colors.Black, .14);
 
@@ -980,7 +1109,49 @@ public partial class SettingsWindow : Window
 
     private void MinimizeWindow(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
 
-    private void CloseWindow(object sender, RoutedEventArgs e) => Close();
+    // The preview already shows the change, so closing here could look like keeping it: say it once first. Cancel closes right away.
+    private void CloseWindow(object sender, RoutedEventArgs e)
+    {
+        if (HasChanges && !closeWarned)
+        {
+            closeWarned = true;
+            ReportStatus("Press Apply to keep your changes, or close again to discard them.");
+            return;
+        }
+        Close();
+    }
+
+    private WheelTheme? opened;
+    private bool openedStartup, closeWarned;
+
+    private bool HasChanges
+    {
+        get
+        {
+            if (opened is null)
+                return false;
+            var now = Candidate();
+            return openedStartup != (StartupSwitch.IsChecked == true) || now with { Styles = null } != opened with { Styles = null }
+                || !(now.Styles ?? []).SequenceEqual(opened.Styles ?? []);
+        }
+    }
+
+    // One look at the whole form four times a second, instead of a hook on every control.
+    private void WatchChanges()
+    {
+        opened = Candidate();
+        openedStartup = StartupSwitch.IsChecked == true;
+        var watch = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        watch.Tick += (_, _) =>
+        {
+            bool changed = HasChanges;
+            UnsavedNote.Visibility = changed ? Visibility.Visible : Visibility.Collapsed;
+            if (!changed)
+                closeWarned = false;
+        };
+        Closed += (_, _) => watch.Stop();
+        watch.Start();
+    }
 
     // 0 = Auto (from the monitor), otherwise a fixed zoom of the palette.
     private double paletteSize;
@@ -1003,7 +1174,7 @@ public partial class SettingsWindow : Window
 
     private void UpdateChrome()
     {
-        if (chromeColors == (background, accent))
+        if (chromeColors == (background, accent, Gradient))
             return;
 
         var ink = WheelTheme.Ink(background);
@@ -1019,14 +1190,21 @@ public partial class SettingsWindow : Window
 
         // Over the glass the canvas is the adaptive tint (UpdateWindowTint); sidebar and cards are thin
         // layers on top of it, so the glass shows through all of them.
+        var edge = new LinearGradientBrush(Color.FromArgb(light ? (byte)56 : (byte)96, ink.R, ink.G, ink.B), Color.FromArgb(light ? (byte)40 : (byte)48, ink.R, ink.G, ink.B), 45);
+        edge.GradientStops.Add(new GradientStop(Color.FromArgb(20, ink.R, ink.G, ink.B), .5));
+        edge.Freeze();
         byte A(double opacity) => glassOn ? (byte)Math.Round(255 * opacity) : (byte)255;
         Resources.MergedDictionaries[0] = new ResourceDictionary
         {
-            ["Base"] = FrozenBrush(canvas),
-            ["Canvas"] = FrozenBrush(glassOn ? Colors.Transparent : canvas),
+            ["Base"] = WheelTheme.Sweep(WheelTheme.Shades(canvas, Gradient)),
+            ["Canvas"] = glassOn ? Brushes.Transparent : WheelTheme.Sweep(WheelTheme.Shades(canvas, Gradient)),
             ["Sidebar"] = FrozenBrush(Color.FromArgb(A(.22), sidebar.R, sidebar.G, sidebar.B)),
             ["Panel"] = FrozenBrush(Color.FromArgb(A(.28), panel.R, panel.G, panel.B)),
             ["Raised"] = FrozenBrush(raised),
+            // Buttons are clearer than the cards they sit on, with the light on their edge.
+            ["ButtonGlass"] = glassOn ? FrozenBrush(Color.FromArgb(light ? (byte)90 : (byte)20, 255, 255, 255)) : FrozenBrush(raised),
+            ["ButtonEdge"] = glassOn ? edge : Brushes.Transparent,
+            ["ActionGlass"] = WheelTheme.Sweep(WheelTheme.AccentShades(action, Gradient), A(.84)),
             ["Hover"] = FrozenBrush(hover),
             ["Selection"] = FrozenBrush(selection),
             ["Line"] = FrozenBrush(Mix(canvas, ink, .22)),
@@ -1038,7 +1216,7 @@ public partial class SettingsWindow : Window
             ["ErrorInk"] = FrozenBrush(TowardInk(
                 light ? Color.FromRgb(157, 36, 61) : Color.FromRgb(255, 190, 208), 4.5, canvas, panel))
         };
-        chromeColors = (background, accent);
+        chromeColors = (background, accent, Gradient);
         UpdateWindowTint();
 
         Color TowardInk(Color color, double minimum, params Color[] surfaces)
@@ -1209,7 +1387,8 @@ public partial class SettingsWindow : Window
 
     private void BeginCapture(object sender, RoutedEventArgs e)
     {
-        ChangeShortcut.Focus();
+        ((Button)sender).Focus();
+        forScreenshot = sender == ChangeScreenshot;
         Capturing = !Capturing;
         RenderShortcut();
         UpdateStatus();
@@ -1227,9 +1406,16 @@ public partial class SettingsWindow : Window
         else
         {
             var modifiers = Keyboard.Modifiers;
-            if (!OpeningShortcut.MainKeyAllowed(key) || modifiers == ModifierKeys.None || modifiers.HasFlag(ModifierKeys.Windows))
+            if (!OpeningShortcut.MainKeyAllowed(key) || modifiers.HasFlag(ModifierKeys.Windows) || modifiers == ModifierKeys.None && !forScreenshot)
                 return;
-            shortcut = OpeningShortcut.Capture(key, modifiers, Keyboard.IsKeyDown(Key.RightAlt));
+            var pressed = OpeningShortcut.Capture(key, modifiers, Keyboard.IsKeyDown(Key.RightAlt));
+            if (forScreenshot && !pressed.IsPaletteKey || pressed.SameBinding(forScreenshot ? shortcut : screenshot))
+            {
+                ReportStatus($"{pressed} can't be used here. Try another key.", error: true);
+                return;
+            }
+            if (forScreenshot) screenshot = pressed;
+            else shortcut = pressed;
             Capturing = false;
         }
         RenderShortcut();
@@ -1238,11 +1424,17 @@ public partial class SettingsWindow : Window
 
     private void RenderShortcut()
     {
-        ChangeShortcut.Content = capturing ? "Cancel" : "Change";
-        Keycaps.Children.Clear();
+        DrawKeys(ChangeShortcut, Keycaps, shortcut, capturing && !forScreenshot);
+        DrawKeys(ChangeScreenshot, ScreenshotKeycaps, screenshot, capturing && forScreenshot);
+    }
+
+    private static void DrawKeys(Button change, StackPanel keycaps, OpeningShortcut keys, bool recording)
+    {
+        change.Content = recording ? "Cancel" : "Change";
+        keycaps.Children.Clear();
         // Keys like the installer's: light caps with an accent edge underneath, so they read as keys to press.
         // While a new shortcut is being recorded they dim and pulse nothing: the status line says what to do.
-        foreach (var label in shortcut.Labels())
+        foreach (var label in keys.Labels())
         {
             var text = new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, FontSize = 13 };
             text.SetResourceReference(TextBlock.ForegroundProperty, "Base");
@@ -1250,19 +1442,20 @@ public partial class SettingsWindow : Window
             {
                 Margin = new Thickness(6, 0, 0, 0), Padding = new Thickness(11, 4, 11, 5), MinWidth = 34,
                 CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(0, 0, 0, 3),
-                Opacity = capturing ? .4 : 1, Child = text
+                Opacity = recording ? .4 : 1, Child = text
             };
             text.HorizontalAlignment = HorizontalAlignment.Center;
             keycap.SetResourceReference(Border.BackgroundProperty, "Ink");
             keycap.SetResourceReference(Border.BorderBrushProperty, "AccentMark");
-            Keycaps.Children.Add(keycap);
+            keycaps.Children.Add(keycap);
         }
     }
 
     private void UpdateStatus()
     {
         SaveButton.IsEnabled = validHex && !capturing;
-        ReportStatus(capturing ? "Press Ctrl, Shift, or Alt with another key. Press Esc to cancel."
+        ReportStatus(capturing && forScreenshot ? "Press a function key, or Ctrl or Alt with another key. Press Esc to cancel."
+            : capturing ? "Press Ctrl, Shift, or Alt with another key. Press Esc to cancel."
             : validHex ? "" : "Enter a HEX color in #RRGGBB format.", error: !validHex);
     }
 
@@ -1278,14 +1471,18 @@ public partial class SettingsWindow : Window
         catch (System.ComponentModel.Win32Exception) { ReportStatus("Visit getwinky.me/privacy.html", error: true); }
     }
 
+    private WheelTheme Candidate() => new(FormatHex(background), FormatHex(accent), shortcut, upscaleOnCpu,
+            styles.Count > 0 ? styles.ToArray() : null, glassStrength, PresenceSwitch.IsChecked == true, paletteSize, cutoutOnCpu,
+            HideOnBlurSwitch.IsChecked == true, PointerImageSwitch.IsChecked == true, LargeTextSwitch.IsChecked == true, SpeakSwitch.IsChecked == true,
+            Screenshot: screenshot, Tint: TintSlider.Value / 100, Gradient: Gradient, EdgeLight: EdgeSlider.Value / 100,
+            Shadow: ShadowSlider.Value / 100, Corners: CornersSlider.Value / 100);
+
     private void Save(object sender, RoutedEventArgs e)
     {
         if (!validHex || capturing)
             return;
         bool wantStartup = StartupSwitch.IsChecked == true;
-        string? error = saveSettings(new WheelTheme(FormatHex(background), FormatHex(accent), shortcut, upscaleOnCpu,
-            styles.Count > 0 ? styles.ToArray() : null, glassStrength, prismStrength, PresenceSwitch.IsChecked == true, paletteSize, cutoutOnCpu,
-            HideOnBlurSwitch.IsChecked == true, PointerImageSwitch.IsChecked == true, LargeTextSwitch.IsChecked == true, SpeakSwitch.IsChecked == true));
+        string? error = saveSettings(Candidate());
         if (error is not null)
         {
             ReportStatus(error, error: true);

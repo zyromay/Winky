@@ -11,7 +11,38 @@ internal sealed class OverlayGlass : FrameworkElement
     internal readonly record struct Surface(Rect Bounds, double Radius)
     {
         internal bool IsVisible => !Bounds.IsEmpty && Bounds.Width > 0 && Bounds.Height > 0;
+        // Buttons on this surface. Same array while nothing changes: comparing surfaces compares the reference.
+        internal Inset[]? Buttons { get; init; }
     }
+
+    // A smaller piece of glass set into a surface: a button. Bounds and Clip are relative to the surface.
+    internal readonly record struct Inset(Rect Bounds, double Radius, Rect Clip, float Strength);
+
+    // Marks the controls drawn as glass buttons (set by the styles in Overlay.xaml).
+    public static readonly DependencyProperty IsButtonProperty = DependencyProperty.RegisterAttached(
+        "IsButton", typeof(bool), typeof(OverlayGlass), new PropertyMetadata(false, (element, e) =>
+        {
+            // Dimmed glass on disabled buttons: enabling one doesn't touch the layout, so ask for new glass here.
+            if (!(bool)e.NewValue || element is not FrameworkElement control)
+                return;
+            control.IsEnabledChanged += (_, _) => (Window.GetWindow(control) as Overlay)?.RequestGlass();
+            control.Loaded += (_, _) => Track(control);
+            control.Unloaded += (_, _) => LiveButtons!.Remove(control);
+            if (control.IsLoaded)
+                Track(control);
+        }));
+
+    // The glass buttons on screen, so finding them doesn't mean walking the whole window on every layout.
+    internal static readonly System.Collections.Generic.HashSet<FrameworkElement> LiveButtons = new();
+
+    private static void Track(FrameworkElement control)
+    {
+        if (GetIsButton(control) && LiveButtons.Add(control))
+            (Window.GetWindow(control) as Overlay)?.RequestGlass();
+    }
+
+    public static bool GetIsButton(DependencyObject element) => (bool)element.GetValue(IsButtonProperty);
+    public static void SetIsButton(DependencyObject element, bool value) => element.SetValue(IsButtonProperty, value);
 
     private const int MaxSceneSide = 4096;
     private Surface picker;
@@ -84,17 +115,46 @@ internal sealed class OverlayGlass : FrameworkElement
         }
     }
 
-    private static void Draw(DrawingContext dc, Surface surface, BitmapSource? bitmap)
+    private void Draw(DrawingContext dc, Surface surface, BitmapSource? bitmap)
     {
         if (bitmap is null)
             return;
-        var clip = new RectangleGeometry(surface.Bounds, surface.Radius, surface.Radius);
-        clip.Freeze();
-        dc.PushClip(clip);
-        dc.DrawImage(bitmap, surface.Bounds);
-        dc.Pop();
+        // The outline is already antialiased in the bitmap, with the continuous corners of Shape.
+        // On whole pixels, where it was sampled: clear glass would show half a pixel of drift as blur.
+        var area = surface.Bounds;
+        if (scale > 0)
+            area = new Rect(Math.Round(area.X * scale) / scale, Math.Round(area.Y * scale) / scale,
+                Math.Max(1, Math.Round(area.Width * scale)) / scale, Math.Max(1, Math.Round(area.Height * scale)) / scale);
+        dc.DrawImage(bitmap, area);
     }
 
+    // Colour laid over the refracted backdrop, given how bright that backdrop is (0-1). It's mixed in here,
+    // under the highlights: painted by the control above the glass it would grey them out.
+    // Called off the UI thread. Null leaves the glass untinted (the Settings window tints its own canvas).
+    internal Func<double, Color>? Tint { get; set; }
+
+    // How far the tint runs from lighter at the top left to deeper at the bottom right (0-1, 0 = one flat color).
+    internal double Gradient { get; set; }
+
+    // Soft shadow around each surface, never under it, so the glass itself stays clean.
+    // 0 = none, .5 = normal, 1 = deep.
+    internal double Shadow { get; set; }
+
+    // Same scene, new Tint.
+    internal void Retint()
+    {
+        lock (sync)
+        {
+            if (pixels is null || frost is null || soft is null)
+                return;
+            pickerGlass = Refract(picker);
+            panelGlass = Refract(panel);
+            statusGlass = Refract(status);
+            bubbleGlass = Refract(bubble);
+            coachGlass = Refract(coach);
+            Redraw();
+        }
+    }
     private void Redraw()
     {
         Present();
@@ -113,29 +173,13 @@ internal sealed class OverlayGlass : FrameworkElement
     // Glass strength chosen in Settings (0 = subtle, 1 = strong): lens, blur, light and colors.
     internal double Strength { get; private set; } = .5;
 
-    // Dispersion (0–1): how much the refractive index changes with wavelength. Red bends less than violet,
-    // so where there's contrast behind, the edge opens into a spectrum, like sunlight in a drop or a prism.
-    internal double Prism { get; private set; } = .5;
+    // Up to here the glass is frosted (Apple's Regular); from here to 1 it clears up into a plain lens (Apple's Clear).
+    internal const double Frosted = .6;
+    private double Body => Math.Min(1, Strength / Frosted);
+    private double Clearing => Math.Clamp((Strength - Frosted) / (1 - Frosted), 0, 1);
 
-    internal void SetPrism(double prism)
-    {
-        lock (sync)
-        {
-            prism = Math.Clamp(prism, 0, 1);
-            if (prism == Prism)
-                return;
-            Prism = prism;
-            if (desktop is not null && pixels is not null && frost is not null && soft is not null)
-            {
-                pickerGlass = Refract(picker);
-                panelGlass = Refract(panel);
-                statusGlass = Refract(status);
-                bubbleGlass = Refract(bubble);
-                coachGlass = Refract(coach);
-                Redraw();
-            }
-        }
-    }
+    // Light on the outline (0-1, .5 = as measured on Apple's). Set it before a new scene or Retint.
+    internal double Edge { get; set; } = .5;
 
     internal void SetStrength(double strength)
     {
@@ -145,11 +189,6 @@ internal sealed class OverlayGlass : FrameworkElement
             if (strength == Strength)
                 return;
             Strength = strength;
-            if (frostStale && Strength < .8 && pixels is not null)
-            {
-                frost = Blurred(FrostStep, Math.Max(1, (int)Math.Round(4 * scale)), 3, out frostWidth, out frostHeight);
-                frostStale = false;
-            }
             if (desktop is not null && pixels is not null && frost is not null && soft is not null)
             {
                 pickerGlass = Refract(picker);
@@ -426,15 +465,16 @@ internal sealed class OverlayGlass : FrameworkElement
                 }
                 if (last < first) return false;
                 area = new Int32Rect(area.X, area.Y + first, area.Width, last - first + 1);
+                // A whole-screen refresh still being applied is older than this: give it the newer pixels.
+                if (sweep is { } pending)
+                    for (int y = area.Y; y < area.Y + area.Height; y++)
+                        pixels.AsSpan((y * sceneWidth + area.X) * 4, area.Width * 4).CopyTo(pending.Pixels.AsSpan((y * sceneWidth + area.X) * 4));
             }
             finally
             {
                 Release(capture);
             }
-            if (Strength >= .8)
-                frostStale = true;
-            else
-                BlurArea(frost, frostWidth, frostHeight, FrostStep, Math.Max(1, (int)Math.Round(4 * scale)), 3, area);
+            BlurArea(frost, frostWidth, frostHeight, FrostStep, Math.Max(1, (int)Math.Round(4 * scale)), 3, area);
             BlurArea(soft, softWidth, softHeight, SoftStep, Math.Max(1, (int)Math.Round(1.5 * scale)), 2, area);
             Surface p, q, r, u, c;
             lock (surfaceSync)
@@ -447,6 +487,80 @@ internal sealed class OverlayGlass : FrameworkElement
             coachGlass = Refract(c, fast);
             return true;
         }
+    }
+
+    private RawCapture? sweep;
+
+    // A fresh capture of the whole screen, applied piece by piece from the palette outwards, so wherever it is
+    // moved next the glass already has what's there now. Each piece holds the lock for a moment only:
+    // the glass keeps following the pointer meanwhile. Pieces that didn't change cost a comparison.
+    internal async System.Threading.Tasks.Task SweepAsync(RawCapture shot)
+    {
+        bool changed = await System.Threading.Tasks.Task.Run(() =>
+        {
+            const int side = 256;
+            byte[]? scene;
+            int width, height;
+            var tiles = new System.Collections.Generic.List<Int32Rect>();
+            Rect near;
+            lock (sync)
+            {
+                (scene, width, height, near) = (pixels, sceneWidth, sceneHeight, picker.Bounds);
+                if (scene is null || shot.Width != width || shot.Height != height)
+                {
+                    Release(shot);
+                    return false;
+                }
+                sweep = shot;
+            }
+            for (int y = 0; y < height; y += side)
+                for (int x = 0; x < width; x += side)
+                    tiles.Add(new Int32Rect(x, y, Math.Min(side, width - x), Math.Min(side, height - y)));
+            double centerX = near.IsEmpty ? 0 : (near.X + near.Width / 2) * scale, centerY = near.IsEmpty ? 0 : (near.Y + near.Height / 2) * scale;
+            double Distance(Int32Rect t) => Math.Pow(t.X + t.Width / 2 - centerX, 2) + Math.Pow(t.Y + t.Height / 2 - centerY, 2);
+            tiles.Sort((a, b) => Distance(a).CompareTo(Distance(b)));
+            bool any = false;
+            try
+            {
+                foreach (var tile in tiles)
+                {
+                    lock (sync)
+                    {
+                        if (pixels != scene || frost is null || soft is null)
+                            return false; // closed, or a newer scene took over
+                        int first = -1, last = -1;
+                        for (int y = tile.Y; y < tile.Y + tile.Height; y++)
+                        {
+                            int at = (y * width + tile.X) * 4;
+                            var src = shot.Pixels.AsSpan(at, tile.Width * 4);
+                            var dst = scene.AsSpan(at, tile.Width * 4);
+                            if (src.SequenceEqual(dst))
+                                continue;
+                            if (first < 0)
+                                first = y;
+                            last = y;
+                            src.CopyTo(dst);
+                        }
+                        if (first < 0)
+                            continue;
+                        var part = new Int32Rect(tile.X, first, tile.Width, last - first + 1);
+                        BlurArea(frost, frostWidth, frostHeight, FrostStep, Math.Max(1, (int)Math.Round(4 * scale)), 3, part);
+                        BlurArea(soft, softWidth, softHeight, SoftStep, Math.Max(1, (int)Math.Round(1.5 * scale)), 2, part);
+                        any = true;
+                    }
+                    System.Threading.Thread.Yield();
+                }
+                return any;
+            }
+            finally
+            {
+                lock (sync)
+                    sweep = null;
+                Release(shot);
+            }
+        });
+        if (changed)
+            Follow();
     }
 
     // Same result as Blurred for the cells touched by the area: the box blur of n passes with radius r
@@ -670,11 +784,62 @@ internal sealed class OverlayGlass : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
+        if (Shadow > 0)
+        {
+            var surfaces = new[] { picker, panel, status, bubble, coach };
+            for (int slot = 0; slot < surfaces.Length; slot++)
+                if (surfaces[slot].IsVisible && bitmaps[slot] is not null)
+                {
+                    dc.PushOpacity(Shadow * (1 - .45 * lights[slot])); // lighter over bright pages
+                    DrawShadow(dc, surfaces[slot]);
+                    dc.Pop();
+                }
+        }
         Draw(dc, picker, bitmaps[0]);
         Draw(dc, panel, bitmaps[1]);
         Draw(dc, status, bitmaps[2]);
         Draw(dc, bubble, bitmaps[3]);
         Draw(dc, coach, bitmaps[4]);
+    }
+
+    private const int ShadowReach = 26, ShadowDrop = 6;
+    private readonly System.Collections.Generic.Dictionary<(int, int, double), BitmapSource> shadows = new();
+
+    private void DrawShadow(DrawingContext dc, Surface surface)
+    {
+        int width = (int)Math.Round(surface.Bounds.Width), height = (int)Math.Round(surface.Bounds.Height);
+        if (width < 1 || height < 1)
+            return;
+        var key = (width, height, surface.Radius);
+        if (!shadows.TryGetValue(key, out var image))
+        {
+            if (shadows.Count > 12)
+                shadows.Clear();
+            int fullWidth = width + 2 * ShadowReach, fullHeight = height + 2 * ShadowReach;
+            var alpha = new byte[fullWidth * fullHeight * 4];
+            double radius = Math.Min(surface.Radius, Math.Min(width, height) / 2.0);
+            double Outside(double x, double y, double grow)
+            {
+                double dx = Math.Abs(x - fullWidth / 2.0) - width / 2.0 + radius, dy = Math.Abs(y - fullHeight / 2.0) - height / 2.0 + radius;
+                double cx = Math.Max(0, dx), cy = Math.Max(0, dy);
+                return Math.Sqrt(cx * cx + cy * cy) + Math.Min(Math.Max(dx, dy), 0) - radius - grow;
+            }
+            for (int y = 0; y < fullHeight; y++)
+                for (int x = 0; x < fullWidth; x++)
+                {
+                    // One pixel under the outline, so no bright gap shows through its antialiasing.
+                    if (Outside(x + .5, y + .5, 0) < -1)
+                        continue;
+                    double fade = Math.Clamp(1 - Outside(x + .5, y + .5 - ShadowDrop, 0) / (ShadowReach - ShadowDrop), 0, 1);
+                    alpha[(y * fullWidth + x) * 4 + 3] = (byte)Math.Round(255 * .52 * fade * fade * Math.Min(1, fade * 1.4));
+                }
+            image = BitmapSource.Create(fullWidth, fullHeight, 96, 96, PixelFormats.Pbgra32, null, alpha, fullWidth * 4);
+            image.Freeze();
+            shadows[key] = image;
+        }
+        var area = surface.Bounds;
+        area.Inflate(ShadowReach, ShadowReach);
+        dc.DrawImage(image, area);
     }
 
     private void SampleDesktop()
@@ -703,14 +868,11 @@ internal sealed class OverlayGlass : FrameworkElement
     // and "soft" (1/2, light, the almost clear transparency of Apple's glass). The center blends between them with the slider.
     private const int FrostStep = 4, SoftStep = 2;
     private int frostWidth, frostHeight, softWidth, softHeight;
-    // At clarity 1 Look only reads soft. Rebuild frost once if the slider later drops.
-    private bool frostStale;
     private float[]? frost;
     private float[]? soft;
 
     private void BuildFrost()
     {
-        frostStale = false;
         frost = Blurred(FrostStep, Math.Max(1, (int)Math.Round(4 * scale)), 3, out frostWidth, out frostHeight);
         soft = Blurred(SoftStep, Math.Max(1, (int)Math.Round(1.5 * scale)), 2, out softWidth, out softHeight);
     }
@@ -803,11 +965,50 @@ internal sealed class OverlayGlass : FrameworkElement
         red = buffer[i00 + 2] * w00 + buffer[i10 + 2] * w10 + buffer[i01 + 2] * w01 + buffer[i11 + 2] * w11;
     }
 
+    // The untouched scene, for clear glass. On whole pixels it gives back exactly what is behind.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private void Sharp(float x, float y, out float blue, out float green, out float red)
+    {
+        x = Math.Clamp(x, 0f, sceneWidth - 1);
+        y = Math.Clamp(y, 0f, sceneHeight - 1);
+        int left = (int)x, top = (int)y;
+        float h = x - left, v = y - top;
+        var scene = pixels!;
+        int i00 = (top * sceneWidth + left) * 4;
+        if (h == 0 && v == 0)
+        {
+            blue = scene[i00]; green = scene[i00 + 1]; red = scene[i00 + 2];
+            return;
+        }
+        int right = left + 1 < sceneWidth ? 4 : 0, below = top + 1 < sceneHeight ? sceneWidth * 4 : 0;
+        int i10 = i00 + right, i01 = i00 + below, i11 = i01 + right;
+        float w00 = (1 - h) * (1 - v), w10 = h * (1 - v), w01 = (1 - h) * v, w11 = h * v;
+        blue = scene[i00] * w00 + scene[i10] * w10 + scene[i01] * w01 + scene[i11] * w11;
+        green = scene[i00 + 1] * w00 + scene[i10 + 1] * w10 + scene[i01 + 1] * w01 + scene[i11 + 1] * w11;
+        red = scene[i00 + 2] * w00 + scene[i10 + 2] * w10 + scene[i01 + 2] * w01 + scene[i11 + 2] * w11;
+    }
+
+    // Above 1 the light blur gives way to the sharp scene, which is all that shows at 2.
     // Glass color at a point of the scene: blend between frosted and clear (clarity 0 → frosted, 1 → clear).
     // Skip whichever level has zero weight (at clarity >= 1 — the entire dispersive bevel — only soft is sampled).
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void Look(float x, float y, float clarity, out float blue, out float green, out float red)
     {
+        if (clarity >= 2f)
+        {
+            Sharp(x, y, out blue, out green, out red);
+            return;
+        }
+        if (clarity > 1f)
+        {
+            Bilinear3(soft!, softWidth, softHeight, SoftStep, x, y, out float lb, out float lg, out float lr);
+            Sharp(x, y, out float pb, out float pg, out float pr);
+            float mix = clarity - 1f;
+            blue = lb + (pb - lb) * mix;
+            green = lg + (pg - lg) * mix;
+            red = lr + (pr - lr) * mix;
+            return;
+        }
         if (clarity >= 1f)
         {
             Bilinear3(soft!, softWidth, softHeight, SoftStep, x, y, out blue, out green, out red);
@@ -872,37 +1073,42 @@ internal sealed class OverlayGlass : FrameworkElement
     }
 
     // Everything about a surface that depends only on its size and the Glass setting, not on where it
-    // is or what's behind it: lens profile, normals, light, clarity and the antialiased edge. Computed
+    // is or what's behind it: lens profile, normals, light and the antialiased edge. Computed
     // once per size, so moving the palette (every frame while dragging) only samples the scene.
     private sealed class Shape
     {
-        internal required float[] NormalX, NormalY, Drop, Light, Clarity;
+        internal required float[] NormalX, NormalY, Drop, Light;
         internal required byte[] Alpha;
     }
 
-    private readonly System.Collections.Generic.Dictionary<(int Width, int Height, double Radius, double Strength, double Scale), Shape> shapes = new();
+    private readonly System.Collections.Generic.Dictionary<(int Width, int Height, double Radius, double Strength, double Edge, double Scale), Shape> shapes = new();
 
-    private Shape ShapeFor(int width, int height, double radius, double bevel, double clarity, double scale)
+    private Shape ShapeFor(int width, int height, double radius, double bevel, double scale)
     {
-        var key = (width, height, radius, Strength, scale);
+        var key = (width, height, radius, Strength, Edge, scale);
         if (shapes.TryGetValue(key, out var cached))
             return cached;
-        if (shapes.Count > 12)
+        if (shapes.Count > 60)
             shapes.Clear();
         ShapeBuilds++;
         int count = width * height;
         var shape = new Shape
         {
             NormalX = new float[count], NormalY = new float[count], Drop = new float[count],
-            Light = new float[count], Clarity = new float[count], Alpha = new byte[count]
+            Light = new float[count], Alpha = new byte[count]
         };
         double halfWidth = width / 2.0, halfHeight = height / 2.0;
-        double rimWidth = 2.2 * scale;
+        // Continuous corners: a 2.5 superellipse over a slightly larger radius touches the same point on the
+        // diagonal as the circle, but eases into the straight sides.
+        double power = radius < Math.Min(halfWidth, halfHeight) * .8 ? 2.5 : 2;
+        if (power > 2)
+            radius *= 1.2;
+        double rimWidth = Math.Max(1, scale);
         // A wide bevel reaches past the center of the rounded corner. Continue
         // the normals around an inset arc instead of snapping to the nearest side.
         double innerRadius = Math.Min(radius * .65, Math.Min(halfWidth, halfHeight) - bevel);
         double extension = Math.Max(0, bevel + innerRadius - radius);
-        const double lightX = -.6, lightY = -.8;
+        const double lightX = -.7071, lightY = -.7071;
         System.Threading.Tasks.Parallel.For(0, height, Workers, row =>
         {
             double y = row + .5 - halfHeight;
@@ -912,8 +1118,15 @@ internal sealed class OverlayGlass : FrameworkElement
                 double x = column + .5 - halfWidth;
                 double dx = Math.Abs(x) - halfWidth + radius;
                 double cornerX = Math.Max(0, dx), cornerY = Math.Max(0, dy);
-                double cornerLength = Math.Sqrt(cornerX * cornerX + cornerY * cornerY);
-                double edge = radius - cornerLength - Math.Min(Math.Max(dx, dy), 0);
+                double cornerLength = Math.Sqrt(cornerX * cornerX + cornerY * cornerY), slope = 1;
+                if (power > 2 && cornerX > 0 && cornerY > 0)
+                {
+                    double norm = Math.Pow(Math.Pow(cornerX, power) + Math.Pow(cornerY, power), 1 / power);
+                    double gx = Math.Pow(cornerX / norm, power - 1), gy = Math.Pow(cornerY / norm, power - 1);
+                    slope = Math.Sqrt(gx * gx + gy * gy); // back to true distance near the outline
+                    cornerLength = norm;
+                }
+                double edge = (radius - cornerLength) / slope - Math.Min(Math.Max(dx, dy), 0);
                 int i = row * width + column;
                 // non-premultiplied Bgra32, antialiased edge; zero = outside, skipped when sampling
                 shape.Alpha[i] = (byte)(255 * Math.Clamp(edge + .5, 0, 1));
@@ -922,10 +1135,7 @@ internal sealed class OverlayGlass : FrameworkElement
 
                 // Flat center needs no normal, bend or spectral sampling.
                 if (edge >= bevel)
-                {
-                    shape.Clarity[i] = (float)clarity;
                     continue;
-                }
 
                 double d = Math.Max(0, edge) / bevel;
                 double nx = Math.Max(0, dx + extension * d);
@@ -935,24 +1145,18 @@ internal sealed class OverlayGlass : FrameworkElement
                 double normalY = length > 0 ? Math.CopySign(ny / length, y) : 0;
 
                 double drop = 1 - Math.Sqrt(d * (2 - d));
+                drop += ((1 - d) * (1 - d) - drop) * Unfolded;
                 double incidence = normalX * lightX + normalY * lightY;
-                double along = (x / halfWidth + y / halfHeight) * .5;
-                double glint = incidence * incidence * incidence * incidence;
-                double reflection = Math.Clamp(.14 + .48 * along * along + .58 * glint, 0, 1);
-                double rim = Math.Max(0, 1 - Math.Max(0, edge) / rimWidth);
-                // Keep the reflection close to the outline even with a wide, strongly dispersive lens.
-                double distance = Math.Max(0, edge) / scale;
-                double lip = Math.Max(0, 1 - Math.Abs(distance - 2.4) / 3.2);
-                double trough = Math.Max(0, 1 - Math.Abs(distance - 6) / 5);
-                double gloss = Math.Max(0, 1 - distance / 16);
-                double light = rim * (.24 + reflection) + lip * lip * (.08 + .49 * reflection)
-                    + gloss * gloss * reflection * .22 - trough * trough * (.24 - .12 * reflection);
+                // Measured on Apple's own Control Center: a thread of light one point wide on every side,
+                // stronger where the outline faces the light or its opposite, and a faint glow inside it.
+                double facing = incidence * incidence;
+                double rim = Math.Clamp(rimWidth - edge + .5, 0, 1);
+                double glow = Math.Max(0, 1 - Math.Max(0, edge) / (8 * scale));
+                double light = rim * (.13 + .17 * facing) + glow * glow * (.05 + .07 * facing);
                 shape.NormalX[i] = (float)normalX;
                 shape.NormalY[i] = (float)normalY;
                 shape.Drop[i] = (float)drop;
-                shape.Light[i] = (float)Math.Clamp(light * (.65 + .55 * Strength), -.22, 1);
-                // inside the curve the view is sharper (less frost), blended smoothly with the center
-                shape.Clarity[i] = (float)(clarity + (1 - clarity) * Math.Min(1, drop * 1.6));
+                shape.Light[i] = (float)(light * (.7 + .3 * Body) * 2 * Edge);
             }
         });
         shapes[key] = shape;
@@ -970,7 +1174,20 @@ internal sealed class OverlayGlass : FrameworkElement
     {
         static double Pixels(Surface s) => s.IsVisible ? s.Bounds.Width * s.Bounds.Height : 0;
         double area = (Pixels(p) + Pixels(q) + Pixels(r)) * scale * scale;
-        return Math.Max(1, (int)Math.Ceiling(Math.Sqrt(area / 160_000)));
+        return Math.Max(1, (int)Math.Ceiling(Math.Sqrt(area / 320_000)));
+    }
+
+    // A strong lens folds the image back on itself near the outline. Frosted glass hides it; clear glass would show
+    // mirrored letters and doubled lines, so there the bend is gentle enough that no point behind is ever seen twice.
+    private double Unfolded => Math.Min(1, Clearing * 2.5);
+
+    // Lens band and bend, in pixels, grow with the surface up to a limit, like Apple's.
+    private (double Bevel, double Bend) Lens(double width, double height, double density)
+    {
+        double shortSide = Math.Min(width, height);
+        double bevel = Math.Min(shortSide * .25, 20 * density) * (.6 + .4 * Body);
+        double bend = Math.Min(shortSide * .5, 60 * density) * (.4 + .6 * Body);
+        return (bevel, bend + (.45 * bevel - bend) * Unfolded);
     }
 
     private GlassImage? Refract(Surface surface, bool fast = false, int step = 1)
@@ -986,33 +1203,46 @@ internal sealed class OverlayGlass : FrameworkElement
         int height = Math.Max(1, (int)Math.Round(bounds.Height * density));
         double halfWidth = width / 2.0, halfHeight = height / 2.0;
         double radius = Math.Min(surface.Radius * density, Math.Min(halfWidth, halfHeight));
-        double bevel = Math.Min((18 + 22 * Strength) * density, Math.Min(halfWidth, halfHeight) * .45);
-        float maxBend = (float)(bevel * step * (1.1 + 1.2 * Strength));
-        double clarity = Math.Clamp(Strength * 1.25, 0, 1);
-        float saturationBoost = (float)(1 + .25 * Strength);
+        var (bevel, bendPixels) = Lens(width, height, density);
+        float maxBend = (float)(bendPixels * step);
+        // Frosted glass is never clearer than half: the rest is the wide blur. At 100% it is clear, whatever is behind.
+        double clarity = .1 + .4 * Body + 1.5 * Clearing;
+        float saturationBoost = (float)(1.3 - .3 * Clearing);
         // A broad light source fixed in the scene. The reflection travels along the lip as the palette moves.
         float tilt = (float)Math.Clamp((bounds.X + bounds.Width * .5) * scale / sceneWidth - .5, -.5, .5);
-        float prism = (float)Prism;
-        float dispersion = (float)(.9 * Prism);
-        float verticalTilt = (float)((bounds.Y + bounds.Height * .5) * scale / sceneHeight - .5);
+        float dispersion = .14f;
         // Below half a pixel the blur already covers the full spread.
         float spectralThreshold = dispersion > 0 ? .5f / (dispersion * maxBend) : float.PositiveInfinity;
         System.Threading.Interlocked.Increment(ref Refractions);
-        var shape = ShapeFor(width, height, radius, bevel, clarity, density);
+        var shape = ShapeFor(width, height, radius, bevel, density);
         var glass = System.Buffers.ArrayPool<byte>.Shared.Rent(width * height * 4);
         var samples = fast ? FastSpectrumT : SpectrumT;
         var weight = fast ? FastSpectrumWeight : SpectrumWeight;
+        // Brightness of the backdrop before tinting, from a sparse grid: tinting it first would feed back into the tint.
+        // Quadratic mean: bright areas weigh more, they're the ones that cover white text.
         double totalLight = 0;
         int totalCount = 0;
-        var lightSync = new object();
-
+        for (float y = top + 4; y < top + height * step; y += 8)
+            for (float x = left + 4; x < left + width * step; x += 8)
+            {
+                Look(x, y, (float)clarity, out float b, out float g, out float r);
+                double luma = (.0722 * b + .7152 * g + .2126 * r) / 255;
+                totalLight += luma * luma;
+                totalCount++;
+            }
+        double luminance = totalCount > 0 ? Math.Sqrt(totalLight / totalCount) : 0;
+        var tint = Tint?.Invoke(luminance) ?? default;
+        float cover = tint.A / 255f, clear = 1 - cover;
+        var (tintTop, tintBottom) = WheelTheme.GlassShades(tint, Gradient);
+        // Straight lines across the surface: a start, a step per row and a step per column.
+        float topB = tintTop.B * cover, topG = tintTop.G * cover, topR = tintTop.R * cover;
+        float alongRow = .7f / height, alongColumn = .3f / width;
+        float runB = (tintBottom.B - tintTop.B) * cover, runG = (tintBottom.G - tintTop.G) * cover, runR = (tintBottom.R - tintTop.R) * cover;
         // Rows are independent: they're computed on all cores but two, so the glass follows the palette while dragging.
         System.Threading.Tasks.Parallel.For(0, height, Workers,
-            () => (Sum: 0.0, Count: 0),
-            [MethodImpl(MethodImplOptions.AggressiveOptimization)] (row, _, local) =>
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)] (row) =>
             {
                 float py = top + row * step + (step - 1) * .5f;
-                bool sampleRow = (row & 3) == 0;
                 for (int column = 0; column < width; column++)
                 {
                     int i = row * width + column;
@@ -1024,35 +1254,17 @@ internal sealed class OverlayGlass : FrameworkElement
                         continue;
                     }
                     float normalX = shape.NormalX[i], normalY = shape.NormalY[i], drop = shape.Drop[i];
-                    float localClarity = shape.Clarity[i], light = shape.Light[i];
+                    float localClarity = (float)clarity, light = shape.Light[i];
                     float bend = -maxBend * drop;
                     float px = left + column * step + (step - 1) * .5f;
                     float blue = 0f, green = 0f, red = 0f;
-                    float uniformity = 0;
                     if (drop > spectralThreshold)
                     {
                         float spread = maxBend * drop * dispersion * .5f;
-                        float firstB = 0, firstG = 0, firstR = 0;
                         for (int k = 0; k < samples.Length; k++)
                         {
                             float b = bend - spread * samples[k];
                             Look(px + normalX * b, py + normalY * b, localClarity, out float kb, out float kg, out float kr);
-                            // A flat field gives all wavelengths the same colour. Reuse
-                            // the existing samples to fade out the extra glint on texture.
-                            if (drop > .36f)
-                            {
-                                if (k == 0)
-                                {
-                                    firstB = kb; firstG = kg; firstR = kr;
-                                    uniformity = 1;
-                                }
-                                else if (k == samples.Length / 2 || k == samples.Length - 1)
-                                {
-                                    float delta = Math.Max(Math.Abs(kb - firstB),
-                                        Math.Max(Math.Abs(kg - firstG), Math.Abs(kr - firstR)));
-                                    uniformity = Math.Min(uniformity, 1 - delta / 25f);
-                                }
-                            }
                             int wIndex = k * 3;
                             blue += weight[wIndex] * kb;
                             green += weight[wIndex + 1] * kg;
@@ -1062,61 +1274,63 @@ internal sealed class OverlayGlass : FrameworkElement
                     else
                         Look(px + normalX * bend, py + normalY * bend, localClarity, out blue, out green, out red);
 
-                    // Signed reflection: a narrow bright lip and a dark inner trough.
-                    if (light != 0)
-                    {
-                        if (light > 0)
-                            light = Math.Min(1, light * (1 + tilt * normalX));
-                        float gain = 1 - Math.Abs(light);
-                        float highlight = 255 * Math.Max(light, 0);
-                        blue = blue * gain + highlight;
-                        green = green * gain + highlight;
-                        red = red * gain + highlight;
-                    }
-                    if (uniformity > 0)
-                    {
-                        // Dispersion of the reflected light on the lip only. The two
-                        // complementary glints move with the angle of the surface.
-                        float along = normalY * (column / (float)width - .5f - tilt * .55f)
-                            - normalX * (row / (float)height - .5f - verticalTilt * .55f);
-                        float arc = Math.Min(1, along * along * 5);
-                        float offset = drop - .60f + .07f * along;
-                        float power = prism * uniformity * (.14f + .43f * arc) * Math.Min(1, (drop - .36f) * 16);
-                        static float Band(float x) => Math.Max(0, 1 - x * x * 64);
-                        float warm = power * Band(offset + .085f);
-                        float cool = power * Band(offset - .065f);
-                        red += (255 - red) * warm + (86 - red) * cool;
-                        green += (192 - green) * warm + (202 - green) * cool;
-                        blue += (72 - blue) * warm + (255 - blue) * cool;
-                    }
+                    float at = row * alongRow + column * alongColumn;
+                    float tintB = topB + runB * at, tintG = topG + runG * at, tintR = topR + runR * at;
                     float gray = (blue + green + red) * (1f / 3f);
+                    blue = (gray + (blue - gray) * saturationBoost) * clear + tintB;
+                    green = (gray + (green - gray) * saturationBoost) * clear + tintG;
+                    red = (gray + (red - gray) * saturationBoost) * clear + tintR;
+                    // Light adds to what's behind instead of whitening it, so the edge keeps the backdrop's hue.
+                    float highlight = light * 255 * (1 + .4f * tilt * normalX);
                     int index = i * 4;
-                    glass[index] = (byte)Math.Clamp(gray + (blue - gray) * saturationBoost, 0f, 255f);
-                    glass[index + 1] = (byte)Math.Clamp(gray + (green - gray) * saturationBoost, 0f, 255f);
-                    glass[index + 2] = (byte)Math.Clamp(gray + (red - gray) * saturationBoost, 0f, 255f);
-                    if (drop == 0f && sampleRow && (column & 3) == 0)
-                    {
-                        // quadratic mean: bright areas weigh more, they're the ones that cover white text
-                        double luma = (.0722 * glass[index] + .7152 * glass[index + 1] + .2126 * glass[index + 2]) * (1.0 / 255.0);
-                        local.Sum += luma * luma;
-                        local.Count++;
-                    }
+                    glass[index] = (byte)Math.Clamp(blue + highlight, 0f, 255f);
+                    glass[index + 1] = (byte)Math.Clamp(green + highlight, 0f, 255f);
+                    glass[index + 2] = (byte)Math.Clamp(red + highlight, 0f, 255f);
                     glass[index + 3] = alpha;
                 }
-                return local;
-            },
-            local =>
+            });
+        if (surface.Buttons is { } buttons)
+            foreach (var button in buttons)
+                RefractButton(button);
+        return new GlassImage(glass, width, height, luminance);
+
+        // Glass on glass: the button bends the same scene with its own lens and carries its own edge light.
+        void RefractButton(Inset button)
+        {
+            int x0 = (int)Math.Round(button.Bounds.X * density), y0 = (int)Math.Round(button.Bounds.Y * density);
+            int w = (int)Math.Round(button.Bounds.Width * density), h = (int)Math.Round(button.Bounds.Height * density);
+            if (w < 4 || h < 4)
+                return;
+            var (buttonBevel, buttonBend) = Lens(w, h, density);
+            float look = (float)clarity, reach = (float)(buttonBend * step);
+            var form = ShapeFor(w, h, Math.Min(button.Radius * density, Math.Min(w, h) / 2.0), buttonBevel, density);
+            int fromX = Math.Max(0, Math.Max(x0, (int)Math.Ceiling(button.Clip.Left * density))), toX = Math.Min(width, Math.Min(x0 + w, (int)(button.Clip.Right * density)));
+            int fromY = Math.Max(0, Math.Max(y0, (int)Math.Ceiling(button.Clip.Top * density))), toY = Math.Min(height, Math.Min(y0 + h, (int)(button.Clip.Bottom * density)));
+            if (toX <= fromX || toY <= fromY)
+                return;
+            System.Threading.Tasks.Parallel.For(fromY, toY, Workers, [MethodImpl(MethodImplOptions.AggressiveOptimization)] (row) =>
             {
-                if (local.Count == 0)
-                    return;
-                lock (lightSync)
+                float py = top + row * step + (step - 1) * .5f;
+                for (int column = fromX; column < toX; column++)
                 {
-                    totalLight += local.Sum;
-                    totalCount += local.Count;
+                    int i = (row - y0) * w + column - x0;
+                    float mix = form.Alpha[i] / 255f;
+                    if (mix == 0)
+                        continue;
+                    float bend = -reach * form.Drop[i];
+                    Look(left + column * step + (step - 1) * .5f + form.NormalX[i] * bend, py + form.NormalY[i] * bend, look,
+                        out float blue, out float green, out float red);
+                    float gray = (blue + green + red) * (1f / 3f), highlight = form.Light[i] * 255 * button.Strength;
+                    float at = row * alongRow + column * alongColumn;
+                    float tintB = topB + runB * at, tintG = topG + runG * at, tintR = topR + runR * at;
+                    int index = (row * width + column) * 4;
+                    glass[index] = Over(glass[index], (gray + (blue - gray) * saturationBoost) * clear + tintB + highlight, mix);
+                    glass[index + 1] = Over(glass[index + 1], (gray + (green - gray) * saturationBoost) * clear + tintG + highlight, mix);
+                    glass[index + 2] = Over(glass[index + 2], (gray + (red - gray) * saturationBoost) * clear + tintR + highlight, mix);
                 }
             });
+        }
 
-        double luminance = totalCount > 0 ? Math.Sqrt(totalLight / totalCount) : 0;
-        return new GlassImage(glass, width, height, luminance);
+        static byte Over(byte under, float value, float mix) => (byte)Math.Clamp(under + (value - under) * mix, 0f, 255f);
     }
 }

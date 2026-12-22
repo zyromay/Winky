@@ -25,9 +25,10 @@ public partial class Overlay : Window
 {
     private const double WheelDisplayWidth = 536;
     private const double WheelWithPanelWidth = 420;
-    private const double PaletteWidth = 218;
-    private const double PaletteRadius = 19;
-    private const double PanelRadius = 21;
+    private const double PaletteWidth = 218; // the same whatever the corners
+    private double PaletteRadius => 19 * cornerScale;
+    private double PanelRadius => 21 * cornerScale;
+    private double cornerScale = 1, glassTint = .5, shadowDepth = .5;
     private const double CompactPanelScale = .78;
     private const double PopoverGap = 12;
     private const double Center = 310;
@@ -43,6 +44,7 @@ public partial class Overlay : Window
     private Point? draggedPalettePosition;
     private Vector paletteDragOffset;
     private List<Button> Buttons => compact ? paletteButtons : wheelButtons;
+    internal static IReadOnlyList<(string Label, string Icon)> ToolList => tools; // also drawn in the Settings preview
     private static readonly (string Label, string Icon)[] tools =
     {
         ("Compress", "M 3,9 V 3 H 9 M 15,3 H 21 V 9 M 21,15 V 21 H 15 M 9,21 H 3 V 15 M 4,4 L 10,10 M 7,10 H 10 V 7 M 20,20 L 14,14 M 14,17 V 14 H 17"),
@@ -189,8 +191,19 @@ public partial class Overlay : Window
         PaletteSize = theme.PaletteSize is >= .8 and <= 2 ? theme.PaletteSize : 0;
         if (IsVisible)
             ApplyPaletteSize(Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle));
-        // The glass is always on (no option); only Windows high contrast turns it off.
-        glassEnabled = !highContrast;
+        // Off with the Glass slider at zero, and always in Windows high contrast.
+        glassEnabled = theme.HasGlass && !highContrast;
+        cornerScale = WheelTheme.CornerScale(theme.Corners);
+        glassTint = theme.Tint;
+        shadowDepth = Math.Clamp(theme.Shadow, 0, 1);
+        PaletteFace.CornerRadius = new CornerRadius(PaletteRadius);
+        Resources["InnerCorners"] = new CornerRadius(10 * cornerScale); // drop row and tools follow the palette's own corners
+        Resources["ButtonCorners"] = new CornerRadius(ButtonRadius);
+        ToolPanel.CornerRadius = new CornerRadius(PanelRadius);
+        JobCard.CornerRadius = ResultCard.CornerRadius = HintCard.CornerRadius = new CornerRadius(StatusRadius);
+        UpdateNoteBody.CornerRadius = new CornerRadius(13 * cornerScale);
+        if (!glassEnabled)
+            GlassScene.SetDesktop(null);
         // The layered window passes mouse input through pixels with zero alpha.
         Background = compact ? Brushes.Transparent
             : FrozenBrush(Color.FromArgb(glassEnabled ? (byte)45 : (byte)198, 18, 20, 24));
@@ -207,17 +220,20 @@ public partial class Overlay : Window
         bool light = ink == Colors.Black;
         glassBackground = background;
         GlassScene.SetStrength(theme.GlassStrength);
-        GlassScene.SetPrism(theme.PrismStrength);
-        var edge = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-        // Two opposing reflections fade out on the straight sides of the lens.
-        edge.GradientStops.Add(new GradientStop(WithAlpha(Colors.White, 245), 0));
-        edge.GradientStops.Add(new GradientStop(WithAlpha(Colors.White, 108), .18));
-        edge.GradientStops.Add(new GradientStop(WithAlpha(Colors.White, 24), .43));
-        edge.GradientStops.Add(new GradientStop(WithAlpha(ink, 32), .61));
-        edge.GradientStops.Add(new GradientStop(WithAlpha(Tone(Colors.White, accent, .35), 110), .85));
-        edge.GradientStops.Add(new GradientStop(WithAlpha(Tone(Colors.White, accent, .45), 222), 1));
-        edge.Freeze();
-        Resources["GlassEdge"] = glassEnabled ? edge : Resources["WheelBorder"];
+        GlassScene.Edge = Math.Clamp(theme.EdgeLight, 0, 1);
+        double strength = theme.GlassStrength, tint = theme.Tint;
+        GlassScene.Tint = light => WheelTheme.GlassTint(background, strength, light, tint);
+        GlassScene.Shadow = shadowDepth;
+        double gradient = GlassScene.Gradient = Math.Clamp(theme.Gradient, 0, 1);
+        solidSurface = WheelTheme.Sweep(WheelTheme.Shades(background, gradient));
+        GlassScene.Retint();
+        // The glass draws its own edge light and shadow (OverlayGlass). A WPF shadow on a see-through card
+        // would come from its text, and soften it.
+        PaletteFace.Effect = ToolPanel.Effect = PanelShadow();
+
+        UpdateNoteBody.Effect = glassEnabled || shadowDepth == 0 ? null
+            : new DropShadowEffect { BlurRadius = 26, ShadowDepth = 7, Direction = 270, Opacity = .9 * shadowDepth };
+        Resources["GlassEdge"] = glassEnabled ? Brushes.Transparent : Resources["WheelBorder"];
         // The drop target shares the refracted desktop behind the palette.
         // Keep a thin highlight here instead of stacking opaque hover and drop fills.
         Resources["SourceSurface"] = FrozenBrush(glassEnabled ? WithAlpha(ink, 24)
@@ -227,9 +243,21 @@ public partial class Overlay : Window
         drop.Freeze();
         Resources["DropGlass"] = glassEnabled ? drop : Resources["SourceSurface"];
         Resources["DropEdge"] = FrozenBrush(WithAlpha(ink, glassEnabled ? (byte)45 : (byte)84));
-        Resources["PanelSurface"] = FrozenBrush(background);
+        Resources["PanelSurface"] = solidSurface;
         // Solid accent on the selected tool and chips, as in the website demo.
-        Resources["AccentSurface"] = FrozenBrush(accent);
+        var accentShades = WheelTheme.AccentShades(accent, gradient);
+        Resources["AccentSurface"] = WheelTheme.Sweep(accentShades);
+        // On buttons the accent lets a little glass through, and a brighter line on the top left catches the light.
+        Resources["AccentGlass"] = WheelTheme.Sweep(accentShades, glassEnabled ? (byte)214 : (byte)255);
+        if (glassEnabled)
+        {
+            var edge = new LinearGradientBrush(WithAlpha(ink, light ? (byte)62 : (byte)112), WithAlpha(ink, light ? (byte)46 : (byte)58), 45);
+            edge.GradientStops.Add(new GradientStop(WithAlpha(ink, 26), .5));
+            edge.Freeze();
+            Resources["ButtonEdge"] = edge;
+        }
+        else
+            Resources["ButtonEdge"] = Resources["WheelBorder"];
         // The Gloss icon follows the theme: the gradient comes from the accent color, the eyes from the background.
         Resources["GlossIcon"] = GlossIcon.Create(logoAccent, background);
         logoColors = (logoAccent, background);
@@ -237,7 +265,10 @@ public partial class Overlay : Window
             logo.Source = GlossIcon.CreateWinking(logoAccent, background, logoWink); // keep the animated copy in the theme colors
         Resources["HubBackground"] = glassEnabled ? Resources["DropGlass"] : FrozenBrush(Tone(background, ink, 0.07));
         Resources["WheelEdge"] = FrozenBrush(glassEnabled ? WithAlpha(ink, 40) : Tone(background, Colors.Black, 0.30));
-        Resources["ChipBackground"] = FrozenBrush(glassEnabled ? WithAlpha(background, 225) : Tone(background, ink, 0.05));
+        double chip = light ? 70 : 20;
+        Resources["ChipBackground"] = glassEnabled
+            ? new LinearGradientBrush(WithAlpha(Colors.White, (byte)(chip * (1 + .6 * gradient))), WithAlpha(Colors.White, (byte)(chip * (1 - .45 * gradient))), 70)
+            : WheelTheme.Sweep(WheelTheme.Shades(Tone(background, ink, 0.05), gradient));
         sectorTintOpacity = WheelTheme.Ink(Tone(background, accent, 0.22)) == ink ? 0.22
             : WheelTheme.Ink(Tone(background, accent, 0.08)) == ink ? 0.08 : 0;
 
@@ -259,6 +290,10 @@ public partial class Overlay : Window
         UpdateGlass();
         AdaptTint();
     }
+
+    private DropShadowEffect? PanelShadow() =>
+        compact && !glassEnabled && shadowDepth > 0
+            ? new DropShadowEffect { BlurRadius = 20, ShadowDepth = 5, Direction = 270, Opacity = .6 * shadowDepth } : null;
 
     private static Color WithAlpha(Color color, byte alpha) => Color.FromArgb(alpha, color.R, color.G, color.B);
 
@@ -284,7 +319,7 @@ public partial class Overlay : Window
         // in the palette the panel is as tall as the palette: aligned edges and buttons always in the same place
         ToolPanel.VerticalAlignment = compact ? VerticalAlignment.Stretch : VerticalAlignment.Center;
         SyncPanelHeight();
-        ToolPanel.Effect = compact ? new DropShadowEffect { BlurRadius = 20, ShadowDepth = 5, Opacity = 0.3 } : null;
+        PaletteFace.Effect = ToolPanel.Effect = PanelShadow();
         WheelFace.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         PaletteFace.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
         HubArea.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Center;
@@ -296,16 +331,6 @@ public partial class Overlay : Window
         Hub.Visibility = compact ? Visibility.Hidden : Visibility.Visible;
         HubTitle.Visibility = HubHint.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         PreviewCaption.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-        if (compact)
-        {
-            OpenOutputButton.Padding = new Thickness(12, 7, 12, 7);
-            SaveCopiedButton.Padding = OpenOutputButton.Padding;
-        }
-        else
-        {
-            OpenOutputButton.ClearValue(Control.PaddingProperty);
-            SaveCopiedButton.ClearValue(Control.PaddingProperty);
-        }
         UpdateInputActions();
         UpdateLayoutForPanel();
         RefreshToolHighlight();
@@ -346,11 +371,11 @@ public partial class Overlay : Window
         if (!glassEnabled || !IsVisible || !Backdrop.IsArrangeValid || !GlassScene.IsArrangeValid)
             return;
 
-        var picker = compact ? GlassSurface(PaletteFace, PaletteRadius) : GlassSurface(WheelGlass, double.PositiveInfinity);
-        var panel = GlassSurface(ToolPanel, PanelRadius);
-        var status = GlassSurface(StatusCard, StatusRadius);
+        var picker = compact ? GlassSurface(PaletteFace, PaletteRadius, 0) : GlassSurface(WheelGlass, double.PositiveInfinity, 0);
+        var panel = GlassSurface(ToolPanel, PanelRadius, 1);
+        var status = GlassSurface(StatusCard, StatusRadius, 2);
         GlassScene.SetCoach(CoachLayer.Children.Count > 0 && CoachLayer.Children[0] is Border coach
-            ? GlassSurface(coach, coach.CornerRadius.TopLeft) : default);
+            ? GlassSurface(coach, coach.CornerRadius.TopLeft, 4) : default);
         // Use the cached scene immediately. Live screen updates continue independently.
         if (paletteDragging && GlassScene.Move(picker, panel, status, out bool needsFollow))
         {
@@ -360,14 +385,92 @@ public partial class Overlay : Window
         }
         GlassScene.Update(picker, panel, status);
 
-        OverlayGlass.Surface GlassSurface(FrameworkElement element, double radius)
+        OverlayGlass.Surface GlassSurface(FrameworkElement element, double radius, int slot)
         {
             if (!element.IsVisible || !element.IsArrangeValid || element.ActualWidth <= 0 || element.ActualHeight <= 0)
                 return new OverlayGlass.Surface(Rect.Empty, 0);
             var bounds = element.TransformToAncestor(Backdrop).TransformBounds(new Rect(element.RenderSize));
             double actualRadius = Math.Min(radius * bounds.Width / element.ActualWidth, Math.Min(bounds.Width, bounds.Height) / 2);
-            return new OverlayGlass.Surface(bounds, actualRadius);
+            return new OverlayGlass.Surface(bounds, actualRadius) { Buttons = GlassButtons(element, bounds.Width / element.ActualWidth, slot) };
         }
+    }
+
+    private double ButtonRadius => 9 * cornerScale;
+    private readonly OverlayGlass.Inset[]?[] glassButtons = new OverlayGlass.Inset[]?[5];
+
+    // The glass buttons on a surface, where they rest: a press shrinks them around the center, which doesn't move.
+    // Returns the previous array when nothing changed, so the glass isn't computed again.
+    private OverlayGlass.Inset[]? GlassButtons(FrameworkElement surface, double scale, int slot)
+    {
+        if (paletteDragging && glassButtons[slot] is { } resting)
+            return resting;
+        var found = new List<OverlayGlass.Inset>();
+        var whole = new Rect(0, 0, surface.ActualWidth * scale, surface.ActualHeight * scale);
+        foreach (var child in OverlayGlass.LiveButtons)
+        {
+            if (!child.IsVisible || child.ActualWidth <= 0 || !surface.IsAncestorOf(child))
+                continue;
+            var bounds = Place(child);
+            var area = whole;
+            for (DependencyObject? above = VisualTreeHelper.GetParent(child); above is not null && above != surface; above = VisualTreeHelper.GetParent(above))
+                if (above is ScrollContentPresenter list)
+                    area.Intersect(Place(list));
+            if (!area.IsEmpty && bounds.IntersectsWith(area))
+                found.Add(new OverlayGlass.Inset(bounds, (child is Border border ? border.CornerRadius.TopLeft : ButtonRadius) * scale, area, child.IsEnabled ? 1 : .4f));
+        }
+        // Larger first: a button inside a field is drawn over it. The rest only keeps the order steady.
+        found.Sort((a, b) =>
+        {
+            int order = (b.Bounds.Width * b.Bounds.Height).CompareTo(a.Bounds.Width * a.Bounds.Height);
+            if (order == 0) order = a.Bounds.Y.CompareTo(b.Bounds.Y);
+            return order != 0 ? order : a.Bounds.X.CompareTo(b.Bounds.X);
+        });
+        if (glassButtons[slot] is not { } known || !known.AsSpan().SequenceEqual(found.ToArray()))
+            glassButtons[slot] = found.ToArray();
+        return glassButtons[slot];
+
+        Rect Place(FrameworkElement child)
+        {
+            var center = child.TransformToAncestor(surface).Transform(new Point(child.ActualWidth / 2, child.ActualHeight / 2));
+            return new Rect((center.X - child.ActualWidth / 2) * scale, (center.Y - child.ActualHeight / 2) * scale, child.ActualWidth * scale, child.ActualHeight * scale);
+        }
+    }
+
+    // The highlight behind the tools glides to the row under the pointer; over a row that's off it fades away.
+    private Button? hoveredTool;
+
+    private void GlideToolHover(object sender, MouseEventArgs e)
+    {
+        double y = e.GetPosition(PaletteTools).Y;
+        MoveToolHover(paletteButtons.Find(button =>
+        {
+            double top = button.TranslatePoint(new Point(), PaletteTools).Y;
+            return y >= top && y < top + button.ActualHeight;
+        }));
+    }
+
+    private void HideToolHover(object sender, MouseEventArgs e) => MoveToolHover(null);
+
+    private void MoveToolHover(Button? button)
+    {
+        if (button is { IsEnabled: false })
+            button = null;
+        if (button == hoveredTool)
+            return;
+        bool appearing = hoveredTool is null;
+        hoveredTool = button;
+        if (button is not null)
+        {
+            ToolHover.Height = Math.Max(0, button.ActualHeight - 2);
+            double from = ToolHoverShift.Y, to = button.TranslatePoint(new Point(), PaletteTools).Y + 1;
+            ToolHoverShift.Y = to;
+            ToolHoverShift.BeginAnimation(TranslateTransform.YProperty, Animated && !appearing
+                ? new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(170)) { EasingFunction = SoftEase, FillBehavior = FillBehavior.Stop } : null);
+        }
+        double shown = ToolHover.Opacity, target = button is null ? 0 : 1;
+        ToolHover.Opacity = target;
+        ToolHover.BeginAnimation(OpacityProperty, Animated
+            ? new DoubleAnimation(shown, target, TimeSpan.FromMilliseconds(button is null ? 180 : 110)) { FillBehavior = FillBehavior.Stop } : null);
     }
 
     // Refresh small patches at display cadence during motion. Full-screen fallback
@@ -378,7 +481,7 @@ public partial class Overlay : Window
     // Follow re-refracts it at the new spot from the scene already there), and captures keep refreshing the
     // scene around the palette as fast as they can (~60 a second), so a video underneath keeps playing in it.
     // The wider margin while dragging covers where the palette is going before the next capture lands.
-    private const int GlassPatchMargin = 48, GlassDragMargin = 96;
+    private const int GlassPatchMargin = 64, GlassDragMargin = 96;
     private static readonly TimeSpan GlassIdleInterval = TimeSpan.FromMilliseconds(32),
         GlassQuietInterval = TimeSpan.FromMilliseconds(125), GlassDragInterval = TimeSpan.FromMilliseconds(15);
     private int glassQuietCount;
@@ -405,6 +508,10 @@ public partial class Overlay : Window
             await RefreshWholeGlass(handle, screen);
             return;
         }
+        // Somewhere else on the screen: always new, even if it looks the same as the last spot (two blank pages).
+        if (patch != glassPatch)
+            glassFingerprint = 0;
+        glassPatch = patch;
         var bounds = new System.Drawing.Rectangle(screen.X + patch.X, screen.Y + patch.Y, patch.Width, patch.Height);
         OverlayGlass.RawCapture? shot;
         glassCapturing = true;
@@ -449,6 +556,52 @@ public partial class Overlay : Window
         finally
         {
             glassPatching = false;
+        }
+    }
+
+    private Int32Rect glassPatch;
+    private bool glassSweeping;
+    private long glassSwept;
+
+    // Patches only keep the surroundings of the glass fresh; the rest of the scene dates back to the opening.
+    // Refresh all of it as the pointer reaches the palette and every now and then while it is dragged, or it
+    // would show for a moment what used to be at the spot it moves to.
+    private async void SweepGlass()
+    {
+        if (glassSweeping || !glassEnabled || !IsVisible || !paletteDragging && Environment.TickCount64 - glassSwept < 500)
+            return;
+        glassSweeping = true;
+        try
+        {
+            do
+            {
+                while (glassCapturing) // one capture at a time: the end of one shows the window to captures again
+                    await System.Threading.Tasks.Task.Delay(3);
+                if (!IsVisible || !glassEnabled || GlassScene.PatchArea(0) is null)
+                    return;
+                var handle = new WindowInteropHelper(this).Handle;
+                OverlayGlass.RawCapture? shot;
+                glassCapturing = true;
+                try
+                {
+                    shot = await OverlayGlass.CaptureBehindRawAsync(handle, Forms.Screen.FromHandle(handle).Bounds, () => paletteDragging);
+                }
+                finally
+                {
+                    glassCapturing = false;
+                }
+                if (shot is null)
+                    return;
+                await GlassScene.SweepAsync(shot);
+                glassSwept = Environment.TickCount64;
+                if (paletteDragging)
+                    await System.Threading.Tasks.Task.Delay(300);
+            }
+            while (paletteDragging);
+        }
+        finally
+        {
+            glassSweeping = false;
         }
     }
 
@@ -513,7 +666,7 @@ public partial class Overlay : Window
     private Color glassBackground;
 
     // The job card and the result card take turns under the palette: the glass follows whichever is showing.
-    private const double StatusRadius = 12;
+    private double StatusRadius => 12 * cornerScale;
     private Border StatusCard => JobCard.IsVisible ? JobCard : ResultCard.IsVisible ? ResultCard : HintCard;
 
     private void AdaptTint()
@@ -526,10 +679,14 @@ public partial class Overlay : Window
         Adapt(UpdateNoteBody, GlassScene.BubbleLight);
         if (CoachLayer.Children.Count > 0 && CoachLayer.Children[0] is Border coach)
             Adapt(coach, GlassScene.CoachLight);
-        UpdateNoteArrow.Fill = UpdateNoteBody.Background;
+        // The arrow sits outside the bubble's glass: same tint, a bit more solid.
+        var arrow = WheelTheme.GlassTint(glassBackground, GlassScene.Strength, glassEnabled ? GlassScene.BubbleLight : null, glassTint);
+        arrow.A = Math.Max(arrow.A, (byte)150);
+        if (UpdateNoteArrow.Fill is not SolidColorBrush arrowFill || arrowFill.Color != arrow)
+            UpdateNoteArrow.Fill = new SolidColorBrush(arrow);
         if (!compact)
         {
-            var color = glassEnabled ? WheelTheme.GlassTint(glassBackground, GlassScene.Strength, GlassScene.PickerLight)
+            var color = glassEnabled ? WheelTheme.GlassTint(glassBackground, GlassScene.Strength, GlassScene.PickerLight, glassTint)
                 : Tone(glassBackground, Colors.Black, .30);
             if (WheelGlass.Fill is not SolidColorBrush existing || existing.Color != color)
                 WheelGlass.Fill = new SolidColorBrush(color);
@@ -537,12 +694,14 @@ public partial class Overlay : Window
 
         void Adapt(Border surface, double? behind)
         {
-            var color = WheelTheme.GlassTint(glassBackground, GlassScene.Strength, glassEnabled ? behind : null);
-            if (surface.Background is not SolidColorBrush existing || existing.Color != color)
-                surface.Background = new SolidColorBrush(color);
+            // With glass behind, the tint is already mixed into it; solid until the first glass arrives.
+            var fill = glassEnabled && behind is not null ? Brushes.Transparent : solidSurface;
+            if (surface.Background != fill)
+                surface.Background = fill;
         }
     }
 
+    private Brush solidSurface = Brushes.Transparent;
     private bool panelOnLeft;
 
     private const double StatusReserve = 112;
@@ -606,6 +765,7 @@ public partial class Overlay : Window
         paletteDragOffset = Mouse.GetPosition(Backdrop) - ToolPicker.TranslatePoint(new Point(), Backdrop);
         paletteDragging = true;
         glassRefresh.Interval = GlassDragInterval;
+        SweepGlass();
         PrepareWinkLogo(); // ready before the release, so the first wink starts on a smooth frame
     }
 
@@ -694,7 +854,7 @@ public partial class Overlay : Window
     // right before rendering, so it stays aligned with the palette without piling up work.
     private bool glassQueued, paletteDragging;
 
-    private void RequestGlass()
+    internal void RequestGlass()
     {
         if (glassQueued)
             return;
@@ -863,7 +1023,8 @@ public partial class Overlay : Window
         // glass behind the bubble, like the palette (final place, without the opening scale)
         if (glassEnabled)
             GlassScene.SetBubble(new OverlayGlass.Surface(
-                UpdateLayer.TransformToAncestor(Backdrop).TransformBounds(new Rect(left, top, width, height)), 13 * AppliedPaletteScale));
+                UpdateLayer.TransformToAncestor(Backdrop).TransformBounds(new Rect(left, top, width, height)), 13 * cornerScale * AppliedPaletteScale)
+                { Buttons = GlassButtons(UpdateNoteBody, UpdateNoteBody.ActualWidth > 0 ? width / UpdateNoteBody.ActualWidth : 1, 3) });
     }
 
     // The popup closes by itself after a few seconds (not while checking, and not while the pointer is on it).
@@ -979,7 +1140,7 @@ public partial class Overlay : Window
         if (hit?.Link is string link) SetDownloadLink(link);
         else if (hit?.File is string file) AddFiles(new[] { file });
         else if (hit?.Bitmap is BitmapSource image) ImportPointerImage(image);
-        else if (CoachLayer.Children.Count == 0) Say("No link, file or image found. Press F8 to select an area.");
+        else if (CoachLayer.Children.Count == 0) Say($"No link, file or image found. Press {(appliedTheme ?? WheelTheme.Default).EffectiveScreenshot} to select an area.");
     }
 
     private void ImportPointerImage(BitmapSource image)
@@ -1017,6 +1178,7 @@ public partial class Overlay : Window
         }
         ToolPicker.SizeChanged += (_, _) => SyncPanelHeight();
         GlassScene.Refracted += AdaptTint;
+        PaletteFace.MouseEnter += (_, _) => SweepGlass();
         LayoutUpdated += (_, _) =>
         {
             if (paletteDragging && glassQueued) return;
@@ -1311,7 +1473,8 @@ public partial class Overlay : Window
         if (isPalette)
         {
             var row = new DockPanel();
-            icon.Margin = new Thickness(0, 0, 10, 0);
+            // Logo, file and tool icons start 10 from the left edge, like the X and the bins end 10 from the right.
+            icon.Margin = new Thickness(0, 0, 11, 0);
             row.Children.Add(icon);
             row.Children.Add(label);
             var nudge = new TranslateTransform();
@@ -1483,7 +1646,9 @@ public partial class Overlay : Window
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.F8 && appliedTheme?.PointerImage == true && Keyboard.Modifiers == ModifierKeys.None)
+        // F10 and Alt combinations arrive as system keys.
+        if (!e.IsRepeat && OpeningShortcut.Capture(e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers, false)
+            .SameBinding((appliedTheme ?? WheelTheme.Default).EffectiveScreenshot))
         {
             BeginAreaSelection();
             e.Handled = true;
@@ -1844,15 +2009,15 @@ public partial class Overlay : Window
             check.Unchecked += (_, _) => ChangePreviewCheck(check, file);
             previewChecks.Add(file, check);
 
-            // same column as the round "Add files" icon above: circle at 10, name at 45
-            var thumbnail = new Grid { Width = 32, Height = 32, Margin = new Thickness(0, 0, 3, 0) };
+            // same columns as the drop row above
+            var thumbnail = new Grid { Width = 32, Height = 32, Margin = new Thickness(0, 0, 10, 0) };
             thumbnail.Children.Add(PreviewArtwork(file));
             DockPanel.SetDock(thumbnail, Dock.Left);
             DockPanel.SetDock(check, Dock.Right);
             // one bin per row: removes just this file from the list (the bin above still clears them all)
             var bin = new Button
             {
-                Style = (Style)FindResource("PaletteCommand"), Width = 24, Height = 24, Padding = new Thickness(0), Margin = new Thickness(2, 0, 2, 0),
+                Style = (Style)FindResource("PaletteCommand"), Width = 24, Height = 24, Padding = new Thickness(0), Margin = new Thickness(2, 0, 0, 0),
                 HorizontalContentAlignment = HorizontalAlignment.Center, ToolTip = "Remove from the list",
                 Content = new System.Windows.Shapes.Path
                 {
@@ -1880,8 +2045,9 @@ public partial class Overlay : Window
             var tile = new Border
             {
                 Padding = new Thickness(10, 4, 4, 4), Margin = new Thickness(0, 0, 0, 4),
-                CornerRadius = new CornerRadius(10), Child = row
+                Child = row
             };
+            tile.SetResourceReference(Border.CornerRadiusProperty, "InnerCorners");
             tile.SetResourceReference(Border.BackgroundProperty, "SourceSurface");
             MediaTiles.Children.Add(tile);
         }
@@ -1972,7 +2138,7 @@ public partial class Overlay : Window
                 return artwork;
             }
             catch (Exception error) when (error is IOException or NotSupportedException or ArgumentException or
-                COMException or UnauthorizedAccessException or ConversionException or System.Xml.XmlException) { }
+                FileFormatException or OverflowException or COMException or UnauthorizedAccessException or ConversionException or System.Xml.XmlException) { }
         }
         var icon = new System.Windows.Shapes.Path
         {
@@ -3112,7 +3278,7 @@ public partial class Overlay : Window
                 int saved = (int)Math.Round(100 * (1 - (double)result.After / result.Before));
                 summary += $" · {Converter.FormatBytes(result.Before)} → {Converter.FormatBytes(result.After)}";
                 if (saved > 0)
-                    summary += $" (-{saved}%)";
+                    summary += $" (−{saved}%)";
             }
             return (result.Output, summary);
         }, cancellation);
@@ -3222,7 +3388,7 @@ public partial class Overlay : Window
             Hint.Text = "This photo is too large to upscale.";
         }
         if (!upscaleModelPicked && Selected<string>(FactorChoices) is string factorTag
-            && Upscaler.EstimateSeconds(size, int.Parse(factorTag), UpscaleModel.Detailed) > DetailedBudgetSeconds)
+            && UpscaleSeconds(size, int.Parse(factorTag), UpscaleModel.Detailed) > DetailedBudgetSeconds)
         {
             ((RadioButton)ModelChoices.Children[0]).IsChecked = true;
         }
@@ -3253,7 +3419,7 @@ public partial class Overlay : Window
         // The chosen model opens now, while the destination is picked.
         if (!converting)
             WarmUpUpscale(upscaleModel);
-        int seconds = Upscaler.EstimateSeconds(size, factor, upscaleModel);
+        int seconds = UpscaleSeconds(size, factor, upscaleModel);
         string time = seconds < 60 ? $"About {Math.Max(1, seconds)} s" : $"About {(int)Math.Round(seconds / 60.0)} min";
         // Same order as Remove background: type · size → result · time.
         string kind = currentFile is string file ? Converter.KindOf(file).ToUpperInvariant() + " · " : "";
@@ -3282,6 +3448,8 @@ public partial class Overlay : Window
         Buttons[UpscaleTool].Focus();
         string busy = $"Upscaling ×{factor} · {(model == UpscaleModel.Fast ? "Fast" : "Detailed")}";
         var cancellation = new CancellationTokenSource();
+        string pace = UpscalePaceKey(model);
+        int builtIn = sourceSize is PixelSize known ? Upscaler.EstimateSeconds(known, factor, model) : 0;
         RunJob(copy, busy, async () =>
         {
             var progress = new Progress<double>(share =>
@@ -3292,9 +3460,10 @@ public partial class Overlay : Window
             });
             var timer = System.Diagnostics.Stopwatch.StartNew();
             var result = await Upscaler.UpscaleAsync(source, factor, target, destination, model, progress, cancellation.Token);
+            JobPace.Learn(pace, builtIn, timer.Elapsed.TotalSeconds);
             return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {result.Size.Width} × {result.Size.Height} px · " +
                 $"{FormatDuration(timer.Elapsed.TotalSeconds)}{DeviceNote(result.OnGpu, Upscaler.PreferCpu)}");
-        }, cancellation, sourceSize is PixelSize measured ? Upscaler.EstimateSeconds(measured, factor, model) : null);
+        }, cancellation, builtIn > 0 ? JobPace.Seconds(pace, builtIn) : null);
     }
 
     // ---- Remove background ----
@@ -3368,7 +3537,7 @@ public partial class Overlay : Window
         if (currentFile is not string file)
             return;
         string kind = Converter.KindOf(file);
-        int seconds = BackgroundRemover.EstimateSeconds(size);
+        int seconds = JobPace.Seconds(BackgroundPaceKey, BackgroundRemover.EstimateSeconds(size));
         // The model starts right away, while options and destination are chosen: little is left after the click.
         if (BackgroundRemover.Fits(size))
             WarmUpBackground(file);
@@ -3405,6 +3574,8 @@ public partial class Overlay : Window
         ClosePanel(keepWarmup: true);
         Buttons[BackgroundTool].Focus();
         var cancellation = new CancellationTokenSource();
+        string pace = BackgroundPaceKey;
+        int builtIn = sourceSize is PixelSize known ? BackgroundRemover.EstimateSeconds(known) : 0;
         RunJob(copy, "Removing background…", async () =>
         {
             var progress = new Progress<string>(step =>
@@ -3414,12 +3585,21 @@ public partial class Overlay : Window
             });
             var timer = System.Diagnostics.Stopwatch.StartNew();
             var result = await BackgroundRemover.RemoveAsync(source, crop, destination, progress, cancellation.Token);
+            JobPace.Learn(pace, builtIn, timer.Elapsed.TotalSeconds);
             lastPhotoshopTransfer = PhotoshopTransfer.FromCutout(source, sourceTime, result);
             (Application.Current as App)?.PhotoshopBridge?.Offer(lastPhotoshopTransfer);
             return (result.Output, $"{System.IO.Path.GetFileName(result.Output)} · {result.Size.Width} × {result.Size.Height} px · " +
                 $"{FormatDuration(timer.Elapsed.TotalSeconds)}{DeviceNote(result.OnGpu, BackgroundRemover.PreferCpu)}");
-        }, cancellation, sourceSize is PixelSize measured ? Math.Max(1, BackgroundRemover.EstimateSeconds(measured)) : null, timedBar: true);
+        }, cancellation, builtIn > 0 ? JobPace.Seconds(pace, builtIn) : null, timedBar: true);
     }
+
+    private static string UpscalePaceKey(UpscaleModel model) =>
+        $"upscale-{model}-{(Upscaler.PreferCpu ? "cpu" : "gpu")}".ToLowerInvariant();
+
+    private static string BackgroundPaceKey => BackgroundRemover.PreferCpu ? "background-cpu" : "background-gpu";
+
+    private static int UpscaleSeconds(PixelSize size, int factor, UpscaleModel model) =>
+        JobPace.Seconds(UpscalePaceKey(model), Upscaler.EstimateSeconds(size, factor, model));
 
     private static string DeviceNote(bool onGpu, bool preferCpu) =>
         onGpu ? " · GPU" : preferCpu ? " · on the CPU" : " · GPU unavailable, used the CPU";
@@ -3728,6 +3908,7 @@ public partial class Overlay : Window
         updatingSize = true;
         OutputWidth.Text = size?.Width.ToString() ?? "";
         OutputHeight.Text = size?.Height.ToString() ?? "";
+        ShowPercent();
         updatingSize = false;
         UpdateSizeEstimate();
     }
@@ -3753,19 +3934,33 @@ public partial class Overlay : Window
         double ratio = changedIsWidth ? (double)original.Height / original.Width : (double)original.Width / original.Height;
         updatingSize = true;
         other.Text = Math.Max(1, (int)Math.Round(value * ratio)).ToString();
+        ShowPercent();
         updatingSize = false;
     }
 
-    private void ScaleSize(object sender, RoutedEventArgs e)
+    private void PercentChanged(object sender, TextChangedEventArgs e)
     {
-        if (sourceSize is not PixelSize original)
-        {
-            Hint.Text = "Original dimensions are unavailable. Enter a width and height.";
+        if (updatingSize || sourceSize is not PixelSize original || !int.TryParse(OutputPercent.Text, out int percent) || percent <= 0)
             return;
-        }
-        double factor = double.Parse((string)((Button)sender).Tag, System.Globalization.CultureInfo.InvariantCulture);
-        SetSizeFields(new PixelSize(Math.Max(1, (int)Math.Round(original.Width * factor)), Math.Max(1, (int)Math.Round(original.Height * factor))));
+        updatingSize = true;
+        OutputWidth.Text = Math.Max(1, (int)Math.Round(original.Width * percent / 100.0)).ToString();
+        OutputHeight.Text = Math.Max(1, (int)Math.Round(original.Height * percent / 100.0)).ToString();
+        updatingSize = false;
+        UpdateSizeEstimate();
     }
+
+    private void StepPercent(object sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.Up or Key.Down) || !int.TryParse(OutputPercent.Text, out int percent))
+            return;
+        OutputPercent.Text = Math.Clamp(percent + (e.Key == Key.Up ? 10 : -10), 10, 9999).ToString();
+        OutputPercent.SelectAll();
+        e.Handled = true;
+    }
+
+    // Call with updatingSize on: the field follows the pixels, it doesn't set them.
+    private void ShowPercent() => OutputPercent.Text = sourceSize is PixelSize original && int.TryParse(OutputWidth.Text, out int width)
+        ? Math.Max(1, (int)Math.Round(100.0 * width / original.Width)).ToString() : "";
 
     private void StartConversion(bool copy)
     {
@@ -4079,7 +4274,10 @@ public partial class Overlay : Window
             remaining = (elapsed - since) * (1 - done) / (done - from);
         else if (jobEstimate is double total && jobFraction is null)
         {
-            remaining = total - elapsed;
+            // Past the estimate there is nothing honest to count down: show the time spent instead.
+            remaining = elapsed < total + 2 ? total - elapsed : null;
+            if (remaining is null)
+                jobRemaining = null;
             // No real progress from the engine (Remove background): the bar follows the estimate, never reaching the end.
             if (jobTimedBar)
                 shown = Math.Min(0.92, elapsed / total);
@@ -4431,8 +4629,9 @@ public partial class Overlay : Window
             if (!image.IsDownloading && pendingImage == image)
                 ShowPhoto(image);
         }
+        // A damaged photo raises FileFormatException, which is not an IOException; InspectFiles then says "Can't read".
         catch (Exception error) when (error is IOException or NotSupportedException or ArgumentException
-            or System.Runtime.InteropServices.COMException)
+            or FileFormatException or OverflowException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
         {
             pendingImage = null;
         }

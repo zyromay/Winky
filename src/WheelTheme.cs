@@ -10,23 +10,28 @@ internal sealed record SavedStyle(string Name, string Background, string Accent)
 
 // UpscaleOnCpu: Upscaling uses the processor instead of the graphics card (chosen in Settings).
 // Styles: user-made styles, shown next to the presets.
-// (The old GlassEnabled field in existing theme.json files is ignored: the glass is always on.)
+// (The old GlassEnabled and PrismStrength fields in existing theme.json files are ignored.)
 internal sealed record WheelTheme(string Background, string Accent, OpeningShortcut? Shortcut = null, bool UpscaleOnCpu = false,
     SavedStyle[]? Styles = null, double GlassStrength = WheelTheme.DefaultGlass,
-    double PrismStrength = WheelTheme.DefaultPrism, bool ShareUsage = false,
+    bool ShareUsage = false,
     double PaletteSize = 0, bool? CutoutOnCpu = null, bool HideOnBlur = false,
     bool PointerImage = false, bool LargeText = false, bool Speak = false,
     int UsageNotice = 0, DateTimeOffset? UsageChosenAt = null,
-    int TermsVersion = 0, DateTimeOffset? TermsAcceptedAt = null)
+    int TermsVersion = 0, DateTimeOffset? TermsAcceptedAt = null, OpeningShortcut? Screenshot = null,
+    double Tint = .5, double EdgeLight = .5, double Shadow = .5, double Corners = .5,
+    double Gradient = .5)
 {
     // Notice 2: statistics on by default (legitimate interest, switch in the terms window and in Community).
     internal const int CurrentNotice = 2;
-    // Terms and privacy notice accepted in PrivacyGate; required to use the app. Raise it when the text changes.
-    internal const int CurrentTerms = 1;
+    // Terms and privacy notice accepted in PrivacyGate; required to use the app. The number only records which text was
+    // accepted: an update never asks again, a full run of the setup does (FreshInstall).
+    internal const int CurrentTerms = 2;
     internal bool ChoiceRecorded => UsageNotice == CurrentNotice && UsageChosenAt.HasValue;
-    internal bool MayShare => ChoiceRecorded && ShareUsage;
-    internal bool TermsAccepted => TermsVersion == CurrentTerms && TermsAcceptedAt.HasValue;
-    // What the statistics switch shows first: the earlier choice if there was one, otherwise on.
+    internal bool MayShare => TermsAccepted && ChoiceRecorded && ShareUsage;
+    internal bool TermsAccepted => TermsAcceptedAt.HasValue;
+    // Installed again from the full setup: the terms are shown once more, the statistics choice stays as suggestion.
+    internal WheelTheme FreshInstall() => this with { TermsAcceptedAt = null };
+    // Statistics after Accept: the earlier choice if there was one, otherwise on.
     internal bool SuggestedSharing => UsageChosenAt.HasValue ? ShareUsage : true;
     internal WheelTheme ChooseSharing(bool allow) => this with
     {
@@ -46,10 +51,13 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
     // Older themes stored a single device for both tools.
     internal bool EffectiveCutoutOnCpu => CutoutOnCpu ?? UpscaleOnCpu;
     internal const int MaxStyles = 8;
-    // Glass strength (0–1), "Glass effect" slider in Settings.
+    // "Glass" slider in Settings: 0 = no glass, .6 = frosted, 1 = clear.
+    internal bool HasGlass => GlassStrength > 0;
+    // Tint, EdgeLight, Shadow, Corners and Gradient: the other sliders, .5 = the look Winky ships with.
+
+    internal static double CornerScale(double corners) =>
+        corners <= .5 ? .3 + 1.4 * Math.Max(0, corners) : 1 + 1.4 * (Math.Min(1, corners) - .5);
     internal const double DefaultGlass = .6;
-    // Rainbow on the glass edge (0–1), "Prism" slider in Settings.
-    internal const double DefaultPrism = .5;
     internal static readonly WheelTheme Default = new("#190D26", "#C77BFF");
 
     // Ready-made themes in Settings: dark or light background and an accent that keeps text readable on top.
@@ -65,6 +73,7 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
         new("Cream", "#FCF2E6", "#B4542A"),
     };
     internal OpeningShortcut EffectiveShortcut => Shortcut is { IsValid: true } ? Shortcut : OpeningShortcut.Default;
+    internal OpeningShortcut EffectiveScreenshot => Screenshot is { IsPaletteKey: true } ? Screenshot : OpeningShortcut.DefaultScreenshot;
     private static string FilePath => AppPaths.LocalFile("theme.json");
 
     internal static bool TryColor(string? text, out Color color)
@@ -136,7 +145,58 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
         return 0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
     }
 
-    internal static Color GlassTint(Color background, double strength, double? backdropLight)
+    // Surfaces are never one flat color: a little lighter at the top left, a little deeper at the bottom right,
+    // so even pure black starts from a very dark gray. 0 = flat.
+    internal static (Color Top, Color Bottom) Shades(Color color, double amount)
+    {
+        amount = Math.Clamp(amount, 0, 1);
+        bool bright = Ink(color) == Colors.Black;
+        return (Blend(color, Colors.White, (bright ? .22 : .11) * amount), Blend(color, Colors.Black, (bright ? .06 : .22) * amount));
+    }
+
+    // Same for the accent, which also turns slightly in hue like the Winky icon.
+    internal static (Color Top, Color Bottom) AccentShades(Color accent, double amount)
+    {
+        amount = Math.Clamp(amount, 0, 1);
+        if (amount == 0)
+            return (accent, accent);
+        var (h, s, l) = GlossIcon.ToHsl(accent);
+        var ink = Ink(accent);
+        return (Readable(GlossIcon.FromHsl(h + 2 * amount, s, Math.Min(.97, l + .06 * amount))),
+            Readable(GlossIcon.FromHsl(h - 4 * amount, s, Math.Max(.05, l - .07 * amount))));
+
+        // The label has one color for the whole button: neither end may drift too close to it.
+        Color Readable(Color end)
+        {
+            for (int step = 0; step < 10; step++)
+            {
+                var candidate = Blend(end, accent, step / 10.0);
+                double level = Luminance(candidate);
+                if ((ink == Colors.Black ? (level + .05) / .05 : 1.05 / (level + .05)) >= 5.2)
+                    return candidate;
+            }
+            return accent;
+        }
+    }
+
+    // The tint covers only part of the glass, so its two ends are pulled further apart the thinner it is.
+    internal static (Color Top, Color Bottom) GlassShades(Color tint, double amount)
+    {
+        double reach = Math.Clamp(amount, 0, 1) / Math.Max(.25, tint.A / 255.0);
+        bool bright = Ink(Color.FromRgb(tint.R, tint.G, tint.B)) == Colors.Black;
+        return (Blend(tint, Colors.White, Math.Min(.5, .07 * reach)), Blend(tint, Colors.Black, Math.Min(.7, (bright ? .05 : .15) * reach)));
+    }
+
+    internal static Brush Sweep((Color Top, Color Bottom) shades, byte alpha = 255)
+    {
+        Color With(Color color) => Color.FromArgb(alpha, color.R, color.G, color.B);
+        Brush brush = shades.Top == shades.Bottom ? new SolidColorBrush(With(shades.Top))
+            : new LinearGradientBrush(With(shades.Top), With(shades.Bottom), new System.Windows.Point(0, 0), new System.Windows.Point(.45, 1));
+        brush.Freeze();
+        return brush;
+    }
+
+    internal static Color GlassTint(Color background, double strength, double? backdropLight, double amount = .5)
     {
         if (backdropLight is not double light)
             return background;
@@ -145,7 +205,15 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
         var contrastColor = darkText ? Colors.White : Colors.Black;
         byte gray = (byte)Math.Round(Math.Clamp(light, 0, 1) * 255);
         var backdrop = Color.FromRgb(gray, gray, gray);
-        int minimum = (int)Math.Round(255 * (.52 - .33 * Math.Clamp(strength, 0, 1)));
+        double body = Math.Min(1, strength / OverlayGlass.Frosted);
+        double clearing = Math.Clamp((strength - OverlayGlass.Frosted) / (1 - OverlayGlass.Frosted), 0, 1);
+        // From a hint of color at 0, so there is always something to see, to almost solid at 100, with no dead
+        // stretch in between. Weak glass starts heavier.
+        amount = Math.Clamp(amount, 0, 1);
+        double cover = Math.Min(.92, .10 + .82 * amount * amount + .24 * (1 - body) * Math.Min(1, 2 * amount));
+        // Past frosted, the tint added for readable text fades out: at 100% there is none, by choice of whoever set it.
+        double contrast = 4.55 * (1 - clearing) * (amount < .5 ? 2 * Math.Max(0, amount) : 1);
+        int minimum = (int)Math.Round(255 * cover);
         int alpha = minimum;
 
         // Ease the tint towards the contrast colour as coverage rises, so difficult backdrops
@@ -156,7 +224,7 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
         bool Readable(int coverage)
         {
             double luminance = Luminance(Blend(backdrop, Face(coverage), coverage / 255.0));
-            return darkText ? (luminance + .05) / .05 >= 4.55 : 1.05 / (luminance + .05) >= 4.55;
+            return darkText ? (luminance + .05) / .05 >= contrast : 1.05 / (luminance + .05) >= contrast;
         }
 
         if (!Readable(alpha))

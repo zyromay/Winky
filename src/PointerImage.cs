@@ -21,7 +21,9 @@ internal sealed record PointerImage(string? File, BitmapSource? Bitmap, string? 
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder text, int length);
     private static IntPtr Root(Point point) => GetAncestor(WindowFromPoint(point), 2);
-    private static Task<(string? Link, string? File, Rectangle Area)>? pending;
+    [StructLayout(LayoutKind.Sequential)] private struct Frame { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Frame frame);
+    private static Task? pending;
 
     internal static string? WebSelection(string text)
     {
@@ -55,69 +57,128 @@ internal sealed record PointerImage(string? File, BitmapSource? Bitmap, string? 
         return null;
     }
 
-    internal static async Task<PointerImage?> CaptureAsync()
+    // What accessibility knows about the pointed spot. Image is trusted; Hint still has to look like a picture.
+    private sealed record Target(string? File = null, Rectangle Image = default, Rectangle Hint = default,
+        Rectangle Clip = default, bool Private = false);
+
+    internal static Task<PointerImage?> CaptureAsync() => CaptureAsync(Forms.Cursor.Position, OverlayGlass.CaptureDesktop);
+
+    internal static async Task<PointerImage?> CaptureAsync(Point cursor, Func<Rectangle, BitmapSource?> capture)
     {
-        if (pending is { IsCompleted: false }) return null;
-        var cursor = Forms.Cursor.Position;
         var window = Root(cursor);
         var foreground = GetForegroundWindow();
         try
         {
-            // Accessibility providers and Shell folders may block. Allow one outstanding lookup.
-            pending = Task.Run(() =>
+            var name = new StringBuilder(128);
+            GetClassName(window, name, name.Capacity);
+            var shell = name.ToString();
+            bool desktop = shell is "WorkerW" or "Progman";
+            bool explorer = desktop || shell is "CabinetWClass" or "ExploreWClass";
+
+            // Taken before anything else, so the pointer may move or the page scroll during the lookup.
+            Task<PictureFinder?>? shot = null;
+            if (window != IntPtr.Zero && !explorer && !shell.StartsWith("Shell_", StringComparison.Ordinal) && GetWindowRect(window, out var frame))
             {
-                if (SelectedLink(foreground) is string link) return (link, (string?)null, Rectangle.Empty);
-                var target = window == IntPtr.Zero ? default : Locate(window, cursor);
-                return ((string?)null, target.File, target.Area);
+                var area = Rectangle.Intersect(Rectangle.FromLTRB(frame.Left, frame.Top, frame.Right, frame.Bottom),
+                    Forms.Screen.FromPoint(cursor).Bounds);
+                shot = Task.Run(() => capture(area) is { } image ? new PictureFinder(image, area.Location) : null);
+            }
+
+            Target? target = null;
+            // Accessibility providers and Shell folders may block. Allow one outstanding lookup.
+            if (pending is not { IsCompleted: false })
+            {
+                var lookup = Task.Run<(string? Link, Target? Target)>(() => SelectedLink(foreground) is string link
+                    ? (link, null) : (null, window == IntPtr.Zero ? null : Locate(window, cursor, explorer, desktop)));
+                pending = lookup;
+                try
+                {
+                    var hit = await lookup.WaitAsync(TimeSpan.FromMilliseconds(850));
+                    if (hit.Link != null) return new(null, null, hit.Link);
+                    target = hit.Target;
+                }
+                catch (Exception) { /* No answer from the app: the pixels below still work. */ }
+            }
+            if (target?.File != null) return new(target.File, null);
+            if (target?.Private == true || shot == null || await shot is not { } finder) return null;
+            return await Task.Run(() =>
+            {
+                var area = Choose(finder, target ?? new(), cursor);
+                // Do not capture a dialog or a neighbouring window covering an image.
+                if (area.IsEmpty) return null;
+                foreach (int x in new[] { area.Left + 2, area.Right - 3 })
+                    foreach (int y in new[] { area.Top + 2, area.Bottom - 3 })
+                        if (Root(new Point(x, y)) != window) return null;
+                return finder.Crop(area) is { } bitmap ? new PointerImage(null, bitmap) { Area = area } : null;
             });
-            var hit = await pending.WaitAsync(TimeSpan.FromMilliseconds(850));
-            if (GetForegroundWindow() != foreground) return null;
-            if (hit.Link != null) return new(null, null, hit.Link);
-            var now = Forms.Cursor.Position;
-            if (Root(cursor) != window || Math.Abs(now.X - cursor.X) > 12 || Math.Abs(now.Y - cursor.Y) > 12) return null;
-            if (hit.File != null) return new(hit.File, null);
-            var area = Rectangle.Intersect(hit.Area, Forms.Screen.FromPoint(cursor).Bounds);
-            if (area.Width < 36 || area.Height < 36 || !area.Contains(cursor)) return null;
-            // Do not capture a dialog or a neighbouring window covering an image.
-            foreach (int x in new[] { area.Left + 2, area.Right - 3 })
-                foreach (int y in new[] { area.Top + 2, area.Bottom - 3 })
-                    if (Root(new Point(x, y)) != window) return null;
-            return OverlayGlass.CaptureDesktop(area) is { } bitmap ? new(null, bitmap) : null;
         }
         catch (Exception) { return null; }
     }
 
-    private static (string? File, Rectangle Area) Locate(IntPtr root, Point cursor)
+    internal Rectangle Area { get; private init; }
+
+    private static Rectangle Choose(PictureFinder finder, Target target, Point cursor)
     {
-        var name = new StringBuilder(128);
-        GetClassName(root, name, name.Capacity);
-        var shell = name.ToString();
-        bool desktop = shell is "WorkerW" or "Progman";
-        bool explorer = desktop || shell is "CabinetWClass" or "ExploreWClass";
+        var screen = Forms.Screen.FromPoint(cursor).Bounds;
+        var image = Rectangle.Intersect(target.Image, screen);
+        if (image.Width >= 36 && image.Height >= 36) return image;
+        var found = finder.Around(cursor, target.Clip.IsEmpty ? screen : target.Clip);
+        if (!found.IsEmpty) return found;
+        var hint = Rectangle.Intersect(target.Hint, screen);
+        return finder.LooksLikePicture(hint) ? hint : Rectangle.Empty;
+    }
+
+    private static Rectangle Pixels(System.Windows.Rect area) => area.IsEmpty ? Rectangle.Empty : Rectangle.FromLTRB(
+        (int)Math.Ceiling(area.Left), (int)Math.Ceiling(area.Top), (int)Math.Floor(area.Right), (int)Math.Floor(area.Bottom));
+
+    private static Target Locate(IntPtr root, Point cursor, bool explorer, bool desktop)
+    {
         var point = new System.Windows.Point(cursor.X, cursor.Y);
         var item = AutomationElement.FromPoint(point);
         var image = System.Windows.Rect.Empty;
+        var hint = System.Windows.Rect.Empty;
+        var clip = System.Windows.Rect.Empty;
         var walker = TreeWalker.ControlViewWalker;
         for (int level = 0; level < 24 && item != null; level++, item = walker.GetParent(item))
         {
             var type = item.Current.ControlType;
-            if (item.Current.IsPassword || item.Current.IsOffscreen) return default;
+            if (item.Current.IsPassword) return new(Private: true);
             if (explorer && (type == ControlType.ListItem || type == ControlType.DataItem))
-                return (FindFile(root, desktop, item.Current.Name), default);
-            if (type == ControlType.Image && image.IsEmpty) image = item.Current.BoundingRectangle;
-            if (!image.IsEmpty && (type == ControlType.Document || type == ControlType.Pane || type == ControlType.Window))
+                return new(FindFile(root, desktop, item.Current.Name));
+            var area = item.Current.BoundingRectangle;
+            bool container = type == ControlType.Document || type == ControlType.Pane || type == ControlType.Window;
+            if (!explorer && !container && clip.IsEmpty && image.IsEmpty && area.Contains(point))
             {
-                var clip = item.Current.BoundingRectangle;
-                if (!clip.IsEmpty) image.Intersect(clip);
-                if (!image.Contains(point)) return default;
+                if (type == ControlType.Image) image = area;
+                // The picture is often behind or inside the link or button that reacts to the pointer.
+                else if (level < 4) image = ImageInside(item, point, level == 0 ? TreeScope.Descendants : TreeScope.Children);
+                if (hint.IsEmpty && (type == ControlType.Hyperlink || type == ControlType.Button || type == ControlType.ListItem)) hint = area;
             }
+            if (container && area.Contains(point)) clip = clip.IsEmpty ? area : System.Windows.Rect.Intersect(clip, area);
             if (type == ControlType.Window || item.Current.NativeWindowHandle == root.ToInt32()) break;
         }
-        if (explorer || image.IsEmpty || !image.Contains(point)) return default;
-        return (null, Rectangle.FromLTRB((int)Math.Ceiling(image.Left), (int)Math.Ceiling(image.Top),
-            (int)Math.Floor(image.Right), (int)Math.Floor(image.Bottom)));
+        if (!clip.IsEmpty)
+        {
+            image.Intersect(clip);
+            hint.Intersect(clip);
+        }
+        return new(null, Pixels(image), Pixels(hint), Pixels(clip));
     }
 
+    private static System.Windows.Rect ImageInside(AutomationElement item, System.Windows.Point point, TreeScope scope)
+    {
+        var best = System.Windows.Rect.Empty;
+        var request = new CacheRequest { AutomationElementMode = AutomationElementMode.None };
+        request.Add(AutomationElement.BoundingRectangleProperty);
+        using (request.Activate())
+            foreach (AutomationElement child in item.FindAll(scope, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Image)))
+            {
+                var area = child.Cached.BoundingRectangle;
+                if (area.Width >= 36 && area.Height >= 36 && area.Contains(point)
+                    && (best.IsEmpty || area.Width * area.Height < best.Width * best.Height)) best = area;
+            }
+        return best;
+    }
     private static string? FindFile(IntPtr root, bool desktop, string label)
     {
         if (string.IsNullOrWhiteSpace(label) || label.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return null;

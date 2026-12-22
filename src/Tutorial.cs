@@ -18,6 +18,9 @@ internal sealed class Tutorial
 {
     private sealed record Step(string Title, string Body, string Action, TutorialMoment? AdvanceOn);
 
+    private const int SmartImportStep = 5;
+    private readonly Func<bool> smartImportOn;
+    private readonly Func<string?> turnOnSmartImport;
     private readonly Overlay overlay;
     private readonly Step[] steps;
     private readonly Border card = new();
@@ -33,9 +36,12 @@ internal sealed class Tutorial
 
     internal event Action? Finished;
 
-    internal Tutorial(Overlay overlay, string shortcut)
+    // turnOnSmartImport returns an error message, or null when it worked.
+    internal Tutorial(Overlay overlay, string shortcut, Func<bool> smartImportOn, Func<string?> turnOnSmartImport)
     {
         this.overlay = overlay;
+        this.smartImportOn = smartImportOn;
+        this.turnOnSmartImport = turnOnSmartImport;
         steps = new Step[]
         {
             new("Hi, I'm Winky", "Let’s try the palette with a sample photo. It takes about 30 seconds.", "Start", null),
@@ -43,6 +49,7 @@ internal sealed class Tutorial
             new("Add a file", "Drag photos or videos onto me, or click the top row to browse. No file handy? Use a sample.", "Use a sample photo", TutorialMoment.FilesAdded),
             new("Pick a tool", "Click a tool or press 1 to 5 on your keyboard. Try 1, Compress.", "Next", TutorialMoment.ToolOpened),
             new("Choose and save", "Set the options, then Save to disk or Copy. Enter saves, Ctrl + C copies, Esc goes back.", "Next", TutorialMoment.ResultReady),
+            new("Skip the dragging", $"Point at a picture in your browser or a file on your desktop, press {shortcut}, and it lands here. Winky only looks when you press the shortcut.", "Next", null),
             new("You're all set", "I live in the system tray. Right-click the Winky icon for Settings, styles and this tour. Everything runs on your PC.", "Finish", null),
         };
         Build(shortcut);
@@ -77,7 +84,8 @@ internal sealed class Tutorial
         card.BorderThickness = new Thickness(1);
         card.SetResourceReference(Border.BackgroundProperty, "PanelSurface");
         card.SetResourceReference(Border.BorderBrushProperty, "GlassEdge");
-        card.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = .35 };
+        if (SystemParameters.HighContrast) // otherwise the glass behind the card draws its own shadow
+            card.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = .35 };
         AutomationProperties(card);
 
         counter.FontSize = 11.5;
@@ -113,14 +121,21 @@ internal sealed class Tutorial
         primary.Padding = new Thickness(14, 7, 14, 7);
         primary.FontWeight = FontWeights.SemiBold;
         primary.Cursor = Cursors.Hand;
-        primary.Template = ButtonTemplate("AccentSurface", "AccentInk");
+        primary.Template = ButtonTemplate("AccentGlass", "AccentInk");
+        OverlayGlass.SetIsButton(primary, true);
         primary.Click += (_, _) => Primary();
         skip.Content = "Skip tour";
         skip.Padding = new Thickness(4, 7, 4, 7);
         skip.Cursor = Cursors.Hand;
         skip.Template = ButtonTemplate(null, "WheelInk");
         skip.Opacity = .75;
-        skip.Click += (_, _) => Stop();
+        skip.Click += (_, _) =>
+        {
+            if (OffersSmartImport)
+                Next();
+            else
+                Stop();
+        };
 
         var buttons = new DockPanel { Margin = new Thickness(0, 16, 0, 0), LastChildFill = false };
         DockPanel.SetDock(primary, Dock.Right);
@@ -151,7 +166,10 @@ internal sealed class Tutorial
     private static ControlTemplate ButtonTemplate(string? background, string foreground)
     {
         var border = new FrameworkElementFactory(typeof(Border));
-        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
+        border.SetResourceReference(Border.CornerRadiusProperty, "ButtonCorners");
+        border.SetValue(Border.BorderThicknessProperty, new Thickness(1.2));
+        if (background is not null)
+            border.SetResourceReference(Border.BorderBrushProperty, "ButtonEdge");
         border.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
         if (background is not null)
             border.SetResourceReference(Border.BackgroundProperty, background);
@@ -168,6 +186,8 @@ internal sealed class Tutorial
         return template;
     }
 
+    private bool OffersSmartImport => index == SmartImportStep && !smartImportOn();
+
     private void Show(int step)
     {
         index = step;
@@ -175,8 +195,9 @@ internal sealed class Tutorial
         counter.Text = step == 0 || step == steps.Length - 1 ? "QUICK TOUR" : $"STEP {step} OF {steps.Length - 2}";
         title.Text = current.Title;
         body.Text = current.Body;
-        keys.Visibility = step == 1 ? Visibility.Visible : Visibility.Collapsed;
-        primary.Content = step == 2 && overlay.HasFiles ? "Next" : current.Action;
+        keys.Visibility = step is 1 or SmartImportStep ? Visibility.Visible : Visibility.Collapsed;
+        primary.Content = step == 2 && overlay.HasFiles ? "Next" : OffersSmartImport ? "Turn on Smart import" : current.Action;
+        skip.Content = OffersSmartImport ? "Not now" : "Skip tour";
         skip.Visibility = step == steps.Length - 1 ? Visibility.Collapsed : Visibility.Visible;
         hiddenOnShortcutStep = false;
         Place(null, EventArgs.Empty);
@@ -201,6 +222,11 @@ internal sealed class Tutorial
                 overlay.AddFiles(new[] { sample });
             else
                 body.Text = "The sample photo is missing. Drag any photo onto me instead.";
+            return;
+        }
+        if (OffersSmartImport && turnOnSmartImport() is string error)
+        {
+            body.Text = error;
             return;
         }
         Next();

@@ -176,7 +176,9 @@ internal sealed class LivePresence : IDisposable
 
     private async Task RefreshAsync(CancellationToken token)
     {
-        var session = new Uri(service!, $"v2/presence/{Guid.NewGuid():N}");
+        string file = AppPaths.LocalFile("presence.txt");
+        string code = PresenceSession.Resume(file, DateTime.UtcNow);
+        var session = new Uri(service!, $"v2/presence/{code}");
         using var timer = new PeriodicTimer(RefreshInterval);
         try
         {
@@ -194,6 +196,7 @@ internal sealed class LivePresence : IDisposable
                     {
                         status = OnlineText(count);
                         online = count;
+                        PresenceSession.Keep(file, code);
                     }
                     token.ThrowIfCancellationRequested();
 

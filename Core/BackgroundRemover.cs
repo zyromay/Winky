@@ -218,13 +218,35 @@ internal static class BackgroundRemover
         });
 
         AiSession.Cutout.Prepare(ModelFile);
-        using var results = AiSession.Cutout.Run("input_image", input);
-        return Sigmoid(results[0]);
+        // With the video memory full the GPU has once returned a mask made almost only of zeros, without any error.
+        // Once more on a fresh GPU session, then on the CPU: a damaged photo must never be saved.
+        for (int attempt = 0; ; attempt++)
+        {
+            using (var results = AiSession.Cutout.Run("input_image", input))
+                if (Sigmoid(results[0]) is { } mask)
+                    return mask;
+            if (!AiSession.OnGpu)
+                throw new ConversionException("Background removal failed. Close other programs and try again.");
+            AiSession.Cutout.Reopen(ModelFile, gpu: attempt == 0);
+        }
     }
 
-    private static float[] Sigmoid(Microsoft.ML.OnnxRuntime.DisposableNamedOnnxValue value)
+    // A real mask has no value that is exactly 0 before the sigmoid: more than a few mean the model didn't finish.
+    internal static bool IsBroken(ReadOnlySpan<float> logits)
+    {
+        int wrong = 0;
+        foreach (float value in logits)
+            if (value == 0 || !float.IsFinite(value))
+                wrong++;
+        return wrong > logits.Length / 1000;
+    }
+
+    // null: the output is damaged.
+    private static float[]? Sigmoid(Microsoft.ML.OnnxRuntime.DisposableNamedOnnxValue value)
     {
         var logits = ((DenseTensor<float>)value.AsTensor<float>()).Buffer.Span;
+        if (IsBroken(logits))
+            return null;
         var mask = new float[logits.Length];
         for (int index = 0; index < mask.Length; index++)
             mask[index] = 1f / (1f + MathF.Exp(-logits[index]));

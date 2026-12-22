@@ -16,7 +16,7 @@ namespace Winky;
 
 // Terms of use and privacy notice, accepted once before Winky can be used (and again when CurrentTerms rises).
 // Accept unlocks only after the text has been scrolled to the end; Decline (or Esc, or closing) quits the app.
-// The statistics switch is a separate choice: accepting the terms never depends on it.
+// Statistics are stated on their own, above the buttons; the switch is in Settings, Community.
 // Same look as Settings: theme colors, no Windows title bar, the installer's soft buttons.
 internal sealed class PrivacyGate : Window
 {
@@ -27,6 +27,21 @@ internal sealed class PrivacyGate : Window
             <Setter Property="Control.Template">
               <Setter.Value>
                 <ControlTemplate><Border Margin="-3" CornerRadius="13" BorderThickness="2" BorderBrush="{DynamicResource AccentMark}"/></ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+          <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="MinWidth" Value="10"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ScrollBar">
+                  <Track x:Name="PART_Track" IsDirectionReversed="True" Margin="2,6">
+                    <Track.Thumb>
+                      <Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border CornerRadius="3" Background="{DynamicResource Muted}"/></ControlTemplate></Thumb.Template></Thumb>
+                    </Track.Thumb>
+                  </Track>
+                </ControlTemplate>
               </Setter.Value>
             </Setter>
           </Style>
@@ -63,38 +78,15 @@ internal sealed class PrivacyGate : Window
             <Setter Property="Background" Value="{DynamicResource Action}"/>
             <Setter Property="Foreground" Value="{DynamicResource ActionInk}"/>
           </Style>
-          <Style x:Key="Switch" TargetType="ToggleButton">
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
-            <Setter Property="Template">
-              <Setter.Value>
-                <ControlTemplate TargetType="ToggleButton">
-                  <Border x:Name="Track" Width="44" Height="24" CornerRadius="12" Background="{DynamicResource Raised}"
-                          BorderBrush="{DynamicResource Line}" BorderThickness="1">
-                    <Ellipse x:Name="Knob" Width="16" Height="16" Margin="3,0" HorizontalAlignment="Left" Fill="{DynamicResource Muted}"/>
-                  </Border>
-                  <ControlTemplate.Triggers>
-                    <Trigger Property="IsChecked" Value="True">
-                      <Setter TargetName="Track" Property="Background" Value="{DynamicResource Action}"/>
-                      <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Action}"/>
-                      <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
-                      <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource ActionInk}"/>
-                    </Trigger>
-                  </ControlTemplate.Triggers>
-                </ControlTemplate>
-              </Setter.Value>
-            </Setter>
-          </Style>
         </ResourceDictionary>
         """;
 
     private const string Notice = "https://getwinky.me/privacy.html";
-    internal const string Updated = "20 December 2026";
+    internal const string Updated = "22 December 2026";
 
-    // The statistics switch when the window closed with Accept.
-    internal bool Share => share.IsChecked == true;
+    // Statistics after Accept: on, unless they had been turned off before.
+    internal bool Share { get; }
 
-    private readonly ToggleButton share;
     private readonly Button accept;
     private readonly TextBlock hint;
     private readonly bool dark;
@@ -175,23 +167,20 @@ internal sealed class PrivacyGate : Window
         layout.Children.Add(card);
         Fill(text, small, Frozen(mark), Frozen(muted));
 
-        // Statistics: on by default, separate from Accept, off anytime in Settings.
-        share = new ToggleButton { Style = (Style)Resources["Switch"], IsChecked = theme.SuggestedSharing, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(16, 0, 0, 0), LayoutTransform = new ScaleTransform(scale, scale) };
-        System.Windows.Automation.AutomationProperties.SetName(share, "Share community statistics");
-        var shareRow = new DockPanel { Margin = new Thickness(0, 14, 0, 0), Visibility = showSharing ? Visibility.Visible : Visibility.Collapsed };
-        DockPanel.SetDock(share, Dock.Right);
-        shareRow.Children.Add(share);
-        var shareText = new StackPanel();
-        shareText.Children.Add(new TextBlock { Text = "Share community statistics", FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-        shareText.Children.Add(new TextBlock
+        // Statistics start with the app, so they are stated here in plain sight, apart from the terms, with where to turn them off.
+        // Whoever had already turned them off stays off.
+        Share = theme.SuggestedSharing;
+        var statement = new StackPanel { Margin = new Thickness(2, 14, 0, 0), Visibility = showSharing ? Visibility.Visible : Visibility.Collapsed };
+        statement.Children.Add(new TextBlock { Text = Share ? "Community statistics are on" : "Community statistics are off", FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        statement.Children.Add(new TextBlock
         {
-            Text = "A random session code, plus tool, media type and count after saves. Never your files or file names. Turn it off here or anytime in Settings → Community.",
-            Foreground = Frozen(muted), FontSize = small, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0), LineHeight = small * 1.4
+            Text = Share
+                ? "Winky sends a random session code, plus tool, media type and count after saves. Never your files or file names. You can object and turn them off anytime in Settings → Community."
+                : "You turned them off, and they stay off. You can change this in Settings → Community.",
+            Foreground = Frozen(ink), FontSize = small, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0), LineHeight = small * 1.4
         });
-        shareRow.Children.Add(shareText);
-        Grid.SetRow(shareRow, 2);
-        layout.Children.Add(shareRow);
+        Grid.SetRow(statement, 2);
+        layout.Children.Add(statement);
 
         hint = new TextBlock { Text = "Scroll to the end to accept.", Foreground = Frozen(muted), FontSize = small, Margin = new Thickness(2, 14, 0, 0), TextWrapping = TextWrapping.Wrap };
         Grid.SetRow(hint, 3);
@@ -272,7 +261,7 @@ internal sealed class PrivacyGate : Window
         Point("Files processed.", "After each save Winky sends the tool, the media type (photo, video or audio) and the number of files. Never the session code, file names, file content, your account or device identifiers.");
         Point("Your IP address.", "Our community service on Oracle Cloud receives it to answer and to block abuse. The rate limiter forgets addresses every minute; IPs are not stored with the counts.");
         Point("What is public.", "Only totals: people online now and files processed in the last hour, day, 30 days and all time. Recent counts are grouped in five-minute totals for 30 days; overall totals are kept indefinitely. Individual contributions cannot be singled out.");
-        Point("Legal basis.", "Our legitimate interest in showing and understanding how Winky is used (Art. 6(1)(f) GDPR). You can object at any time: turn off Share community statistics in this window, or in Settings → Community and select Apply. Turning it off stops future reports and clears counts still waiting to be sent.");
+        Point("Legal basis.", "Our legitimate interest in showing and understanding how Winky is used (Art. 6(1)(f) GDPR). You can object at any time: open Settings → Community, turn off Share community statistics and select Apply. Turning it off stops future reports and clears counts still waiting to be sent.");
         Section("Network features");
         Para("Some features contact other services even with statistics off: GitHub for update checks, Google for YouTube thumbnails, and the source website and its download servers when you use Save from a link. They receive your IP address and the request, under their own privacy policies.");
         Section("Data on your PC");

@@ -74,11 +74,12 @@ public partial class App : Application
         BackgroundRemover.PreferCpu = theme.EffectiveCutoutOnCpu;
         messages = new HwndSource(new HwndSourceParameters(MessageWindow) { ParentWindow = new IntPtr(-3) });
         messages.AddHook(OnMessage);
-        // The setup passes the chosen shortcut: it is saved as from Settings, so existing styles are kept.
-        if (options.Shortcut is { IsValid: true } chosen && chosen != theme.EffectiveShortcut)
+        // Only the full setup passes a shortcut (updates start with --updated): it is saved as from Settings, so existing
+        // styles are kept, and the terms are shown again.
+        if (options.Shortcut is { IsValid: true } chosen && (chosen != theme.EffectiveShortcut || theme.TermsAccepted))
         {
             // Persist the setup choice even if the old instance hasn't released it yet.
-            theme = theme with { Shortcut = chosen };
+            theme = theme.FreshInstall() with { Shortcut = chosen };
             try { theme.Save(); }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
             {
@@ -186,7 +187,7 @@ public partial class App : Application
         if (overlay is null)
             return;
         tutorial?.Stop();
-        tutorial = new Tutorial(overlay, ShortcutText);
+        tutorial = new Tutorial(overlay, ShortcutText, () => theme.PointerImage, () => SaveSettings(theme with { PointerImage = true }));
         tutorial.Finished += () => tutorial = null;
         tutorial.Start();
     }
@@ -379,7 +380,7 @@ public partial class App : Application
     private PrivacyGate? gate;
 
     // Terms and privacy notice must be accepted before the palette, the shortcut or Settings open.
-    // Decline quits Winky. The statistics switch inside the window is a separate choice.
+    // Decline quits Winky. The window states that statistics are on and where to turn them off; an earlier "off" is kept.
     private bool ReadyForInteraction()
     {
         if (gate != null) { gate.Activate(); return false; }
