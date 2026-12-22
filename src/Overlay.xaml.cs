@@ -432,6 +432,10 @@ public partial class Overlay : Window
         Rect Place(FrameworkElement child)
         {
             var center = child.TransformToAncestor(surface).Transform(new Point(child.ActualWidth / 2, child.ActualHeight / 2));
+            // An entrance or a shake moves controls without a new layout: the glass would stay where it caught them.
+            for (DependencyObject? moving = child; moving is not null && moving != surface; moving = VisualTreeHelper.GetParent(moving))
+                if (moving is UIElement { RenderTransform: TranslateTransform shift })
+                    center -= new Vector(shift.X, shift.Y);
             return new Rect((center.X - child.ActualWidth / 2) * scale, (center.Y - child.ActualHeight / 2) * scale, child.ActualWidth * scale, child.ActualHeight * scale);
         }
     }
@@ -3622,29 +3626,14 @@ public partial class Overlay : Window
         RefreshFormatNote();
         if (!Animated)
             return;
+        // Only a fade: sliding the controls would pull them out of the glass drawn around each one.
         FadeIn(ToolPanel, 0.4, 170);
-        if (ShowKeyboardSelection)
-            return;
-        // Move the controls inside the glass so its sampled desktop edge stays aligned.
-        var shift = new TranslateTransform();
-        ToolPanelContent.RenderTransform = shift;
-        var travel = new DoubleAnimation(-9, 0, TimeSpan.FromMilliseconds(210))
-        {
-            EasingFunction = SoftEase,
-            FillBehavior = FillBehavior.Stop
-        };
-        shift.BeginAnimation(compact ? TranslateTransform.XProperty : TranslateTransform.YProperty, travel);
     }
 
     private void RevealResult()
     {
-        if (!Animated)
-            return;
-        FadeIn(ResultCard, 0.35, 200);
-        var shift = new TranslateTransform();
-        ResultCard.RenderTransform = shift;
-        shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(200))
-            { EasingFunction = SoftEase, FillBehavior = FillBehavior.Stop });
+        if (Animated)
+            FadeIn(ResultCard, 0.35, 200);
     }
 
     private static void PlayConfirmation(FrameworkElement badge, Shape tick)

@@ -205,9 +205,6 @@ internal sealed class Tutorial
         {
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             card.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
-            var shift = new TranslateTransform();
-            card.Child.RenderTransform = shift;
-            shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
         }
         card.Dispatcher.BeginInvoke(() => { if (!stopped) primary.Focus(); }, System.Windows.Threading.DispatcherPriority.Input);
     }
