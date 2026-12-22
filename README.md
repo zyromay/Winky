@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.1.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center">
@@ -42,24 +42,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.1.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center"><img src="docs/assets/winky/head-more.png" alt="More" width="100%"></p>
-
-<details>
-<summary><b>What's new in 1.0.1</b></summary>
-<br>
-
-- **New glass.** A redesigned look on every panel and button, from fully off to fully clear, with six sliders and a reset.
-- **Faster AI upscaling and PNG saving.** A 3840 × 2400 export with Fast ×2 went from about 8.5 to 5.8 seconds on a GTX 1660 Ti, with the same image quality.
-- **Better before and after.** Zoom with the wheel, drag the photo, or type the exact percentage.
-- **Smart import works on more web pictures**, and the screenshot key can be changed.
-- **Fixes.** Damaged photos no longer break the file list, unreliable cutout masks are computed again instead of being saved, and time estimates learn from your PC.
-
-Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v1.0.1).
-
-</details>
 
 <details>
 <summary><b>Formats and details</b></summary>
@@ -73,10 +59,9 @@ Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v
 | **Upscale** | ×2 or ×4 with the WinkyUpscaler models (Fast / Detailed), on the GPU through DirectML or on the CPU. |
 | **Convert** | Photos to PNG, JPG, WEBP, AVIF, GIF, BMP, TIFF, ICO (SVG, HEIC, RAW, PSD and more as input); videos to MP4, MOV, WebM. |
 
-- **Settings → Appearance** has ready-made styles, your own colors and six sliders for the glass: Glass, Tint, Edge, Shadow, Corners and Gradient. **Reset look** brings the original back.
-- **Settings → General** lets you change the shortcut and the screenshot key, enlarge the interface and turn on spoken feedback. The palette stays open across apps unless you enable **Hide when I switch away**.
-- **Smart import (Beta)** is off by default. Select a web address in a supported app and press your shortcut to open the link panel. Winky reads the selection without changing your clipboard. Selected links take priority over files in Explorer, desktop files and visible images under the pointer. Press **F8** (you can change it) in Winky to select a screen area.
-- **Settings → Community** controls usage sharing. On first use Winky shows its terms and privacy notice; accept to continue. Statistics are on by default: switch them off anytime here and select **Apply**.
+- **Settings → General** lets you change the shortcut, enlarge the interface and turn on spoken feedback. The palette stays open across apps unless you enable **Hide when I switch away**.
+- **Smart import (Beta)** is off by default. Select a web address in a supported app and press your shortcut to open the link panel. Winky reads the selection without changing your clipboard. Selected links take priority over files in Explorer, desktop files and visible images under the pointer. Press **F8** in Winky to select a screen area.
+- **Settings → Community** controls usage sharing. On first use Winky shows its terms and privacy notice; accept to continue. Statistics are on by default: switch them off there or anytime here and select **Apply**.
 
 </details>
 
