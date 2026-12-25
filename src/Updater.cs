@@ -13,11 +13,50 @@ using System.Threading.Tasks;
 
 namespace Winky;
 
-// Automatic updates from the GitHub releases: a check shortly after startup and then once a day.
-// A newer release only shows a dot on the update icon; the setup is downloaded when the user clicks it,
+// Automatic updates from the GitHub releases: a check shortly after startup, then every few hours and after sleep.
+// A newer release puts a dot on the update icon and is announced once; the setup is downloaded when the user clicks,
 // checked against the release's SHA256SUMS.txt (no checksum, no update), and installed with a second click.
 // What the update icon in the palette shows.
 internal enum UpdateStage { None, Checking, UpToDate, Failed, Available, Downloading, Ready }
+
+// When to look for updates: every three hours, sooner after a check that failed (5, 10, 20... minutes).
+internal sealed class UpdateSchedule
+{
+    internal static readonly TimeSpan Regular = TimeSpan.FromHours(3), FirstRetry = TimeSpan.FromMinutes(5);
+    private int failures;
+
+    internal TimeSpan Next(bool reached)
+    {
+        failures = reached ? 0 : Math.Min(failures + 1, 10);
+        var retry = failures == 0 ? Regular : FirstRetry * Math.Pow(2, failures - 1);
+        return retry < Regular ? retry : Regular;
+    }
+}
+
+// The last version announced by itself, kept on the PC so each one is announced once, not at every start.
+internal static class UpdateNews
+{
+    internal static string File { get; set; } = AppPaths.LocalFile("announced.txt");
+    private static string? announced;
+
+    internal static bool IsNew(Version version)
+    {
+        try { announced ??= System.IO.File.ReadAllText(File).Trim(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return announced != version.ToString();
+    }
+
+    internal static void Told(Version version)
+    {
+        announced = version.ToString();
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(File)!);
+            System.IO.File.WriteAllText(File, announced);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+}
 
 internal static class Updater
 {

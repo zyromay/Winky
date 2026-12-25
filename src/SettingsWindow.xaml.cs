@@ -396,6 +396,8 @@ public partial class SettingsWindow : Window
     }
 
     // Opens the window on a page, for example the tray's "Winky community".
+    private void ShowNews(object sender, RoutedEventArgs e) => new WhatsNew(Candidate()) { Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner }.ShowDialog();
+
     internal void ShowPage(string page) =>
         (page switch { "community" => NavCommunity, "appearance" => NavAppearance, "about" => NavAbout, _ => NavGeneral }).IsChecked = true;
 
@@ -515,7 +517,7 @@ public partial class SettingsWindow : Window
     private static readonly (string Name, string What, string License, string Url)[] Credits =
     {
         ("BiRefNet Lite (General)", "Remove background model · © 2024 Zheng Peng et al.", "MIT", "https://github.com/ZhengPeng7/BiRefNet"),
-        ("WinkyUpscaler", "Upscaling models (Fast and Detailed), made by the Winky team. Built on the PLKSR architecture by Dongheon Lee et al.", "Apache 2.0", "https://github.com/dslisleedh/PLKSR"),
+        ("WinkyUpscaler", "Upscaling models (Fast and Detailed), WinkyNet architecture made by the Winky team", "Apache 2.0", "https://github.com/zyromay/Winky"),
         ("ONNX Runtime", "Runs the AI models on the CPU and GPU · © Microsoft Corporation", "MIT", "https://github.com/microsoft/onnxruntime"),
         ("DirectML", "GPU acceleration on any DirectX 12 graphics card · © Microsoft Corporation", "Microsoft DirectML license", "https://github.com/microsoft/DirectML"),
         ("SharpVectors", "Reads SVG files in Convert · © Elinam LLC", "BSD 3-Clause", "https://github.com/ElinamLLC/SharpVectors"),
@@ -1216,6 +1218,8 @@ public partial class SettingsWindow : Window
             ["ErrorInk"] = FrozenBrush(TowardInk(
                 light ? Color.FromRgb(157, 36, 61) : Color.FromRgb(255, 190, 208), 4.5, canvas, panel))
         };
+        if (!SystemParameters.HighContrast)
+            Resources.MergedDictionaries[0][typeof(ToolTip)] = Tips.Create(raised, ink, glassOn);
         chromeColors = (background, accent, Gradient);
         UpdateWindowTint();
 
@@ -1426,6 +1430,9 @@ public partial class SettingsWindow : Window
     {
         DrawKeys(ChangeShortcut, Keycaps, shortcut, capturing && !forScreenshot);
         DrawKeys(ChangeScreenshot, ScreenshotKeycaps, screenshot, capturing && forScreenshot);
+        string? warning = shortcut.TypingWarning;
+        ShortcutHelp.Text = warning ?? "Opens the palette from any app";
+        ShortcutHelp.SetResourceReference(TextBlock.ForegroundProperty, warning is null ? "Muted" : "ErrorInk");
     }
 
     private static void DrawKeys(Button change, StackPanel keycaps, OpeningShortcut keys, bool recording)

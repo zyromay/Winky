@@ -8,7 +8,7 @@ This file is copied next to `Winky.exe`. The same list is in **Settings → Abou
 | Component | Used for | Copyright | License |
 |---|---|---|---|
 | **BiRefNet Lite (General)**, re-exported to ONNX with FP16 weights | Remove background | © 2024 Zheng Peng et al. | MIT · https://github.com/ZhengPeng7/BiRefNet |
-| **WinkyUpscaler** (`WinkyUpscaler-Fast_x4.onnx` and `WinkyUpscaler-Detailed_x4.onnx`) | Upscaling | Made by the Winky team. Architecture: PLKSR by Dongheon Lee et al., https://github.com/dslisleedh/PLKSR | © 2026 Winky contributors · Apache License 2.0 (`Models/LICENSE-WinkyUpscaler.txt`) |
+| **WinkyUpscaler** (`WinkyUpscaler-Fast_x4.onnx`, `WinkyUpscaler-Fast_x4_fp16.onnx`, `WinkyUpscaler-Detailed_x4.onnx`, `WinkyUpscaler-Detailed_x4_fp16.onnx`) | Upscaling | Made by the Winky team (WinkyNet architecture) | © 2026 Winky contributors · Apache License 2.0 (`Models/LICENSE-WinkyUpscaler.txt`) |
 
 ## Libraries shipped with Winky
 
@@ -26,11 +26,12 @@ This file is copied next to `Winky.exe`. The same list is in **Settings → Abou
 | **FFmpeg** and **ffprobe** (gyan.dev "essentials" build, verified by SHA-256) | Video, WebP, AVIF and PNG encoding; reading video info | GPL 3 for this build · https://ffmpeg.org/legal.html · https://www.gyan.dev/ffmpeg/builds/ |
 | **yt-dlp** (official release, verified by SHA-256) | Download from link | The Unlicense · https://github.com/yt-dlp/yt-dlp |
 
-## Sample photo
+## Sample photos
 
 | Photo | Used for | License |
 |---|---|---|
 | **Baita Segantini** by Fabrizio Lunardi | Quick tour sample (`Assets/sample-photo.jpg`) | CC0 1.0 |
+| **Close up eye** by Liam Welch | What's new (`Assets/news-before.jpg`, `Assets/news-after.jpg`) | CC0 1.0 |
 
 ## Typefaces
 

@@ -113,10 +113,11 @@ public partial class Overlay : Window
     private string? lastOutput;
     private bool lastOutputIsTemporary;
     private bool copyingOutput;
-    private sealed record RecentResult(string File, bool Temporary, string? Source, PhotoshopTransfer? Photoshop);
+    private sealed record RecentResult(string File, bool Temporary, string? Source, PhotoshopTransfer? Photoshop, bool Upscaled);
     private RecentResult? recentResult;
     private string? lastOutputSource;
-    private PhotoshopTransfer? lastPhotoshopTransfer;
+    private bool lastUpscaled; // the last result is an upscaled photo: Compare shows it next to the original
+private PhotoshopTransfer? lastPhotoshopTransfer;
     private bool converting;
     private CancellationTokenSource? jobCancellation;
     private CancellationTokenSource? browserImport;
@@ -148,7 +149,7 @@ public partial class Overlay : Window
     private long glassFingerprint;
 
     // Mixes the accent toward the ink color until it stands out from the background (contrast ratio of at least 1.9).
-    internal static Color Distinct(Color accent, Color background, Color ink)
+    internal static Color Distinct(Color accent, Color background, Color ink, double contrast = 1.9)
     {
         static double Lum(Color c)
         {
@@ -156,12 +157,12 @@ public partial class Overlay : Window
             return 0.2126 * L(c.R) + 0.7152 * L(c.G) + 0.0722 * L(c.B);
         }
         static double Ratio(Color a, Color b) { double x = Lum(a) + 0.05, y = Lum(b) + 0.05; return Math.Max(x, y) / Math.Min(x, y); }
-        if (Ratio(accent, background) >= 1.9)
+        if (Ratio(accent, background) >= contrast)
             return accent;
         for (double t = 0.1; t <= 1.0; t += 0.05)
         {
             var mixed = Color.FromRgb((byte)(accent.R + (ink.R - accent.R) * t), (byte)(accent.G + (ink.G - accent.G) * t), (byte)(accent.B + (ink.B - accent.B) * t));
-            if (Ratio(mixed, background) >= 1.9)
+            if (Ratio(mixed, background) >= contrast)
                 return mixed;
         }
         return ink;
@@ -213,8 +214,14 @@ public partial class Overlay : Window
         // An accent that matches the background would hide every selected chip and tool: push it away from the background.
         accent = Distinct(accent, background, ink);
         Resources["WheelInk"] = FrozenBrush(ink);
+        if (highContrast)
+            Resources.Remove(typeof(ToolTip));
+        else
+            Resources[typeof(ToolTip)] = Tips.Create(Tone(background, ink, .1), ink, glassEnabled);
         Resources["Accent"] = FrozenBrush(accent);
         Resources["AccentInk"] = FrozenBrush(WheelTheme.Ink(accent));
+        // The update dot is tiny: it needs more contrast than a whole button to be noticed.
+        Resources["UpdateMark"] = FrozenBrush(Distinct(accent, background, ink, 4.5));
         Resources["WheelBorder"] = FrozenBrush(WithAlpha(ink, glassEnabled ? (byte)94 : (byte)84));
         Resources["SectorFill"] = FrozenBrush(glassEnabled ? WithAlpha(background, 44) : background);
         bool light = ink == Colors.Black;
@@ -398,7 +405,7 @@ public partial class Overlay : Window
     private double ButtonRadius => 9 * cornerScale;
     private readonly OverlayGlass.Inset[]?[] glassButtons = new OverlayGlass.Inset[]?[5];
 
-    // The glass buttons on a surface, where they rest: a press shrinks them around the center, which doesn't move.
+    // The glass buttons on a surface, where they rest.
     // Returns the previous array when nothing changed, so the glass isn't computed again.
     private OverlayGlass.Inset[]? GlassButtons(FrameworkElement surface, double scale, int slot)
     {
@@ -489,6 +496,7 @@ public partial class Overlay : Window
     private static readonly TimeSpan GlassIdleInterval = TimeSpan.FromMilliseconds(32),
         GlassQuietInterval = TimeSpan.FromMilliseconds(125), GlassDragInterval = TimeSpan.FromMilliseconds(15);
     private int glassQuietCount;
+    private long glassCaptured;
     private bool glassMotion, refineGlass;
     private bool glassCapturing, glassPatching;
     private (OverlayGlass.RawCapture Shot, Int32Rect Area)? pendingPatch;
@@ -504,6 +512,10 @@ public partial class Overlay : Window
         // a slower PC simply refreshes less often instead of piling up work
         if (glassCapturing || pendingPatch is not null)
             return;
+        // While a job runs, screen captures would compete with it and with every other window: a few per second are enough.
+        if (converting && !paletteDragging && Environment.TickCount64 - glassCaptured < 400)
+            return;
+        glassCaptured = Environment.TickCount64;
         var handle = new WindowInteropHelper(this).Handle;
         var screen = Forms.Screen.FromHandle(handle).Bounds;
         var area = GlassScene.PatchArea(paletteDragging ? GlassDragMargin : GlassPatchMargin);
@@ -684,9 +696,11 @@ public partial class Overlay : Window
         if (CoachLayer.Children.Count > 0 && CoachLayer.Children[0] is Border coach)
             Adapt(coach, GlassScene.CoachLight);
         // The arrow sits outside the bubble's glass: same tint, a bit more solid.
+        if (updateNotePlace == NotePlace.Over)
+            UpdateNoteArrow.Fill = solidSurface;
         var arrow = WheelTheme.GlassTint(glassBackground, GlassScene.Strength, glassEnabled ? GlassScene.BubbleLight : null, glassTint);
         arrow.A = Math.Max(arrow.A, (byte)150);
-        if (UpdateNoteArrow.Fill is not SolidColorBrush arrowFill || arrowFill.Color != arrow)
+        if (updateNotePlace != NotePlace.Over && (UpdateNoteArrow.Fill is not SolidColorBrush arrowFill || arrowFill.Color != arrow))
             UpdateNoteArrow.Fill = new SolidColorBrush(arrow);
         if (!compact)
         {
@@ -884,12 +898,15 @@ public partial class Overlay : Window
     private Version? updateVersion;
     private double updateProgress;
     private bool updateNoteOpen;
+    private bool updateNoteAnnounced; // opened by itself, not by a click: it stays longer
     private System.Windows.Threading.DispatcherTimer? updateNoteTimer;
 
     internal void ShowUpdate(UpdateStage stage, Version version, double progress)
     {
         bool changed = stage != updateStage;
-        bool pop = changed && stage is UpdateStage.Available or UpdateStage.Ready;
+        bool pop = changed && stage is (UpdateStage.Available or UpdateStage.Ready);
+        if (changed)
+            updateNoteAnnounced = false;
         updateStage = stage;
         updateVersion = version;
         updateProgress = progress;
@@ -898,7 +915,10 @@ public partial class Overlay : Window
         UpdateFill.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         UpdateRing.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
         UpdateArrow.SetResourceReference(Shape.StrokeProperty, ready ? "AccentInk" : "WheelInk");
-        UpdateDot.Visibility = stage == UpdateStage.Available ? Visibility.Visible : Visibility.Collapsed;
+        bool available = stage == UpdateStage.Available;
+        UpdateDot.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        UpdateRing.SetResourceReference(Shape.StrokeProperty, available ? "UpdateMark" : "WheelInk");
+        UpdateRing.Opacity = available ? 1 : 0.55;
         bool busy = stage is UpdateStage.Checking or UpdateStage.Downloading;
         UpdateArc.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         UpdateArc.Data = ArcGeometry(stage == UpdateStage.Checking ? 0.28 : Math.Max(0.02, progress));
@@ -955,6 +975,14 @@ public partial class Overlay : Window
         }
     }
 
+    // A new version was found: the popup opens by itself (App does this once per version).
+    internal void AnnounceUpdate()
+    {
+        updateNoteOpen = updateNoteAnnounced = true;
+        RefreshUpdate();
+        RestartUpdateNoteTimer();
+    }
+
     // A one-off message in the update popup (for example a failed download).
     internal void ShowUpdateNote(string title, string detail)
     {
@@ -993,11 +1021,15 @@ public partial class Overlay : Window
         return true;
     }
 
+    // Above the palette, so it never covers the files or the tools. With no room above it goes beside the palette,
+    // and only as a last resort over it: then it is solid, or its text would mix with the one underneath.
+    private enum NotePlace { None, Above, Right, Left, Over }
+    private NotePlace updateNotePlace;
+
     private void PlaceUpdateNote()
     {
         if (UpdateNote.Visibility != Visibility.Visible || !UpdateButton.IsVisible || UpdateLayer.ActualWidth == 0)
             return;
-        // Above the palette, so it never covers the files or the tools; below only when the screen edge leaves no room.
         // Right edge lined up with the palette, arrow tip resting on the palette's top edge.
         var iconTop = UpdateButton.TranslatePoint(new Point(UpdateButton.ActualWidth / 2, 0), UpdateLayer);
         var iconBottom = UpdateButton.TranslatePoint(new Point(UpdateButton.ActualWidth / 2, UpdateButton.ActualHeight), UpdateLayer);
@@ -1007,28 +1039,72 @@ public partial class Overlay : Window
         if (height <= 0)
             return;
         double left = Math.Max(8, Math.Min(UpdateLayer.ActualWidth - width - 8, face.X - width));
-        bool above = face.Y - 8 - height >= 8;
-        double top = above ? face.Y - 8 - height : iconBottom.Y + 7;
+        double faceLeft = PaletteFace.IsVisible ? PaletteFace.TranslatePoint(new Point(), UpdateLayer).X : face.X - 60;
+        const double Gap = 9;
+        bool panelOpen = ToolPanel.IsVisible;
+        var place = face.Y - 8 - height >= 8 ? NotePlace.Above
+            : face.X + Gap + width <= UpdateLayer.ActualWidth - 8 && !(panelOpen && !panelOnLeft) ? NotePlace.Right
+            : faceLeft - Gap - width >= 8 && !(panelOpen && panelOnLeft) ? NotePlace.Left
+            : NotePlace.Over;
+        double iconY = (iconTop.Y + iconBottom.Y) / 2;
+        double top = place switch
+        {
+            NotePlace.Above => face.Y - 8 - height,
+            NotePlace.Over => iconBottom.Y + 7,
+            _ => Math.Max(8, Math.Min(UpdateLayer.ActualHeight - height - 8, iconY - 26)),
+        };
+        if (place == NotePlace.Right)
+            left = face.X + Gap;
+        else if (place == NotePlace.Left)
+            left = faceLeft - Gap - width;
         if (Math.Abs(Canvas.GetLeft(UpdateNote) - left) > 0.25 || double.IsNaN(Canvas.GetLeft(UpdateNote)))
             Canvas.SetLeft(UpdateNote, left);
         if (Math.Abs(Canvas.GetTop(UpdateNote) - top) > 0.25 || double.IsNaN(Canvas.GetTop(UpdateNote)))
             Canvas.SetTop(UpdateNote, top);
         double side = Math.Max(12, left + width - iconTop.X - 8);
-        var arrow = above ? new Thickness(0, 0, side, -7) : new Thickness(0, -7, side, 0);
+        double pointY = Math.Max(12, Math.Min(height - 28, iconY - top - 8));
+        var arrow = place switch
+        {
+            NotePlace.Above => new Thickness(0, 0, side, -7),
+            NotePlace.Over => new Thickness(0, -7, side, 0),
+            NotePlace.Right => new Thickness(-7, pointY, 0, 0),
+            _ => new Thickness(0, pointY, -7, 0),
+        };
         if (UpdateNoteArrow.Margin != arrow)
             UpdateNoteArrow.Margin = arrow;
-        var point = above ? VerticalAlignment.Bottom : VerticalAlignment.Top;
-        if (UpdateNoteArrow.VerticalAlignment != point)
+        if (updateNotePlace != place)
         {
-            UpdateNoteArrow.VerticalAlignment = point;
-            UpdateNoteArrow.Data = Geometry.Parse(above ? "M 0,0 L 8,8 L 16,0 Z" : "M 0,8 L 8,0 L 16,8 Z");
-            UpdateNote.RenderTransformOrigin = new Point(0.88, above ? 1 : 0);
+            updateNotePlace = place;
+            UpdateNoteArrow.VerticalAlignment = place == NotePlace.Above ? VerticalAlignment.Bottom : VerticalAlignment.Top;
+            UpdateNoteArrow.HorizontalAlignment = place == NotePlace.Right ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            UpdateNoteArrow.Data = Geometry.Parse(place switch
+            {
+                NotePlace.Above => "M 0,0 L 8,8 L 16,0 Z",
+                NotePlace.Over => "M 0,8 L 8,0 L 16,8 Z",
+                NotePlace.Right => "M 8,0 L 0,8 L 8,16 Z",
+                _ => "M 0,0 L 8,8 L 0,16 Z",
+            });
+            UpdateNote.RenderTransformOrigin = place switch
+            {
+                NotePlace.Above => new Point(0.88, 1),
+                NotePlace.Over => new Point(0.88, 0),
+                NotePlace.Right => new Point(0, 0.25),
+                _ => new Point(1, 0.25),
+            };
+            UpdateNoteBody.SetResourceReference(Border.BorderBrushProperty, place == NotePlace.Over ? "WheelBorder" : "GlassEdge");
+            if (place == NotePlace.Over)
+                GlassScene.SetBubble(default);
+            AdaptTint();
         }
         // glass behind the bubble, like the palette (final place, without the opening scale)
-        if (glassEnabled)
-            GlassScene.SetBubble(new OverlayGlass.Surface(
-                UpdateLayer.TransformToAncestor(Backdrop).TransformBounds(new Rect(left, top, width, height)), 13 * cornerScale * AppliedPaletteScale)
-                { Buttons = GlassButtons(UpdateNoteBody, UpdateNoteBody.ActualWidth > 0 ? width / UpdateNoteBody.ActualWidth : 1, 3) });
+        if (glassEnabled && place != NotePlace.Over)
+        {
+            // The layer grows with the palette size: the glass of the buttons has to grow with it.
+            var bounds = UpdateLayer.TransformToAncestor(Backdrop).TransformBounds(new Rect(left, top, width, height));
+            double zoom = bounds.Width / width;
+            GlassScene.SetBubble(new OverlayGlass.Surface(bounds, 13 * cornerScale * zoom)
+                { Buttons = GlassButtons(UpdateNoteBody, zoom, 3) });
+        }
     }
 
     // The popup closes by itself after a few seconds (not while checking, and not while the pointer is on it).
@@ -1042,7 +1118,7 @@ public partial class Overlay : Window
         updateNoteTimer.Stop();
         if (UpdateNote.Visibility != Visibility.Visible || updateStage == UpdateStage.Checking)
             return;
-        updateNoteTimer.Interval = TimeSpan.FromSeconds(updateStage == UpdateStage.Ready ? 8 : 5);
+        updateNoteTimer.Interval = TimeSpan.FromSeconds(updateNoteAnnounced ? 12 : updateStage == UpdateStage.Ready ? 8 : 5);
         updateNoteTimer.Start();
     }
 
@@ -2023,12 +2099,8 @@ public partial class Overlay : Window
             {
                 Style = (Style)FindResource("PaletteCommand"), Width = 24, Height = 24, Padding = new Thickness(0), Margin = new Thickness(2, 0, 0, 0),
                 HorizontalContentAlignment = HorizontalAlignment.Center, ToolTip = "Remove from the list",
-                Content = new System.Windows.Shapes.Path
-                {
-                    Data = Geometry.Parse("M 2,3 H 12 M 5,3 V 1 H 9 V 3 M 4,3 L 5,12 H 9 L 10,3"), StrokeThickness = 1.2, IsHitTestVisible = false
-                }
+                Content = new System.Windows.Shapes.Path { Style = (Style)FindResource("BinIcon") }
             };
-            ((System.Windows.Shapes.Path)bin.Content).SetResourceReference(Shape.StrokeProperty, "WheelInk");
             System.Windows.Automation.AutomationProperties.SetName(bin, $"Remove {name}");
             bin.Click += (_, _) => RemoveMediaFile(file);
             DockPanel.SetDock(bin, Dock.Right);
@@ -2256,7 +2328,8 @@ public partial class Overlay : Window
         lastOutputIsTemporary = result.Temporary;
         lastOutputSource = result.Source;
         lastPhotoshopTransfer = result.Photoshop;
-        CopyButton.Content = "Copy";
+        lastUpscaled = result.Upscaled;
+CopyButton.Content = "Copy";
         Hint.Text = DefaultHint;
         SetResultDetail(result.Temporary ? "Last result · not saved yet" : Directory.Exists(result.File) ? "Last batch export" : "Last result");
         ShowResultActions();
@@ -2273,7 +2346,7 @@ public partial class Overlay : Window
             SetResultDetail(null);
         CopyButton.Visibility = file ? Visibility.Visible : Visibility.Collapsed;
         PhotoshopCopyButton.Visibility = lastPhotoshopTransfer is null ? Visibility.Collapsed : Visibility.Visible;
-        CompareResultButton.Visibility = file && lastPhotoshopTransfer is not null && File.Exists(lastOutputSource)
+        CompareResultButton.Visibility = file && (lastPhotoshopTransfer is not null || lastUpscaled) && File.Exists(lastOutputSource)
             ? Visibility.Visible : Visibility.Collapsed;
         SaveCopiedButton.Visibility = lastOutputIsTemporary ? Visibility.Visible : Visibility.Collapsed;
         OpenOutputButton.Visibility = lastOutputIsTemporary ? Visibility.Collapsed : Visibility.Visible;
@@ -3374,7 +3447,7 @@ public partial class Overlay : Window
         if (IsPhotoBatch)
         {
             PanelInfo.Text = $"{batchFiles.Length} photos · Shared scale";
-            WarmUpUpscale(upscaleModel);
+            WarmUpUpscale(upscaleModel, null);
             return;
         }
         if (await MeasurePanelAsync(file) is not PixelSize size)
@@ -3399,14 +3472,14 @@ public partial class Overlay : Window
         ShowUpscaleSize();
     }
 
-    private async void WarmUpUpscale(UpscaleModel model)
+    private async void WarmUpUpscale(UpscaleModel model, PixelSize? photo)
     {
         upscaleWarmup?.Cancel();
         using var cancellation = new CancellationTokenSource();
         upscaleWarmup = cancellation;
         try
         {
-            await Upscaler.Warm(model, cancellation.Token);
+            await Upscaler.Warm(model, cancellation.Token, photo);
         }
         finally
         {
@@ -3422,12 +3495,20 @@ public partial class Overlay : Window
         int factor = int.Parse(factorTag);
         // The chosen model opens now, while the destination is picked.
         if (!converting)
-            WarmUpUpscale(upscaleModel);
+            WarmUpUpscale(upscaleModel, sourceSize);
         int seconds = UpscaleSeconds(size, factor, upscaleModel);
         string time = seconds < 60 ? $"About {Math.Max(1, seconds)} s" : $"About {(int)Math.Round(seconds / 60.0)} min";
         // Same order as Remove background: type · size → result · time.
         string kind = currentFile is string file ? Converter.KindOf(file).ToUpperInvariant() + " · " : "";
         PanelInfo.Text = $"{kind}{size.Width} × {size.Height} → {size.Width * factor} × {size.Height * factor} px · {time}";
+        foreach (var chip in UpscaleFormats.Children.OfType<RadioButton>().Where(chip => (string)chip.Tag == "webp"))
+        {
+            chip.IsEnabled = Upscaler.FitsFormat(size, factor, "webp");
+            chip.ToolTip = chip.IsEnabled ? null : "Too large for WEBP. Use PNG or JPG.";
+            ToolTipService.SetShowOnDisabled(chip, true);
+            if (!chip.IsEnabled && chip.IsChecked == true)
+                ((RadioButton)UpscaleFormats.Children[0]).IsChecked = true;
+        }
         if (Animated && ToolPanel.IsVisible)
             PanelInfo.BeginAnimation(OpacityProperty, new DoubleAnimation(0.3, 1, TimeSpan.FromMilliseconds(160)));
     }
@@ -3598,9 +3679,9 @@ public partial class Overlay : Window
     }
 
     private static string UpscalePaceKey(UpscaleModel model) =>
-        $"upscale-{model}-{(Upscaler.PreferCpu ? "cpu" : "gpu")}".ToLowerInvariant();
+        $"upscale-v2-{model}-{(Upscaler.PreferCpu ? "cpu" : UpscaleBackend.ActiveIdFor(model))}".ToLowerInvariant();
 
-    private static string BackgroundPaceKey => BackgroundRemover.PreferCpu ? "background-cpu" : "background-gpu";
+    private static string BackgroundPaceKey => BackgroundRemover.PreferCpu ? "background-cpu" : "background-v2-gpu";
 
     private static int UpscaleSeconds(PixelSize size, int factor, UpscaleModel model) =>
         JobPace.Seconds(UpscalePaceKey(model), Upscaler.EstimateSeconds(size, factor, model));
@@ -3708,6 +3789,15 @@ public partial class Overlay : Window
         var grow = new DoubleAnimation(to, TimeSpan.FromMilliseconds(140)) { EasingFunction = SoftEase };
         HubScale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
         HubScale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+    }
+
+    // The tip on the file row gives the full name: useless when the name already fits.
+    private void SkipFullNameTip(object sender, ToolTipEventArgs e)
+    {
+        var whole = new TextBlock { Text = CompactSourceTitle.Text, FontFamily = CompactSourceTitle.FontFamily,
+            FontSize = CompactSourceTitle.FontSize, FontWeight = CompactSourceTitle.FontWeight };
+        whole.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        e.Handled = whole.DesiredSize.Width <= CompactSourceTitle.ActualWidth + .5;
     }
 
     private void UpdateDropCue()
@@ -4074,7 +4164,10 @@ public partial class Overlay : Window
             }
 
             var data = new DataObject();
-            if (Converter.IsImage(file))
+            // A huge picture as raw pixels would take gigabytes on the clipboard: it is copied as a file only.
+            bool asFile = Converter.IsImage(file) && await Converter.MeasureAsync(file) is PixelSize big
+                && (long)big.Width * big.Height > ClipboardExports.MaxPixels;
+            if (Converter.IsImage(file) && !asFile)
             {
                 var image = await ClipboardExports.ReadImageAsync(file);
                 if (image is null)
@@ -4103,7 +4196,7 @@ public partial class Overlay : Window
             copyReset.Stop();
             copyReset.Start();
 
-            return "Copied · Press Ctrl + V to paste";
+            return asFile ? "Copied as a file · Paste it in a folder" : "Copied · Press Ctrl + V to paste";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException
             or System.Runtime.InteropServices.COMException or OutOfMemoryException)
@@ -4165,16 +4258,16 @@ public partial class Overlay : Window
         CompareResultButton.IsEnabled = false;
         try
         {
-            var crop = lastPhotoshopTransfer;
-            var images = await Task.Run(() => (ResultPreview.Load(source, crop), ResultPreview.Load(output)));
+            var preview = await ResultPreview.OpenAsync(source, output, lastPhotoshopTransfer, lastUpscaled, this);
             if (!IsVisible || lastOutput != output)
                 return;
             inDialog = true;
-            try { new ResultPreview(images.Item1, images.Item2, this) { Owner = this }.ShowDialog(); }
+            try { preview.Owner = this; preview.ShowDialog(); }
             finally { inDialog = false; }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException
-            or ArgumentException or FileFormatException or System.Runtime.InteropServices.COMException)
+            or ArgumentException or FileFormatException or System.Runtime.InteropServices.COMException or ConversionException
+            or InvalidOperationException or OutOfMemoryException)
         {
             if (lastOutput == output)
                 Hint.Text = "Preview unavailable for this file.";
@@ -4373,7 +4466,7 @@ public partial class Overlay : Window
         string? jobSource = currentFile ?? (LinkDownloader.IsWebLink(previewSource) ? LinkDownloader.SuggestedSource(previewSource!) : null);
         jobCancellation = cancellation;
         ResultActions.Visibility = Visibility.Collapsed;
-        var previousResult = (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer);
+        var previousResult = (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer, lastUpscaled);
         lastOutput = null;
         lastOutputIsTemporary = false;
         lastPhotoshopTransfer = null;
@@ -4397,7 +4490,8 @@ public partial class Overlay : Window
             lastOutput = output;
             lastOutputIsTemporary = copy;
             lastOutputSource = jobSource;
-            recentResult = new RecentResult(output, copy, jobSource, lastPhotoshopTransfer);
+            lastUpscaled = jobTool == UpscaleTool;
+            recentResult = new RecentResult(output, copy, jobSource, lastPhotoshopTransfer, lastUpscaled);
             jobCancellation = null;
             CancelJobButton.Visibility = Visibility.Collapsed;
             message = copy ? $"Ready: {summary}" : Directory.Exists(output) ? summary : $"Saved: {summary}";
@@ -4471,7 +4565,7 @@ public partial class Overlay : Window
         bool succeeded = lastOutput is not null;
         if (!succeeded && previousResult.lastOutput is string previous && (File.Exists(previous) || Directory.Exists(previous)))
         {
-            (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer) = previousResult;
+            (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer, lastUpscaled) = previousResult;
             ShowResultActions(previous: true);
         }
         if (!IsVisible)

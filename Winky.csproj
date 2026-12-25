@@ -5,15 +5,15 @@
     <TargetFramework>net9.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
-    <!-- Core/ and Setup/ are separate projects: they are not compiled in here. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);Core\**;Setup\**;tools\**</DefaultItemExcludes>
+    <!-- Core/, Setup/ and Native/ are separate projects: they are not compiled in here. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Core\**;Setup\**;Native\**;tools\**</DefaultItemExcludes>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <!-- x64: so the DirectML package copies its own DirectML.dll instead of relying on Windows'. -->
     <PlatformTarget>x64</PlatformTarget>
     <Microsoft_AI_DirectML_SkipDebugLayerCopy>true</Microsoft_AI_DirectML_SkipDebugLayerCopy>
     <!-- Name shown in the file properties and in Task Manager. -->
-    <Version>1.0.0</Version>
+    <Version>1.0.2</Version>
     <Product>Winky</Product>
     <AssemblyTitle>Winky</AssemblyTitle>
     <Company>Winky</Company>
@@ -32,9 +32,14 @@
     <ApplicationDefinition Include="src\App.xaml" />
     <Resource Include="Assets\Brand\Winky-Gloss.ico" />
     <Resource Include="Assets\Brand\winky-gloss-icon-512.png" />
+    <!-- What's new: close up eye, Liam Welch, CC0, before and after WinkyUpscaler 2 Detailed. -->
+    <Resource Include="Assets\news-before.jpg;Assets\news-after.jpg" />
     <!-- Engines shared through Core. -->
     <ProjectReference Include="Core\Winky.Core.csproj" />
-    <None Include="Models\*.onnx" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Models\*.onnx;Models\upscale-check.bin" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Native D3D12 SM 6.2 half2 compute engine for WinkyUpscaler 2 (falls back to DirectML if unsupported). -->
+    <None Include="Native\WinkyD3D12\WinkyD3D12.dll" Link="WinkyD3D12.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Native\WinkyCutout\WinkyCutout.dll" Link="WinkyCutout.dll" CopyToOutputDirectory="PreserveNewest" />
     <!-- Tour sample photo (Baita Segantini, Fabrizio Lunardi, CC0). -->
     <None Include="Assets\sample-photo.jpg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

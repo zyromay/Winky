@@ -24,13 +24,11 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
     // Notice 2: statistics on by default (legitimate interest, switch in the terms window and in Community).
     internal const int CurrentNotice = 2;
     // Terms and privacy notice accepted in PrivacyGate; required to use the app. The number only records which text was
-    // accepted: an update never asks again, a full run of the setup does (FreshInstall).
+    // accepted: neither an update nor a new run of the setup asks again.
     internal const int CurrentTerms = 2;
     internal bool ChoiceRecorded => UsageNotice == CurrentNotice && UsageChosenAt.HasValue;
     internal bool MayShare => TermsAccepted && ChoiceRecorded && ShareUsage;
     internal bool TermsAccepted => TermsAcceptedAt.HasValue;
-    // Installed again from the full setup: the terms are shown once more, the statistics choice stays as suggestion.
-    internal WheelTheme FreshInstall() => this with { TermsAcceptedAt = null };
     // Statistics after Accept: the earlier choice if there was one, otherwise on.
     internal bool SuggestedSharing => UsageChosenAt.HasValue ? ShareUsage : true;
     internal WheelTheme ChooseSharing(bool allow) => this with

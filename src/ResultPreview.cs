@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,7 +11,22 @@ namespace Winky;
 
 internal sealed class ResultPreview : Window
 {
-    public ResultPreview(BitmapSource before, BitmapSource after, FrameworkElement theme)
+    // Reads both photos off the UI thread. Upscaled: more pixels are kept, since the fine detail is the whole point.
+    internal static async Task<ResultPreview> OpenAsync(string source, string output, PhotoshopTransfer? crop, bool upscaled, FrameworkElement theme)
+    {
+        var before = LoadAnyAsync(source, crop, MaxSide);
+        var after = LoadAnyAsync(output, null, upscaled ? MaxUpscaledSide : MaxSide);
+        await Task.WhenAll(before, after);
+        PixelSize? small = null, large = null;
+        if (upscaled)
+        {
+            small = await Converter.MeasureAsync(source);
+            large = await Converter.MeasureAsync(output);
+        }
+        return new ResultPreview(before.Result, after.Result, theme, upscaled, small, large);
+    }
+
+    private ResultPreview(BitmapSource before, BitmapSource after, FrameworkElement theme, bool upscaled, PixelSize? small, PixelSize? large)
     {
         Title = "Winky · Before and after";
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -22,6 +38,8 @@ internal sealed class ResultPreview : Window
         FontFamily = new FontFamily("Segoe UI");
         foreach (string key in new[] { "WheelInk", "Accent", "AccentInk", "AccentSurface", "AccentGlass", "ButtonEdge", "ButtonCorners", "WheelBorder", "ChipBackground", "HubBackground", "SourceSurface", "PanelSurface" })
             Resources[key] = theme.FindResource(key);
+        if (theme.TryFindResource(typeof(ToolTip)) is Style tip)
+            Resources[typeof(ToolTip)] = tip;
         SetResourceReference(BackgroundProperty, "PanelSurface");
         SetResourceReference(ForegroundProperty, "WheelInk");
         System.Windows.Shell.WindowChrome.SetWindowChrome(this, new System.Windows.Shell.WindowChrome
@@ -53,8 +71,10 @@ internal sealed class ResultPreview : Window
         viewport = new Grid { ClipToBounds = true, Background = new SolidColorBrush(Color.FromArgb(38, 128, 128, 128)) };
         root.Children.Add(viewport);
         stage = new Grid { Background = CheckerboardBrush, RenderTransform = pan };
-        var result = new Image { Source = after, Stretch = Stretch.Fill };
+        var result = new Image { Source = after, Stretch = Stretch.Fill, Clip = resultClip };
+        RenderOptions.SetBitmapScalingMode(result, BitmapScalingMode.HighQuality);
         var original = new Image { Source = before, Stretch = Stretch.Fill, Clip = clip };
+        RenderOptions.SetBitmapScalingMode(original, BitmapScalingMode.HighQuality);
         stage.Children.Add(result);
         stage.Children.Add(original);
         var canvas = new Canvas();
@@ -76,8 +96,10 @@ internal sealed class ResultPreview : Window
             Margin = new Thickness(14), HorizontalAlignment = side, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false,
             Child = new TextBlock { Text = text, Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, FontSize = 13 }
         };
-        viewport.Children.Add(beforeTag = Tag("Before", HorizontalAlignment.Left));
-        viewport.Children.Add(afterTag = Tag("After", HorizontalAlignment.Right));
+        viewport.Children.Add(beforeTag = Tag(Label("Before", small), HorizontalAlignment.Left));
+        viewport.Children.Add(afterTag = Tag(Label("After", large), HorizontalAlignment.Right));
+
+        static string Label(string text, PixelSize? size) => size is { } known ? $"{text} · {known.Width} × {known.Height} px" : text;
 
         // Invisible, for the keyboard and screen readers: the divider's position.
         slider = new Slider { Minimum = 0, Maximum = 100, Value = 50, SmallChange = 2, LargeChange = 10, Opacity = 0, Height = 1, IsHitTestVisible = false };
@@ -117,7 +139,14 @@ internal sealed class ResultPreview : Window
             tools.Children.Add(item);
         ShowZoom();
         PreviewKeyDown += Keys;
-        Loaded += (_, _) => { PlacePhoto(); slider.Focus(); };
+        Loaded += (_, _) =>
+        {
+            PlacePhoto();
+            // With the whole photo in view both sides are shrunk and look alike: an upscaled one opens closer, never past its real pixels.
+            if (upscaled)
+                ZoomTo(Math.Min(2, after.PixelWidth / (stage.Width * VisualTreeHelper.GetDpi(this).DpiScaleX)), Middle);
+            slider.Focus();
+        };
         Content = root;
     }
 
@@ -131,7 +160,7 @@ internal sealed class ResultPreview : Window
     private readonly Border beforeTag, afterTag;
     private readonly Size photo;
     private readonly TranslateTransform pan = new(), dividerShift = new();
-    private readonly RectangleGeometry clip = new();
+    private readonly RectangleGeometry clip = new(), resultClip = new();
     private double zoom = 1;
     private DragKind drag;
     private Point grabbed;
@@ -176,6 +205,8 @@ internal sealed class ResultPreview : Window
         double x = DividerX;
         dividerShift.X = x - 22;
         clip.Rect = new Rect(0, 0, Math.Clamp(x - pan.X, 0, stage.Width), stage.Height);
+        // Each photo only on its own side: through a transparent original the result would show.
+        resultClip.Rect = new Rect(clip.Rect.Width, 0, stage.Width - clip.Rect.Width, stage.Height);
         beforeTag.Visibility = x > beforeTag.ActualWidth + 28 ? Visibility.Visible : Visibility.Hidden;
         afterTag.Visibility = viewport.ActualWidth - x > afterTag.ActualWidth + 28 ? Visibility.Visible : Visibility.Hidden;
     }
@@ -246,7 +277,32 @@ internal sealed class ResultPreview : Window
 
     private const int MaxSide = 3000; // enough detail to zoom in without holding two full photos in memory
 
-    internal static BitmapSource Load(string path, PhotoshopTransfer? crop = null)
+    private const int MaxUpscaledSide = 6000;
+
+    // What Windows cannot read by itself (WebP without its extension, PSD, HEIC…) goes through a PNG made by Convert.
+    private static async Task<BitmapSource> LoadAnyAsync(string path, PhotoshopTransfer? crop, int maxSide)
+    {
+        try
+        {
+            return await Task.Run(() => Load(path, crop, maxSide));
+        }
+        catch (Exception error) when (error is NotSupportedException or FileFormatException or ArgumentException or InvalidOperationException
+            or OverflowException or System.Runtime.InteropServices.COMException)
+        {
+            string copy = Path.Combine(Path.GetTempPath(), $"winky-compare-{Guid.NewGuid():N}.png");
+            try
+            {
+                await Converter.ConvertAsync(path, "png", null, copy);
+                return await Task.Run(() => Load(copy, crop, maxSide));
+            }
+            finally
+            {
+                ExternalTools.Delete(copy);
+            }
+        }
+    }
+
+    internal static BitmapSource Load(string path, PhotoshopTransfer? crop = null, int maxSide = MaxSide)
     {
         using var stream = File.OpenRead(path);
         var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.OnDemand).Frames[0];
@@ -258,9 +314,9 @@ internal sealed class ResultPreview : Window
         image.CacheOption = BitmapCacheOption.OnLoad;
         image.StreamSource = stream;
         if (width >= height)
-            image.DecodePixelWidth = Math.Min(MaxSide, width);
+            image.DecodePixelWidth = Math.Min(maxSide, width);
         else
-            image.DecodePixelHeight = Math.Min(MaxSide, height);
+            image.DecodePixelHeight = Math.Min(maxSide, height);
         image.EndInit();
         var upright = Converter.Upright(image, orientation);
         if (crop != null)

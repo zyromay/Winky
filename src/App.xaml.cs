@@ -21,6 +21,7 @@ public partial class App : Application
     private PhotoshopShortcut? photoshopShortcut;
     internal PhotoshopBridge? PhotoshopBridge { get; private set; }
     private System.Threading.Mutex? instance;
+    private readonly System.Threading.CancellationTokenSource probeCancel = new();
     private Tutorial? tutorial;
     // Message a second Winky instance sends to the first one before closing (wParam: 0 open, 1 tour).
     private const int ActivateMessage = 0x8000 + 0x57;
@@ -72,14 +73,17 @@ public partial class App : Application
         PhotoshopBridge = new PhotoshopBridge();
         Upscaler.PreferCpu = theme.UpscaleOnCpu;
         BackgroundRemover.PreferCpu = theme.EffectiveCutoutOnCpu;
+        if (!theme.UpscaleOnCpu)
+            // Long after the start: whoever has just opened Winky is about to use it.
+            _ = UpscaleBackend.ProbeAsync(probeCancel.Token, TimeSpan.FromSeconds(90));
         messages = new HwndSource(new HwndSourceParameters(MessageWindow) { ParentWindow = new IntPtr(-3) });
         messages.AddHook(OnMessage);
         // Only the full setup passes a shortcut (updates start with --updated): it is saved as from Settings, so existing
-        // styles are kept, and the terms are shown again.
-        if (options.Shortcut is { IsValid: true } chosen && (chosen != theme.EffectiveShortcut || theme.TermsAccepted))
+        // styles and the accepted terms are kept.
+        if (options.Shortcut is { IsValid: true } chosen && chosen != theme.EffectiveShortcut)
         {
             // Persist the setup choice even if the old instance hasn't released it yet.
-            theme = theme.FreshInstall() with { Shortcut = chosen };
+            theme = theme with { Shortcut = chosen };
             try { theme.Save(); }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
             {
@@ -92,6 +96,7 @@ public partial class App : Application
         menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Open Winky", null, (_, _) => OpenOverlay());
         menu.Items.Add("Quick tour", null, (_, _) => StartTutorial());
+        menu.Items.Add("What's new", null, (_, _) => ShowNews(false));
         var lastResult = menu.Items.Add("Last result", null, (_, _) =>
         {
             if (settings is not null)
@@ -131,13 +136,14 @@ public partial class App : Application
             notifiedFile = null;
             balloonAction = null;
         };
-        // Updates: first check a minute after startup (not to slow it down), then once a day.
+        // Updates: first check a minute after startup (not to slow it down), then as UpdateSchedule says.
         updateTimer.Tick += (_, _) =>
         {
-            updateTimer.Interval = TimeSpan.FromHours(24);
+            updateTimer.Stop();
             CheckForUpdates(manual: false);
         };
         updateTimer.Start();
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
         presence.SetEnabled(theme.MayShare);
         if (registeredId is null)
             tray.ShowBalloonTip(4000, "Winky", "This shortcut is already in use. Open Winky from the system tray.", Forms.ToolTipIcon.Info);
@@ -145,10 +151,14 @@ public partial class App : Application
         if (options.Updated)
         {
             Updater.CleanOldDownloads();
-            Notify($"Winky is now version {Updater.Current}. Shortcut and settings are the same.", null, Forms.ToolTipIcon.Info);
+            if (!theme.TermsAccepted)
+                Notify($"Winky is now version {Updater.Current}. Shortcut and settings are the same.", null, Forms.ToolTipIcon.Info);
         }
         if (video != null)
             OpenVideo(video);
+        // Updated or installed again: what changed comes first. A new user has the terms and the tour instead.
+        else if (theme.TermsAccepted && (options.Updated || options.Shortcut is not null))
+            ShowNews(options.Tutorial);
         else if (options.Tutorial)
             StartTutorial();
         else if (!options.Background)
@@ -176,6 +186,25 @@ public partial class App : Application
         }
     }
 
+    private WhatsNew? news;
+
+    private void ShowNews(bool tour)
+    {
+        if (settings is not null || gate is not null)
+        {
+            (settings ?? (Window)gate!).Activate();
+            return;
+        }
+        if (news is null)
+        {
+            overlay?.Hide();
+            news = new WhatsNew(theme, tour ? "Start the quick tour" : "Open Winky", tour ? StartTutorial : OpenOverlay);
+            news.Closed += (_, _) => news = null;
+            news.Show();
+        }
+        news.Activate();
+    }
+
     internal void StartTutorial()
     {
         if (settings != null)
@@ -188,7 +217,11 @@ public partial class App : Application
             return;
         tutorial?.Stop();
         tutorial = new Tutorial(overlay, ShortcutText, () => theme.PointerImage, () => SaveSettings(theme with { PointerImage = true }));
-        tutorial.Finished += () => tutorial = null;
+        tutorial.Finished += () =>
+        {
+            tutorial = null;
+            AnnounceUpdate();
+        };
         tutorial.Start();
     }
 
@@ -237,24 +270,70 @@ public partial class App : Application
         }
     }
 
+    private readonly UpdateSchedule updateSchedule = new();
+    private bool checking, checkAsked;
+    private Version? notifiedVersion;
+
+    // After sleep the timer may be hours late: look again once the network is likely back.
+    private void OnPowerModeChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == Microsoft.Win32.PowerModes.Resume)
+            Dispatcher.BeginInvoke(() => ScheduleCheck(TimeSpan.FromSeconds(30)));
+    }
+
+    private void ScheduleCheck(TimeSpan delay)
+    {
+        updateTimer.Stop();
+        updateTimer.Interval = delay;
+        updateTimer.Start();
+    }
+
+    // The bubble opens by itself once per version: right away with the palette open, otherwise at its next opening.
+    private void AnnounceUpdate() => Dispatcher.BeginInvoke(() =>
+    {
+        if (tutorial is not null || !OverlayShown || updateStage is not (UpdateStage.Available or UpdateStage.Ready)
+            || (readyUpdate?.Version ?? availableRelease?.Version) is not { } version || !UpdateNews.IsNew(version))
+            return;
+        UpdateNews.Told(version);
+        overlay!.AnnounceUpdate();
+    }, System.Windows.Threading.DispatcherPriority.Background);
+
+    // An automatic check is silent: the icon changes only if it finds something. A click during one turns it into a visible one.
     private async void CheckForUpdates(bool manual)
     {
-        if (updateStage is UpdateStage.Checking or UpdateStage.Downloading or UpdateStage.Ready)
+        if (updateStage is UpdateStage.Downloading or UpdateStage.Ready)
+        {
+            ScheduleCheck(UpdateSchedule.Regular);
             return;
-        var before = updateStage;
-        updateStage = UpdateStage.Checking;
-        ShowUpdateState();
+        }
+        if (manual)
+        {
+            checkAsked = true;
+            updateStage = UpdateStage.Checking;
+            ShowUpdateState();
+        }
+        if (checking)
+            return;
+        checking = true;
+        bool reached = false;
         try
         {
             var check = await Updater.CheckAsync();
+            reached = check.Reached;
+            var downloaded = check.Newer is { } found ? await System.Threading.Tasks.Task.Run(() => Updater.Downloaded(found)) : null;
+            if (updateStage is UpdateStage.Downloading or UpdateStage.Ready)
+                return; // a download started meanwhile
+            manual = checkAsked;
             if (check.Newer is { } release)
             {
                 availableRelease = release;
-                readyUpdate = await System.Threading.Tasks.Task.Run(() => Updater.Downloaded(release));
+                readyUpdate = downloaded;
                 updateStage = readyUpdate is null ? UpdateStage.Available : UpdateStage.Ready;
                 ShowUpdateState();
-                if (!OverlayShown)
+                AnnounceUpdate();
+                if (!OverlayShown && (manual || notifiedVersion != release.Version && UpdateNews.IsNew(release.Version)))
                 {
+                    notifiedVersion = release.Version;
                     Notify(readyUpdate is null ? $"Winky {release.Version} is available. Click here to download it."
                                                : $"Winky {release.Version} is downloaded. Click here to install it.",
                         null, Forms.ToolTipIcon.Info, readyUpdate is null ? DownloadUpdate : InstallUpdate);
@@ -263,8 +342,11 @@ public partial class App : Application
             }
             if (check.Reached)
                 availableRelease = null;
-            // A quiet daily check that can't reach the server leaves the icon as it was.
-            updateStage = check.Reached ? UpdateStage.UpToDate : manual ? UpdateStage.Failed : before;
+            // A quiet check that can't reach the server leaves the icon as it was.
+            if (check.Reached)
+                updateStage = UpdateStage.UpToDate;
+            else if (manual)
+                updateStage = UpdateStage.Failed;
             ShowUpdateState();
             if (manual && !OverlayShown)
                 Notify(check.Reached ? $"Winky {Updater.Current} is up to date." : "Couldn't check for updates. Try again later.", null, Forms.ToolTipIcon.Info);
@@ -272,8 +354,14 @@ public partial class App : Application
         catch (Exception error)
         {
             LogError(error);
-            updateStage = manual ? UpdateStage.Failed : before;
+            if (updateStage == UpdateStage.Checking)
+                updateStage = UpdateStage.Failed;
             ShowUpdateState();
+        }
+        finally
+        {
+            checking = checkAsked = false;
+            ScheduleCheck(updateSchedule.Next(reached));
         }
     }
 
@@ -428,6 +516,7 @@ public partial class App : Application
         }
         overlay.ApplyTheme(theme);
         overlay.OpenOnPointerMonitor();
+        AnnounceUpdate();
     }
 
     private void OpenSettings() => OpenSettings(null);
@@ -512,6 +601,8 @@ public partial class App : Application
         presence.SetEnabled(theme.MayShare);
         Upscaler.PreferCpu = candidate.UpscaleOnCpu;
         BackgroundRemover.PreferCpu = candidate.EffectiveCutoutOnCpu;
+        if (!candidate.UpscaleOnCpu)
+            _ = UpscaleBackend.ProbeAsync(probeCancel.Token, TimeSpan.FromSeconds(90));
         RefreshTrayIcon();
         return null;
     }
@@ -577,6 +668,9 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         updateTimer.Stop();
+        probeCancel.Cancel();
+        probeCancel.Dispose();
+        Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         tutorial?.Stop();
         tutorial = null;
         presence.Dispose();

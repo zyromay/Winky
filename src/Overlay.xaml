@@ -138,7 +138,8 @@
           </Setter.Value>
          </Setter>
         </Style>
-  <!-- Glass buttons: OverlayGlass draws the lens under every control marked IsButton; here only a thin fill and a bright edge. -->
+  <!-- Glass buttons: OverlayGlass draws the lens under every control marked IsButton; here only a thin fill and a bright edge.
+       A press lights the button up from inside and moves nothing: the lens stays put, so a button that shrank showed two outlines. -->
   <Style x:Key="Chip" TargetType="ButtonBase">
    <Setter Property="local:OverlayGlass.IsButton" Value="True"/>
    <Setter Property="Foreground" Value="{DynamicResource WheelInk}"/>
@@ -154,19 +155,26 @@
    <Setter Property="Template">
     <Setter.Value>
      <ControlTemplate TargetType="ButtonBase">
-      <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-              BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource ButtonCorners}" Padding="{TemplateBinding Padding}">
-       <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
-      </Border>
+      <Grid>
+       <Border Background="{TemplateBinding Background}" CornerRadius="{DynamicResource ButtonCorners}"/>
+       <Border x:Name="Wash" Background="{TemplateBinding Foreground}" CornerRadius="{DynamicResource ButtonCorners}" Opacity="0"/>
+       <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+               CornerRadius="{DynamicResource ButtonCorners}" Padding="{TemplateBinding Padding}">
+        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+       </Border>
+      </Grid>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsPressed" Value="True">
+        <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Wash" Storyboard.TargetProperty="Opacity" To="0.18" Duration="0:0:0.04"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+        <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Wash" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+       </Trigger>
+      </ControlTemplate.Triggers>
      </ControlTemplate>
     </Setter.Value>
    </Setter>
    <Style.Triggers>
     <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
     <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
-    <Trigger Property="IsPressed" Value="True">
-     <Setter Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.96" ScaleY="0.96"/></Setter.Value></Setter>
-    </Trigger>
    </Style.Triggers>
   </Style>
   <Style x:Key="PaletteCommand" TargetType="Button" BasedOn="{StaticResource Chip}">
@@ -183,7 +191,8 @@
       <Grid>
        <Border x:Name="Hover" Background="{DynamicResource SourceSurface}" BorderBrush="{DynamicResource ButtonEdge}" BorderThickness="1"
                CornerRadius="{DynamicResource ButtonCorners}" Opacity="0"/>
-       <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+        <Border x:Name="Wash" Background="{TemplateBinding Foreground}" CornerRadius="{DynamicResource ButtonCorners}" Opacity="0"/>
+        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource ButtonCorners}" Padding="{TemplateBinding Padding}">
         <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
        </Border>
@@ -192,6 +201,10 @@
        <Trigger Property="IsMouseOver" Value="True">
         <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.1"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
         <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hover" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.18"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+       </Trigger>
+       <Trigger Property="IsPressed" Value="True">
+        <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Wash" Storyboard.TargetProperty="Opacity" To="0.18" Duration="0:0:0.04"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+        <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Wash" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
        </Trigger>
       </ControlTemplate.Triggers>
      </ControlTemplate>
@@ -214,14 +227,35 @@
     <Setter.Value>
      <ControlTemplate TargetType="Button">
       <Border Background="Transparent" Padding="0,1">
-       <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-               BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource InnerCorners}" Padding="{TemplateBinding Padding}">
-        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
-       </Border>
+       <Grid>
+        <Border Background="{TemplateBinding Background}" CornerRadius="{DynamicResource InnerCorners}"/>
+        <Border x:Name="Wash" Background="{TemplateBinding Foreground}" CornerRadius="{DynamicResource InnerCorners}" Opacity="0"/>
+        <Border BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource InnerCorners}" Padding="{TemplateBinding Padding}">
+         <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+        </Border>
+       </Grid>
       </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsPressed" Value="True">
+        <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Wash" Storyboard.TargetProperty="Opacity" To="0.18" Duration="0:0:0.04"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+        <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Wash" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+       </Trigger>
+      </ControlTemplate.Triggers>
      </ControlTemplate>
     </Setter.Value>
    </Setter>
+  </Style>
+  <Style x:Key="BinIcon" TargetType="Path">
+   <Setter Property="Width" Value="16"/>
+   <Setter Property="Height" Value="16"/>
+   <Setter Property="Data" Value="M 2.5,4 H 13.5 M 5.75,4 V 3.25 A 1.25,1.25 0 0 1 7,2 H 9 A 1.25,1.25 0 0 1 10.25,3.25 V 4 M 3.9,4 L 4.45,12.6 A 1.5,1.5 0 0 0 5.95,14 H 10.05 A 1.5,1.5 0 0 0 11.55,12.6 L 12.1,4 M 6.6,7 V 11 M 9.4,7 V 11"/>
+   <Setter Property="Stroke" Value="{DynamicResource WheelInk}"/>
+   <Setter Property="StrokeThickness" Value="1.25"/>
+   <Setter Property="StrokeStartLineCap" Value="Round"/>
+   <Setter Property="StrokeEndLineCap" Value="Round"/>
+   <Setter Property="StrokeLineJoin" Value="Round"/>
+   <Setter Property="IsHitTestVisible" Value="False"/>
   </Style>
   <Style x:Key="FormatChip" TargetType="RadioButton" BasedOn="{StaticResource Chip}">
    <Setter Property="GroupName" Value="Format"/>
@@ -323,9 +357,7 @@
         <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
        </Trigger>
        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
-       <Trigger Property="IsPressed" Value="True">
-        <Setter Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.98" ScaleY="0.98"/></Setter.Value></Setter>
-       </Trigger>
+       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tint" Property="Opacity" Value="0.24"/></Trigger>
       </ControlTemplate.Triggers>
      </ControlTemplate>
     </Setter.Value>
@@ -398,8 +430,8 @@
            </Path>
            <Path x:Name="UpdateArrow" Width="18" Height="18" Data="M 9,5.25 L 9,12.75 M 6,9.75 L 9,12.75 L 12,9.75" Stroke="{DynamicResource WheelInk}" StrokeThickness="1.5"
                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-           <Ellipse x:Name="UpdateDot" Width="8" Height="8" Fill="{DynamicResource Accent}" Stroke="{DynamicResource PanelSurface}"
-                    StrokeThickness="1.5" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-3,0" Visibility="Collapsed"/>
+           <Ellipse x:Name="UpdateDot" Width="11" Height="11" Fill="{DynamicResource UpdateMark}" Stroke="{DynamicResource PanelSurface}"
+                    StrokeThickness="1.5" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-4,-5,0" Visibility="Collapsed"/>
           </Grid>
          </Button>
          <Button x:Name="SettingsButton" DockPanel.Dock="Right" Width="28" Height="28" Margin="0" Padding="0" Style="{StaticResource PaletteCommand}"
@@ -429,38 +461,58 @@
           </Thumb.Template>
          </Thumb>
         </DockPanel>
-        <!-- Pressing the drop row shrinks the whole row (surface, outline, icon, text) as one piece:
-             the button inside keeps still, otherwise only its border moved inside a box that didn't. -->
-        <Grid Margin="0,8,0,8" Height="48" RenderTransformOrigin="0.5,0.5">
-         <Grid.Style>
-          <Style TargetType="Grid">
-           <Style.Triggers>
-            <DataTrigger Binding="{Binding IsPressed, ElementName=CompactSource}" Value="True">
-             <Setter Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.975" ScaleY="0.96"/></Setter.Value></Setter>
-            </DataTrigger>
-           </Style.Triggers>
-          </Style>
-         </Grid.Style>
+        <Grid Margin="0,8,0,8" Height="48">
          <Border local:OverlayGlass.IsButton="True" Background="{DynamicResource DropGlass}" BorderBrush="{DynamicResource DropEdge}"
                  BorderThickness="1" CornerRadius="{DynamicResource InnerCorners}" IsHitTestVisible="False"/>
          <Border x:Name="CompactDropFill" Background="{DynamicResource Accent}" CornerRadius="{DynamicResource InnerCorners}"
                  Opacity="0" IsHitTestVisible="False"/>
          <Border x:Name="CompactDropOutline" BorderBrush="{DynamicResource Accent}" BorderThickness="1.5"
                  CornerRadius="{DynamicResource InnerCorners}" Visibility="Collapsed" IsHitTestVisible="False"/>
-         <DockPanel>
+         <!-- The highlight covers the whole row, check and bin included: on the button alone it stopped halfway. -->
+         <Border x:Name="CompactRowHover" Background="{DynamicResource SourceSurface}" BorderBrush="{DynamicResource ButtonEdge}" BorderThickness="1"
+                 CornerRadius="{DynamicResource InnerCorners}" Opacity="0" IsHitTestVisible="False">
+          <Border.Style>
+           <Style TargetType="Border">
+            <Style.Triggers>
+             <DataTrigger Binding="{Binding IsMouseOver, ElementName=CompactRow}" Value="True">
+              <DataTrigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.1"/></Storyboard></BeginStoryboard></DataTrigger.EnterActions>
+              <DataTrigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.18"/></Storyboard></BeginStoryboard></DataTrigger.ExitActions>
+             </DataTrigger>
+            </Style.Triggers>
+           </Style>
+          </Border.Style>
+         </Border>
+         <!-- Pressing the drop row lights up the whole row, like any other button. -->
+         <Border Background="{DynamicResource WheelInk}" CornerRadius="{DynamicResource InnerCorners}" Opacity="0" IsHitTestVisible="False">
+          <Border.Style>
+           <Style TargetType="Border">
+            <Style.Triggers>
+             <DataTrigger Binding="{Binding IsPressed, ElementName=CompactSource}" Value="True">
+              <DataTrigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetProperty="Opacity" To="0.18" Duration="0:0:0.04"/></Storyboard></BeginStoryboard></DataTrigger.EnterActions>
+              <DataTrigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></DataTrigger.ExitActions>
+             </DataTrigger>
+            </Style.Triggers>
+           </Style>
+          </Border.Style>
+         </Border>
+         <DockPanel x:Name="CompactRow" Background="Transparent">
           <Button x:Name="CompactClearInput" DockPanel.Dock="Right" Width="28" Height="28" Margin="0,0,2,0"
                   Padding="0" HorizontalContentAlignment="Center" Style="{StaticResource PaletteCommand}"
                   AutomationProperties.Name="Remove file or link" ToolTip="Remove file or link"
                   Visibility="Collapsed" Click="ClearInput">
-           <Path Data="M 2,3 H 12 M 5,3 V 1 H 9 V 3 M 4,3 L 5,12 H 9 L 10,3"
-                 Stroke="{DynamicResource WheelInk}" StrokeThickness="1.2" IsHitTestVisible="False"/>
+           <Path Style="{StaticResource BinIcon}"/>
           </Button>
           <ToggleButton x:Name="InputReadyBadge" DockPanel.Dock="Right" Style="{StaticResource PreviewCheck}"
                         Checked="ToggleSinglePreview" Unchecked="ToggleSinglePreview" Visibility="Collapsed"/>
-          <Button x:Name="CompactSource" Margin="0" Click="ChooseFile"
+          <Button x:Name="CompactSource" Margin="0" Padding="9,5,4,5" Click="ChooseFile"
+                  ToolTipService.Placement="Top" ToolTipService.VerticalOffset="-4" ToolTipOpening="SkipFullNameTip"
                   Style="{StaticResource PaletteCommand}" AutomationProperties.Name="{Binding Text, ElementName=CompactSourceTitle}"
                   ToolTip="{Binding Text, ElementName=HubTitle}">
-           <Button.RenderTransform><ScaleTransform/></Button.RenderTransform>
+           <Button.Template>
+            <ControlTemplate TargetType="Button">
+             <Border Background="Transparent" Padding="{TemplateBinding Padding}"><ContentPresenter VerticalAlignment="Center"/></Border>
+            </ControlTemplate>
+           </Button.Template>
            <StackPanel x:Name="CompactSourceLabels" Margin="42,0,0,0">
             <TextBlock x:Name="CompactSourceTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
             <TextBlock x:Name="CompactSourceHelp" Opacity="0.90" FontSize="12" TextTrimming="CharacterEllipsis"/>

@@ -522,7 +522,7 @@
         <StackPanel x:Name="Keycaps" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"/>
         <StackPanel VerticalAlignment="Center">
          <TextBlock Text="Shortcut" FontWeight="SemiBold"/>
-         <TextBlock Text="Opens the palette from any app" Style="{StaticResource RowHelp}"/>
+         <TextBlock x:Name="ShortcutHelp" Text="Opens the palette from any app" Style="{StaticResource RowHelp}"/>
         </StackPanel>
        </DockPanel>
        <Border Style="{StaticResource Divider}"/>
@@ -722,6 +722,7 @@
        <TextBlock x:Name="AboutVersion" Foreground="{DynamicResource Muted}"/>
       </StackPanel>
      </StackPanel>
+     <Button Content="What's new in this version" HorizontalAlignment="Left" Margin="0,0,0,18" Click="ShowNews"/>
      <TextBlock Text="Credits" Style="{StaticResource Section}" Margin="2,4,0,0"/>
      <TextBlock Text="Winky is built on these projects. Thank you to their authors." Style="{StaticResource Sub}"/>
      <StackPanel x:Name="CreditList"/>
