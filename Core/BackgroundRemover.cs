@@ -34,7 +34,8 @@ internal static class BackgroundRemover
     public static int EstimateSeconds(PixelSize size)
     {
         double megapixels = (double)size.Width * size.Height / 1e6;
-        double model = (AiSession.Cutout.IsLoaded(ModelFile) ? 0 : 3) + (AiSession.Cutout.UseGpu ? 0.3 : 6);
+        bool loaded = AiSession.Cutout.IsLoaded(ModelFile) || (AiSession.Cutout.UseGpu && D3D12Cutout.IsOpen);
+        double model = AiSession.Cutout.UseGpu ? (loaded ? 0.5 : 2) : (loaded ? 6 : 9);
         return (int)Math.Ceiling(model + megapixels * 0.2);
     }
 
@@ -62,8 +63,9 @@ internal static class BackgroundRemover
     // show up again, with their message, at RemoveAsync time.
     public static Task Prepare(string source, CancellationToken cancellationToken) => Task.Run(async () =>
     {
-        try { await AiSession.Gate.WaitAsync(cancellationToken); }
+        try { await AiSession.EnterAsync(cancellationToken); }
         catch (OperationCanceledException) { return; }
+        using var background = BackgroundWork.Begin();
         try
         {
             string? key = KeyOf(source);
@@ -73,7 +75,7 @@ internal static class BackgroundRemover
         catch (Exception) { ready = null; }
         finally
         {
-            AiSession.Done();
+            AiSession.Done(heavy: !D3D12Cutout.IsOpen);
             AiSession.Gate.Release();
         }
     });
@@ -86,7 +88,7 @@ internal static class BackgroundRemover
         var (pixels, width, height) = await ImageCodec.Current.ReadAsync(source, Fits,
             "Photo is too large. Reduce its long edge with Compress photo and try again.", cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        var mask = Predict(pixels, width, height);
+        var mask = Predict(pixels, width, height, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         return new Analysis(KeyOf(source) ?? key ?? $"{Path.GetFullPath(source)}", pixels, width, height, mask, AiSession.OnGpu);
     }
@@ -95,7 +97,8 @@ internal static class BackgroundRemover
     public static Task<Cutout> RemoveAsync(string source, bool crop, string destination, IProgress<string>? progress,
         CancellationToken cancellationToken = default, bool overwrite = true) => Task.Run(async () =>
     {
-        await AiSession.Gate.WaitAsync(cancellationToken);
+        await AiSession.EnterAsync(cancellationToken);
+        using var background = BackgroundWork.Begin();
         try
         {
             using var staged = new StagedOutput(source, destination, "png");
@@ -142,7 +145,7 @@ internal static class BackgroundRemover
         }
         finally
         {
-            AiSession.Done();
+            AiSession.Done(heavy: !D3D12Cutout.IsOpen);
             AiSession.Gate.Release();
         }
     }, cancellationToken);
@@ -153,12 +156,13 @@ internal static class BackgroundRemover
     {
         if (!Fits(new PixelSize(width, height)))
             throw new ConversionException("This layer is too large (over 50 MP).");
-        await AiSession.Gate.WaitAsync(cancellationToken);
+        await AiSession.EnterAsync(cancellationToken);
+        using var background = BackgroundWork.Begin();
         try
         {
             progress?.Report("Finding the subject…");
             cancellationToken.ThrowIfCancellationRequested();
-            var mask = Predict(pixels, width, height);
+            var mask = Predict(pixels, width, height, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var (alpha, hasSubject) = Enlarge(mask, pixels, width, height);
             mask = null!;
@@ -190,7 +194,7 @@ internal static class BackgroundRemover
         }
         finally
         {
-            AiSession.Done();
+            AiSession.Done(heavy: !D3D12Cutout.IsOpen);
             AiSession.Gate.Release();
         }
     }, cancellationToken);
@@ -198,7 +202,7 @@ internal static class BackgroundRemover
     // ---- Model ----
 
     // As in BiRefNet's code: photo stretched to 1024 × 1024, ImageNet-normalized RGB, sigmoid on the last output.
-    private static float[] Predict(byte[] pixels, int width, int height)
+    private static float[] Predict(byte[] pixels, int width, int height, CancellationToken cancellationToken)
     {
         // Already transparent areas are shown to the model on white, not with the hidden colors they contain.
         var flat = Upscaler.HasTransparency(pixels) ? new byte[pixels.LongLength] : pixels;
@@ -206,24 +210,30 @@ internal static class BackgroundRemover
             Upscaler.FlattenOnWhite(pixels, width, height, flat);
         var resized = ImageCodec.Current.Resize(flat, width, height, Side, Side, 4);
 
-        var input = new DenseTensor<float>(new[] { 1, 3, Side, Side });
-        var buffer = input.Buffer;
         const int plane = Side * Side;
+        var buffer = new float[3 * plane];
         Parallel.For(0, Side, y =>
         {
-            var span = buffer.Span;
             for (int x = 0, to = y * Side; x < Side; x++, to++)
                 for (int channel = 0; channel < 3; channel++)
-                    span[channel * plane + to] = (resized[to * 4 + 2 - channel] / 255f - Mean[channel]) / Deviation[channel];
+                    buffer[channel * plane + to] = (resized[to * 4 + 2 - channel] / 255f - Mean[channel]) / Deviation[channel];
         });
 
-        AiSession.Cutout.Prepare(ModelFile);
+        if (D3D12Cutout.TryPredict(ModelFile, buffer, cancellationToken, out bool cpuOnly) is { } native)
+            return Sigmoid(native)!;
+        cancellationToken.ThrowIfCancellationRequested();
+        var input = new DenseTensor<float>(buffer, new[] { 1, 3, Side, Side });
+        if (cpuOnly)
+            AiSession.Cutout.PrepareCpuOnly(ModelFile);
+        else
+            AiSession.Cutout.Prepare(ModelFile);
         // With the video memory full the GPU has once returned a mask made almost only of zeros, without any error.
         // Once more on a fresh GPU session, then on the CPU: a damaged photo must never be saved.
         for (int attempt = 0; ; attempt++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             using (var results = AiSession.Cutout.Run("input_image", input))
-                if (Sigmoid(results[0]) is { } mask)
+                if (Sigmoid(((DenseTensor<float>)results[0].AsTensor<float>()).Buffer.Span) is { } mask)
                     return mask;
             if (!AiSession.OnGpu)
                 throw new ConversionException("Background removal failed. Close other programs and try again.");
@@ -242,9 +252,8 @@ internal static class BackgroundRemover
     }
 
     // null: the output is damaged.
-    private static float[]? Sigmoid(Microsoft.ML.OnnxRuntime.DisposableNamedOnnxValue value)
+    private static float[]? Sigmoid(ReadOnlySpan<float> logits)
     {
-        var logits = ((DenseTensor<float>)value.AsTensor<float>()).Buffer.Span;
         if (IsBroken(logits))
             return null;
         var mask = new float[logits.Length];

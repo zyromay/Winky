@@ -32,6 +32,9 @@ internal sealed class WpfImageCodec : IImageCodec
                 options.AppendExecutionProvider_DML(0);
             }
         };
+        UpscaleBackend.ReadGpuIdentity = GpuAdapter.ReadHighPerformance;
+        UpscaleBackend.ReadGpuMemory = GpuAdapter.ReadVideoMemory;
+        UpscaleBackend.LoadCached();
     }
 
     // Direct WIC read for compatible formats, otherwise through a PNG made by Convert.
@@ -90,7 +93,9 @@ internal sealed class WpfImageCodec : IImageCodec
         (int Left, int Top, int Width, int Height)? area, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (target == "webp")
+        if (target == "webp" && area is null)
+            await Converter.EncodeWebpAsync(pixels, width, height, alpha, path, cancellationToken);
+        else if (target == "webp")
         {
             // WPF has no WebP encoder: temporary PNG, then FFmpeg as in Convert.
             var temporary = new List<string>();

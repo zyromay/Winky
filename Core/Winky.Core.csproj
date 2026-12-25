@@ -12,6 +12,7 @@
     <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.24.4" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="..\Native\WinkyCutout\probe.bin" LogicalName="Winky.CutoutProbe" />
     <InternalsVisibleTo Include="Winky" />
   </ItemGroup>
 </Project>

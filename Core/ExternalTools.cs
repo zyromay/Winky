@@ -70,7 +70,8 @@ internal static class ExternalTools
     }
 
     public static async Task<(int Code, string Output, string Errors)> Run(string? tool, IEnumerable<string> arguments,
-        CancellationToken cancellationToken = default, Action<string>? onOutputLine = null, bool killTree = false)
+        CancellationToken cancellationToken = default, Action<string>? onOutputLine = null, bool killTree = false,
+        Func<Stream, Task>? writeInput = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (tool is null)
@@ -80,7 +81,8 @@ internal static class ExternalTools
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardError = true,
-            RedirectStandardOutput = true
+            RedirectStandardOutput = true,
+            RedirectStandardInput = writeInput is not null
         };
         foreach (string argument in arguments)
             start.ArgumentList.Add(argument);
@@ -103,6 +105,15 @@ internal static class ExternalTools
         Task<string> output = onOutputLine is null
             ? process.StandardOutput.ReadToEndAsync()
             : ReadOutputLines(process.StandardOutput, onOutputLine);
+        if (writeInput is not null)
+        {
+            try
+            {
+                await writeInput(process.StandardInput.BaseStream).ConfigureAwait(false);
+                process.StandardInput.Close();
+            }
+            catch (Exception error) when (error is IOException or OperationCanceledException) { } // stopped early: handled below
+        }
         // Wait even after cancelling: FFmpeg must release the file before it is deleted,
         // but bound the wait so orphaned child handles can never hang the operation forever.
         if (cancellationToken.IsCancellationRequested)

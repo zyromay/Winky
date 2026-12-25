@@ -9,6 +9,7 @@ namespace Winky;
 
 internal static class ClipboardExports
 {
+    public const long MaxPixels = 150_000_000;
     private static readonly string ResultFolder = Path.Combine(AppPaths.Temp, "Risultati");
     internal static bool IsTemporaryResult(string file) =>
         Path.GetFullPath(file).StartsWith(ResultFolder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);

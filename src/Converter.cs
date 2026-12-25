@@ -944,10 +944,22 @@ internal static class Converter
             ? new PixelSize(int.Parse(match.Groups[1].Value), int.Parse(match.Groups[2].Value)) : null;
     }
 
-    private static async Task RunFfmpeg(IEnumerable<string> arguments, CancellationToken cancellationToken = default)
+    // WebP straight from pixels in memory (BGRA): no PNG to write and read back in between.
+    internal static Task EncodeWebpAsync(byte[] pixels, int width, int height, bool alpha, string output, CancellationToken cancellationToken) =>
+        RunFfmpeg(new[] { "-f", "rawvideo", "-pixel_format", alpha ? "bgra" : "bgr0", "-video_size", $"{width}x{height}", "-i", "pipe:0",
+            "-frames:v", "1", "-c:v", "libwebp", "-quality", ImageQuality.Convert.Webp.ToString(CultureInfo.InvariantCulture),
+            // Effort 4 takes from 2 to 6 times as long on a large picture, for a file only ~4% smaller.
+            "-compression_level", "2", output }, cancellationToken, async input =>
+            {
+                for (long at = 0; at < pixels.LongLength; at += 1 << 24)
+                    await input.WriteAsync(pixels.AsMemory((int)at, (int)Math.Min(1 << 24, pixels.LongLength - at)), cancellationToken).ConfigureAwait(false);
+            });
+
+    private static async Task RunFfmpeg(IEnumerable<string> arguments, CancellationToken cancellationToken = default,
+        Func<Stream, Task>? writeInput = null)
     {
-        var (code, _, errors) = await Run(FindTool("ffmpeg.exe"),
-            new[] { "-hide_banner", "-loglevel", "error", "-nostdin", "-n" }.Concat(arguments), cancellationToken);
+        var (code, _, errors) = await ExternalTools.Run(FindTool("ffmpeg.exe"),
+            new[] { "-hide_banner", "-loglevel", "error", "-nostdin", "-n" }.Concat(arguments), cancellationToken, writeInput: writeInput);
         if (code == 0)
             return;
         Debug.WriteLine(errors);
