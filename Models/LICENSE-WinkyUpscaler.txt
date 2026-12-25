@@ -1,4 +1,5 @@
-The WinkyUpscaler models in this folder (WinkyUpscaler-Fast_x4.onnx and WinkyUpscaler-Detailed_x4.onnx)
+The WinkyUpscaler models in this folder (WinkyUpscaler-Fast_x4.onnx, WinkyUpscaler-Fast_x4_fp16.onnx,
+WinkyUpscaler-Detailed_x4.onnx, and WinkyUpscaler-Detailed_x4_fp16.onnx — WinkyNet architecture)
 are Copyright 2026 Winky contributors and are licensed under the Apache License, Version 2.0.
 BiRefNet-lite.onnx keeps its own MIT license (see THIRD-PARTY-NOTICES.md).
 
