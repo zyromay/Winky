@@ -87,41 +87,75 @@ internal static class Installer
             ?? throw new IOException("The setup package is incomplete. Download Winky-Setup.exe again.");
         using var zip = new ZipArchive(data, ZipArchiveMode.Read);
         long total = Math.Max(1, zip.Entries.Sum(entry => entry.Length)), done = 0;
-        foreach (var entry in zip.Entries)
+        // Stage Models\*.onnx to .tmp files first so paired 32-bit + shared-weight _fp16.onnx models are always swapped together.
+        var stagedModels = new List<(string Temp, string Final)>();
+        try
         {
-            cancel.ThrowIfCancellationRequested();
-            bool packed = entry.FullName.EndsWith(".dll.lzms", StringComparison.OrdinalIgnoreCase);
-            string name = packed ? Path.ChangeExtension(entry.FullName, null) : entry.FullName;
-            string path = Path.GetFullPath(Path.Combine(root, name));
-            if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("The setup package contains an invalid path.");
-            if (entry.Name.Length == 0)
+            foreach (var entry in zip.Entries)
             {
-                Directory.CreateDirectory(path);
-                continue;
-            }
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            for (int attempt = 0; ; attempt++)
-            {
-                try
+                cancel.ThrowIfCancellationRequested();
+                bool packed = entry.FullName.EndsWith(".dll.lzms", StringComparison.OrdinalIgnoreCase);
+                string name = packed ? Path.ChangeExtension(entry.FullName, null) : entry.FullName;
+                string path = Path.GetFullPath(Path.Combine(root, name));
+                if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The setup package contains an invalid path.");
+                if (entry.Name.Length == 0)
                 {
-                    if (packed)
+                    Directory.CreateDirectory(path);
+                    continue;
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                bool isModel = !packed && name.StartsWith("Models/", StringComparison.OrdinalIgnoreCase)
+                    && name.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase);
+                string target = isModel ? path + ".tmp" : path;
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
                     {
-                        using var stream = entry.Open();
-                        PackedLibrary.Extract(stream, path);
+                        if (packed)
+                        {
+                            using var stream = entry.Open();
+                            PackedLibrary.Extract(stream, target);
+                        }
+                        else entry.ExtractToFile(target, overwrite: true);
+                        break;
                     }
-                    else entry.ExtractToFile(path, overwrite: true);
-                    break;
+                    catch (Exception error) when ((error is IOException or UnauthorizedAccessException) && attempt < 6)
+                    {
+                        // A file still locked by a Winky that just closed or antivirus: retry shortly while honoring cancel.
+                        if (cancel.WaitHandle.WaitOne(400))
+                            cancel.ThrowIfCancellationRequested();
+                    }
                 }
-                catch (Exception error) when ((error is IOException or UnauthorizedAccessException) && attempt < 6)
+                if (isModel)
+                    stagedModels.Add((target, path));
+                done += entry.Length;
+                progress.Report((double)done / total);
+            }
+            foreach (var (temp, finalPath) in stagedModels)
+            {
+                for (int attempt = 0; ; attempt++)
                 {
-                    // A file still locked by a Winky that just closed or antivirus: retry shortly while honoring cancel.
-                    if (cancel.WaitHandle.WaitOne(400))
-                        cancel.ThrowIfCancellationRequested();
+                    try
+                    {
+                        if (File.Exists(finalPath))
+                            File.Delete(finalPath);
+                        File.Move(temp, finalPath);
+                        break;
+                    }
+                    catch (Exception error) when ((error is IOException or UnauthorizedAccessException) && attempt < 6)
+                    {
+                        if (cancel.WaitHandle.WaitOne(400))
+                            cancel.ThrowIfCancellationRequested();
+                    }
                 }
             }
-            done += entry.Length;
-            progress.Report((double)done / total);
+        }
+        finally
+        {
+            foreach (var (temp, _) in stagedModels)
+                if (File.Exists(temp))
+                    try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
         if (!File.Exists(Path.Combine(root, AppExe)))
             throw new IOException($"{AppExe} is missing from the setup package.");

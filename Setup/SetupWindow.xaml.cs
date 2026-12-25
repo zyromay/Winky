@@ -200,7 +200,8 @@ public partial class SetupWindow : Window
         shortcut = candidate;
         RenderShortcut();
         // One combination per capture. Further typing must not replace the choice.
-        if (shortcutUsable)
+        // With a warning on screen the box keeps the focus, so another try needs no extra click.
+        if (shortcutUsable && shortcut.TypingWarning is null)
             NextButton.Focus();
     }
 
@@ -216,7 +217,9 @@ public partial class SetupWindow : Window
         // The shortcut already used by a running Winky shows as taken: that's fine here.
         bool ownedByWinky = shortcut.SameBinding(savedShortcut) && Installer.IsWinkyRunning();
         shortcutUsable = ownedByWinky || ShortcutProbe.IsFree(shortcut.Modifiers, shortcut.VirtualKey);
-        if (ownedByWinky)
+        if (shortcutUsable && shortcut.TypingWarning is { } warning)
+            SetStatus(warning, "Bad");
+        else if (ownedByWinky)
             SetStatus("✓  Available · Winky is using it right now", "Good");
         else if (shortcutUsable)
             SetStatus("✓  Available", "Good");

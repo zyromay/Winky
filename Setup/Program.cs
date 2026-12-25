@@ -39,20 +39,64 @@ internal static class Program
             Installer.Extract(folder, new Progress<double>(), CancellationToken.None);
             string[] required =
             {
-                Installer.AppExe, "Winky.dll", "Winky.Core.dll", Installer.UninstallExe,
-                @"Models\BiRefNet-lite.onnx", @"Models\WinkyUpscaler-Fast_x4.onnx", @"Models\WinkyUpscaler-Detailed_x4.onnx",
+                Installer.AppExe, "Winky.dll", "Winky.Core.dll", "WinkyD3D12.dll", "WinkyCutout.dll", Installer.UninstallExe,
+                @"Models\BiRefNet-lite.onnx",
+                @"Models\WinkyUpscaler-Fast_x4.onnx", @"Models\WinkyUpscaler-Fast_x4_fp16.onnx", @"Models\WinkyUpscaler-Fast_x4_cpu.onnx",
+                @"Models\WinkyUpscaler-Detailed_x4.onnx", @"Models\WinkyUpscaler-Detailed_x4_fp16.onnx", @"Models\WinkyUpscaler-Detailed_x4_cpu.onnx",
                 @"Assets\sample-photo.jpg", "THIRD-PARTY-NOTICES.md", "LICENSE.txt", "Winky-Photoshop.ccx"
             };
             var missing = required.Where(file => !File.Exists(Path.Combine(folder, file))).ToArray();
             foreach (string file in missing)
                 Console.Error.WriteLine("missing: " + file);
-            return missing.Length == 0 ? 0 : 2;
+            if (missing.Length > 0)
+                return 2;
+            // Verify shared-weight _fp16.onnx and _cpu.onnx files match their paired 32-bit host .onnx SHA-256.
+            foreach (var (host, satellite) in new[]
+            {
+                (@"Models\WinkyUpscaler-Fast_x4.onnx", @"Models\WinkyUpscaler-Fast_x4_fp16.onnx"),
+                (@"Models\WinkyUpscaler-Fast_x4.onnx", @"Models\WinkyUpscaler-Fast_x4_cpu.onnx"),
+                (@"Models\WinkyUpscaler-Detailed_x4.onnx", @"Models\WinkyUpscaler-Detailed_x4_fp16.onnx"),
+                (@"Models\WinkyUpscaler-Detailed_x4.onnx", @"Models\WinkyUpscaler-Detailed_x4_cpu.onnx")
+            })
+            {
+                if (!VerifySharedPair(Path.Combine(folder, host), Path.Combine(folder, satellite)))
+                {
+                    Console.Error.WriteLine("pair mismatch: " + satellite);
+                    return 3;
+                }
+            }
+            return 0;
         }
         catch (Exception error)
         {
             Console.Error.WriteLine(error);
             return 1;
         }
+    }
+
+    private static bool VerifySharedPair(string hostPath, string fp16Path)
+    {
+        byte[] data = File.ReadAllBytes(fp16Path);
+        byte[] marker = System.Text.Encoding.ASCII.GetBytes("winky.weights_sha256");
+        int pos = -1;
+        for (int i = 0; i <= data.Length - marker.Length; i++)
+        {
+            bool match = true;
+            for (int j = 0; j < marker.Length; j++)
+                if (data[i + j] != marker[j]) { match = false; break; }
+            if (match) { pos = i; break; }
+        }
+        if (pos < 0)
+            return true;
+        string expected = "";
+        for (int i = pos + marker.Length; i + 66 <= data.Length && i < pos + marker.Length + 16; i++)
+            if (data[i] == 0x12 && data[i + 1] == 64) { expected = System.Text.Encoding.ASCII.GetString(data, i + 2, 64); break; }
+        if (expected.Length != 64)
+            return false;
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        using var stream = File.OpenRead(hostPath);
+        string actual = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+        return string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase);
     }
 
     private static int Render(Application app, string folder)

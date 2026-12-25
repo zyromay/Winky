@@ -1,7 +1,7 @@
 # Builds Winky-Setup-<version>.exe in .\release
 #   powershell -ExecutionPolicy Bypass -File .\build-release.ps1
 # Needs the .NET 9 SDK. The setup itself runs on any Windows 10/11 PC without installing .NET.
-param([string]$Version = "1.0.0")
+param([string]$Version = "1.0.2")
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
@@ -26,6 +26,10 @@ function Invoke-Step([string]$label, [scriptblock]$command) {
 Invoke-Step "Publishing Winky (self-contained, win-x64)" {
     & $dotnet publish (Join-Path $root "Winky.csproj") -c Release -r win-x64 --self-contained true `
         -p:SatelliteResourceLanguages=en -p:DebugType=None -p:Version=$Version -o $app -nologo -v q
+}
+if (!(Test-Path (Join-Path $app "WinkyCutout.dll")) -or
+    (Get-FileHash (Join-Path $app "Models\BiRefNet-lite.onnx")).Hash -ne "C5BDE8D7E5C55213B6A09A2764A956239FF41140FC763C6D5E22CB2B319EC609") {
+    throw "The cutout engine or its matching ONNX model is missing."
 }
 Copy-Item (Join-Path $root "THIRD-PARTY-NOTICES.md") $app
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $app "LICENSE.txt")
