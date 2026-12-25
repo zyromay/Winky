@@ -1,7 +1,7 @@
 # Builds Winky-Setup-<version>.exe in .\release
 #   powershell -ExecutionPolicy Bypass -File .\build-release.ps1
 # Needs the .NET 9 SDK. The setup itself runs on any Windows 10/11 PC without installing .NET.
-param([string]$Version = "1.0.2")
+param([string]$Version = "1.1.0")
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot

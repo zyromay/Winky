@@ -18,7 +18,7 @@ internal sealed class WhatsNew : SoftWindow
     private static readonly (string Icon, string Title, string Text)[] Items =
     {
         ("M 2,7 V 2 H 7 M 11,2 H 16 V 7 M 16,11 V 16 H 11 M 7,16 H 2 V 11 M 6,12 L 12,6 M 8,6 H 12 V 10",
-            "More natural upscaling", "WinkyUpscaler 2 makes faces, hair and text look more natural, and blurry photos come out clearer. It is also faster."),
+            "More natural upscaling", "WinkyUpscaler V2 makes faces, hair and text look more natural, and blurry photos come out clearer. It is also faster."),
         ("M 10,1 L 3,10 H 8.5 L 8,17 L 15,8 H 9.5 Z",
             "Much faster Remove background", "A new engine gives the same result with far less graphics memory: about a second per photo on a GTX 1660 Ti."),
         ("M 9,1 V 17 M 6,5 L 2,9 L 6,13 M 12,5 L 16,9 L 12,13",

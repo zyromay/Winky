@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.1.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center">
@@ -38,26 +38,28 @@
 <br>
 
 <p align="center">
-  <img src="docs/assets/winky/features-full.webp" alt="What you can do. Make it lighter: compress photos and videos. Even the hair: background removal on your PC. Small in, sharp out: 4x AI upscaling. Any format out: convert and resize. Paste, save: video or audio from a link." width="100%">
+  <img src="docs/assets/winky/features-full.webp" alt="What you can do. Make it lighter: compress photos and videos. Even the hair: background removal on your PC. Small in, sharp out: 4x upscaling with WinkyUpscaler V2. Any format out: convert and resize. Paste, save: video or audio from a link." width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.0.1.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center"><img src="docs/assets/winky/head-more.png" alt="More" width="100%"></p>
 
 <details>
-<summary><b>What's new in 1.0.1</b></summary>
+<summary><b>What's new in 1.1.0</b></summary>
 <br>
 
-- **New glass.** A redesigned look on every panel and button, from fully off to fully clear, with six sliders and a reset.
-- **Faster AI upscaling and PNG saving.** A 3840 × 2400 export with Fast ×2 went from about 8.5 to 5.8 seconds on a GTX 1660 Ti, with the same image quality.
-- **Better before and after.** Zoom with the wheel, drag the photo, or type the exact percentage.
-- **Smart import works on more web pictures**, and the screenshot key can be changed.
-- **Fixes.** Damaged photos no longer break the file list, unreliable cutout masks are computed again instead of being saved, and time estimates learn from your PC.
+- **WinkyUpscaler V2.** New Fast and Detailed models. Faces, hair and text look more natural, and blurry photos come out clearer.
+- **Faster upscaling.** A 1600 × 1068 photo at ×4 went from 5.8 to 2.6 seconds with Detailed and from 1.0 to 0.6 with Fast, on a GTX 1660 Ti.
+- **Much faster Remove background.** A new DirectX 12 engine takes about a second per photo on the same card, with the same result and far less graphics memory.
+- **Before & after for upscaling.** Select **Compare** on the result, then drag the handle or zoom in.
+- **Photos up to 500 megapixels** (it was 150), if your PC has enough memory.
+- **Your PC stays responsive** while Winky works, and WebP saving is faster.
+- **A What's new page** after each update, and the terms are asked only once.
 
-Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v1.0.1).
+Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v1.1.0).
 
 </details>
 
@@ -70,7 +72,7 @@ Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v
 | **Compress** | Photos (JPG, PNG, WEBP, AVIF) and videos (MP4, MOV, WebM) with High / Medium / Low presets and a size estimate before you save. Keeps the file only if it got smaller. |
 | **Download from link** | Paste a link, get MP4 video or MP3 audio (via yt-dlp). |
 | **Remove background** | Transparent PNG with the BiRefNet-lite model, full image or subject only. Send it to Photoshop with an editable layer mask. |
-| **Upscale** | ×2 or ×4 with the WinkyUpscaler models (Fast / Detailed), on the GPU through DirectML or on the CPU. |
+| **Upscale** | ×2 or ×4 with the WinkyUpscaler V2 models (Fast / Detailed), up to 500 megapixels, on the GPU or the CPU. Compare the result with the original before and after. |
 | **Convert** | Photos to PNG, JPG, WEBP, AVIF, GIF, BMP, TIFF, ICO (SVG, HEIC, RAW, PSD and more as input); videos to MP4, MOV, WebM. |
 
 - **Settings → Appearance** has ready-made styles, your own colors and six sliders for the glass: Glass, Tint, Edge, Shadow, Corners and Gradient. **Reset look** brings the original back.
@@ -134,6 +136,7 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 | `Core/` | Shared engines: upscaling, background removal, ONNX session, link download |
 | `Setup/` | Setup and uninstaller (.NET Framework 4.8, ships with Windows) |
 | `Models/` | ONNX models |
+| `Native/` | DirectX 12 engines for upscaling and background removal |
 | `PhotoshopPlugin/` | UXP plugin that receives the background-removal result with its mask |
 | `tools/` | Scripts used to export the BiRefNet model to ONNX |
 | `docs/` | README artwork |
@@ -148,6 +151,6 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 
 <p align="center"><img src="docs/assets/winky/head-license.png" alt="License" width="100%"></p>
 
-The source code is under the [MIT License](LICENSE). The WinkyUpscaler models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The source code is under the [MIT License](LICENSE). The WinkyUpscaler V2 models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 See the [code signing policy](docs/CODE-SIGNING.md).

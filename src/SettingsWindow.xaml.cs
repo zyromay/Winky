@@ -517,7 +517,7 @@ public partial class SettingsWindow : Window
     private static readonly (string Name, string What, string License, string Url)[] Credits =
     {
         ("BiRefNet Lite (General)", "Remove background model · © 2024 Zheng Peng et al.", "MIT", "https://github.com/ZhengPeng7/BiRefNet"),
-        ("WinkyUpscaler", "Upscaling models (Fast and Detailed), WinkyNet architecture made by the Winky team", "Apache 2.0", "https://github.com/zyromay/Winky"),
+        ("WinkyUpscaler V2", "Upscaling models (Fast and Detailed), WinkyNet architecture made by the Winky team", "Apache 2.0", "https://github.com/zyromay/Winky"),
         ("ONNX Runtime", "Runs the AI models on the CPU and GPU · © Microsoft Corporation", "MIT", "https://github.com/microsoft/onnxruntime"),
         ("DirectML", "GPU acceleration on any DirectX 12 graphics card · © Microsoft Corporation", "Microsoft DirectML license", "https://github.com/microsoft/DirectML"),
         ("SharpVectors", "Reads SVG files in Convert · © Elinam LLC", "BSD 3-Clause", "https://github.com/ElinamLLC/SharpVectors"),

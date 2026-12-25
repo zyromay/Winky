@@ -12,7 +12,7 @@ internal readonly record struct Upscale(string Output, PixelSize Size, bool OnGp
 
 internal enum UpscaleModel { Fast, Detailed }
 
-// Local upscaling with the WinkyUpscaler 2 models (WinkyNet ×4 in ONNX, fixed 512×512 tile on GPU, input "lr" RGB 0..1),
+// Local upscaling with the WinkyUpscaler V2 models (WinkyNet ×4 in ONNX, fixed 512×512 tile on GPU, input "lr" RGB 0..1),
 // on the GPU (DirectML 32/16-bit or native D3D12 SM 6.2 half2, chosen per-model by UpscaleBackend) or on the CPU (32-bit;
 // small photos <= 384 px on CPU use a lightweight shared-weight dynamic graph so they stay faster than v1).
 // Fast = f128x7fine (1.62 M fused, margin 32, blend 16 -> stride 432),
