@@ -42,6 +42,11 @@
 </p>
 
 <p align="center">
+  Upscaling runs on <b>WinkyUpscaler 2</b>, our own open model.<br>
+  <a href="https://github.com/zyromay/WinkyUpscaler-2">See the model, weights and benchmarks</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
@@ -72,7 +77,7 @@ Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v
 | **Compress** | Photos (JPG, PNG, WEBP, AVIF) and videos (MP4, MOV, WebM) with High / Medium / Low presets and a size estimate before you save. Keeps the file only if it got smaller. |
 | **Download from link** | Paste a link, get MP4 video or MP3 audio (via yt-dlp). |
 | **Remove background** | Transparent PNG with the BiRefNet-lite model, full image or subject only. Send it to Photoshop with an editable layer mask. |
-| **Upscale** | ×2 or ×4 with the WinkyUpscaler V2 models (Fast / Detailed), up to 500 megapixels, on the GPU or the CPU. Compare the result with the original before and after. |
+| **Upscale** | ×2 or ×4 with the [WinkyUpscaler V2](https://github.com/zyromay/WinkyUpscaler-2) models (Fast / Detailed), up to 500 megapixels, on the GPU or the CPU. Compare the result with the original before and after. |
 | **Convert** | Photos to PNG, JPG, WEBP, AVIF, GIF, BMP, TIFF, ICO (SVG, HEIC, RAW, PSD and more as input); videos to MP4, MOV, WebM. |
 
 - **Settings → Appearance** has ready-made styles, your own colors and six sliders for the glass: Glass, Tint, Edge, Shadow, Corners and Gradient. **Reset look** brings the original back.
@@ -151,6 +156,6 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 
 <p align="center"><img src="docs/assets/winky/head-license.png" alt="License" width="100%"></p>
 
-The source code is under the [MIT License](LICENSE). The WinkyUpscaler V2 models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The source code is under the [MIT License](LICENSE). The [WinkyUpscaler V2](https://github.com/zyromay/WinkyUpscaler-2) models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 See the [code signing policy](docs/CODE-SIGNING.md).
