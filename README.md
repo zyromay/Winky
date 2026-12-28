@@ -1,5 +1,6 @@
 <p align="center">
-  <a href="https://getwinky.me"><img src="docs/assets/winky/banner.webp" alt="Winky: free photo and video tools for Windows" width="100%"></a>
+  <a href="https://getwinky.me/#gh-dark-mode-only"><img src="docs/assets/winky/banner-night.webp" alt="Winky: free photo and video tools for Windows" width="100%"></a>
+  <a href="https://getwinky.me/#gh-light-mode-only"><img src="docs/assets/winky/banner.webp" alt="Winky: free photo and video tools for Windows" width="100%"></a>
 </p>
 
 <h3 align="center">Five tools. One shortcut. Your files stay on your PC.</h3>
@@ -29,7 +30,8 @@
   <a href="https://www.tiktok.com/@winkytools"><img src="docs/assets/winky/btn-tiktok.png" alt="TikTok" width="140"></a>
 </p>
 
-<p align="center"><img src="docs/assets/winky/head-action.png" alt="See it in action" width="100%"></p>
+<p align="center"><a href="#gh-dark-mode-only"><img src="docs/assets/winky/head-action-night.webp" alt="See it in action" width="100%"></a>
+  <a href="#gh-light-mode-only"><img src="docs/assets/winky/head-action.png" alt="See it in action" width="100%"></a></p>
 
 <p align="center">
   <img src="docs/assets/winky/demo-round.webp" alt="Winky removing a background, upscaling, compressing, converting and saving from a link" width="100%">
@@ -38,7 +40,8 @@
 <br>
 
 <p align="center">
-  <img src="docs/assets/winky/features-full.webp" alt="What you can do. Make it lighter: compress photos and videos. Even the hair: background removal on your PC. Small in, sharp out: 4x upscaling with WinkyUpscaler V2. Any format out: convert and resize. Paste, save: video or audio from a link." width="100%">
+  <a href="#gh-dark-mode-only"><img src="docs/assets/winky/features-full-night.webp" alt="What you can do. Make it lighter: compress photos and videos. Even the hair: background removal on your PC. Small in, sharp out: 4x upscaling with WinkyUpscaler V2. Any format out: convert and resize. Paste, save: video or audio from a link." width="100%"></a>
+  <a href="#gh-light-mode-only"><img src="docs/assets/winky/features-full.webp" alt="What you can do. Make it lighter: compress photos and videos. Even the hair: background removal on your PC. Small in, sharp out: 4x upscaling with WinkyUpscaler V2. Any format out: convert and resize. Paste, save: video or audio from a link." width="100%"></a>
 </p>
 
 <p align="center">
@@ -50,7 +53,8 @@
   <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
-<p align="center"><img src="docs/assets/winky/head-more.png" alt="More" width="100%"></p>
+<p align="center"><a href="#gh-dark-mode-only"><img src="docs/assets/winky/head-more-night.webp" alt="More" width="100%"></a>
+  <a href="#gh-light-mode-only"><img src="docs/assets/winky/head-more.png" alt="More" width="100%"></a></p>
 
 <details>
 <summary><b>What's new in 1.1.0</b></summary>
@@ -154,7 +158,8 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
   <a href="https://github.com/zyromay/Winky"><img src="https://getwinky.me/download/stars.svg?v=4" alt="Star history of Winky since launch" width="100%"></a>
 </p>
 
-<p align="center"><img src="docs/assets/winky/head-license.png" alt="License" width="100%"></p>
+<p align="center"><a href="#gh-dark-mode-only"><img src="docs/assets/winky/head-license-night.webp" alt="License" width="100%"></a>
+  <a href="#gh-light-mode-only"><img src="docs/assets/winky/head-license.png" alt="License" width="100%"></a></p>
 
 The source code is under the [MIT License](LICENSE). The [WinkyUpscaler V2](https://github.com/zyromay/WinkyUpscaler-2) models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
