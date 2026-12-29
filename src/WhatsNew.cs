@@ -17,16 +17,16 @@ internal sealed class WhatsNew : SoftWindow
 {
     private static readonly (string Icon, string Title, string Text)[] Items =
     {
-        ("M 2,7 V 2 H 7 M 11,2 H 16 V 7 M 16,11 V 16 H 11 M 7,16 H 2 V 11 M 6,12 L 12,6 M 8,6 H 12 V 10",
-            "More natural upscaling", "WinkyUpscaler V2 makes faces, hair and text look more natural, and blurry photos come out clearer. It is also faster."),
-        ("M 10,1 L 3,10 H 8.5 L 8,17 L 15,8 H 9.5 Z",
-            "Much faster Remove background", "A new engine gives the same result with far less graphics memory: about a second per photo on a GTX 1660 Ti."),
-        ("M 9,1 V 17 M 6,5 L 2,9 L 6,13 M 12,5 L 16,9 L 12,13",
-            "Before & after for upscaling", "Select Compare on the result, then drag the handle or zoom in to check the detail."),
+        ("M 1,15 V 3 H 6.5 L 8.5,5.5 H 17 V 15 Z",
+            "Whole folders", "Drop a folder and Winky takes everything inside, subfolders included. The results go to a new folder; your originals stay as they are."),
+        ("M 9,2 V 11 M 5,7.5 L 9,11.5 L 13,7.5 M 3,16 H 15",
+            "Downloads that keep up", "Sites change often, so the downloader is now updated together with Winky, and again when a download fails."),
         ("M 2,3 H 16 V 15 H 2 Z M 2,12 L 6.5,8 L 10,11.5 L 12,9.5 L 16,13",
-            "Much larger photos", "Upscale to 500 megapixels, up from 150, if your PC has enough memory."),
+            "Cleaner transparent images", "Upscaled cutouts no longer get a dark edge, and compressed PNGs keep their soft edges."),
+        ("M 2,3 H 16 V 13 H 2 Z M 6,16 H 12",
+            "A calmer palette", "An auto-hidden taskbar opens while Winky is on screen, and the palette is steadier when you share your screen."),
         ("M 3,9.5 L 7,13.5 L 15,4.5",
-            "Smoother all around", "Your PC stays responsive while Winky works, and buttons and tips look tidier."),
+            "Many small fixes", "Phone videos, surround sound, icons and very large photos now behave as they should."),
     };
 
     private readonly RectangleGeometry clip = new();

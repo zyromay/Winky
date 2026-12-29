@@ -41,6 +41,8 @@ public partial class Overlay : Window
     private bool sessionStarted;
     private bool glassEnabled;
     private Point? openingPointer;
+    private bool? openedAbove; // which side of the pointer the palette opened on
+    private long openedAt;
     private Point? draggedPalettePosition;
     private Vector paletteDragOffset;
     private List<Button> Buttons => compact ? paletteButtons : wheelButtons;
@@ -744,7 +746,10 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
 
         double requestedX = pointer.X + 10;
         double requestedY = pointer.Y + 12;
-        if (requestedY + picker.Height > Backdrop.ActualHeight - 8)
+        // The side is chosen while the palette opens. A list that grows later only pushes it up as much as it needs.
+        if (openedAbove is null || Environment.TickCount64 - openedAt < 600)
+            openedAbove = requestedY + picker.Height > Backdrop.ActualHeight - 8;
+        if (openedAbove == true)
             requestedY = pointer.Y - picker.Height - 10;
 
         if (draggedPalettePosition is Point dragged)
@@ -1469,6 +1474,8 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             draggedPalettePosition = null;
             ApplyPaletteSize(screen);
             openingPointer = new Point(cursor.X, cursor.Y);
+            openedAbove = null;
+            openedAt = Environment.TickCount64;
             UpdateLayoutForPanel();
             if (monitorChanged)
                 SetWindowPos(handle, new IntPtr(-1), bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x0010);
