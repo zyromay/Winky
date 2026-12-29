@@ -309,7 +309,9 @@ internal sealed class ResultPreview : Window
         if (decoder is IconBitmapDecoder)
         {
             // An icon is at most 256 px: its largest picture as it is.
-            var icon = new WriteableBitmap(Converter.MainFrame(decoder));
+            BitmapSource icon = new WriteableBitmap(Converter.MainFrame(decoder));
+            if (crop != null)
+                icon = new CroppedBitmap(icon, new Int32Rect(crop.Left, crop.Top, crop.Size.Width, crop.Size.Height));
             icon.Freeze();
             return icon;
         }

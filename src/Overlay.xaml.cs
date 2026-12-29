@@ -4561,16 +4561,17 @@ CopyButton.Content = "Copy";
         }
         finally
         {
+            // First of all: if drawing fails below (graphics lost), Winky must still know the job is over.
+            converting = false;
+            jobCancellation = null;
             EndJobCard();
             if (cancellation is not null)
             {
-                jobCancellation = null;
                 cancellation.Dispose();
                 if (IsActive && lastOutput is null)
                     Buttons[activeTool].Focus();
                 CancelJobButton.Visibility = Visibility.Collapsed;
             }
-            converting = false;
             InputActions.Visibility = Visibility.Visible;
             UpdateInputActions();
         }

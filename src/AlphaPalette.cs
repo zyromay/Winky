@@ -34,7 +34,11 @@ internal static class AlphaPalette
         // The first color is always "nothing": empty areas never depend on what the others turn out to be.
         var tones = Histogram(pixels).Where(tone => tone.A > 0).ToArray();
         cancellationToken.ThrowIfCancellationRequested();
-        var palette = Refine(tones, Split(tones, colors - 1), cancellationToken).Prepend(default).ToArray();
+        // Solid and see-through pixels never share a color: a solid subject stays solid even with very few colors.
+        var groups = Split(tones, colors - 1);
+        var palette = new[] { true, false }.SelectMany(solid =>
+            Refine(tones.Where(tone => tone.A == 255 == solid).ToArray(), groups.Where(tone => tone.A == 255 == solid).ToArray(), cancellationToken))
+            .Prepend(default).ToArray();
         cancellationToken.ThrowIfCancellationRequested();
         var indexes = Map(pixels, width, height, palette, cancellationToken);
 
@@ -64,7 +68,7 @@ internal static class AlphaPalette
         for (int at = 0; at < pixels.Length; at += 4)
         {
             var (b, g, r, a) = Premultiplied(pixels, at);
-            int key = b >> 3 << 15 | g >> 3 << 10 | r >> 3 << 5 | a >> 3;
+            int key = (a == 255 ? 1 << 20 : 0) | b >> 3 << 15 | g >> 3 << 10 | r >> 3 << 5 | a >> 3;
             ref var sum = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(sums, key, out _);
             sum = (sum.B + b, sum.G + g, sum.R + r, sum.A + a, sum.Count + 1);
         }
@@ -77,7 +81,7 @@ internal static class AlphaPalette
     // Median cut: the group with the largest total error is divided at its mean, along its widest channel.
     private static Tone[] Split(Tone[] tones, int colors)
     {
-        var groups = new List<(Tone[] Tones, Tone Mean, int Channel, double Error)> { Describe(tones) };
+        var groups = tones.GroupBy(tone => tone.A == 255).Select(kind => Describe(kind.ToArray())).ToList();
         while (groups.Count < colors)
         {
             int worst = 0;
@@ -141,14 +145,6 @@ internal static class AlphaPalette
             var members = tones.Zip(nearest).ToLookup(pair => pair.Second, pair => pair.First);
             palette = palette.Select((tone, index) => members.Contains(index) ? Average(members[index]) : tone).ToArray();
         }
-        // Empty areas and solid ones stay exactly so: never a faint veil, never a slightly see-through subject.
-        for (int index = 0; index < palette.Length; index++)
-        {
-            if (palette[index].A < 1.5f)
-                palette[index] = default;
-            else if (palette[index].A > 253.5f)
-                palette[index].A = 255;
-        }
         return palette;
     }
 
@@ -177,8 +173,9 @@ internal static class AlphaPalette
         var pattern = bayer.ToArray();
         float strength = palette.Length > 128 ? 6 : 12;
         var indexes = new byte[(long)width * height];
-        var solid = palette.Select((tone, index) => (tone, index)).Where(pair => pair.tone.A == 255).ToArray();
-        var solidTones = solid.Select(pair => pair.tone).ToArray();
+        // Color 0 is "nothing", then the solid ones, then the see-through ones.
+        var solid = palette.Skip(1).TakeWhile(tone => tone.A == 255).ToArray();
+        var soft = palette.Skip(1 + solid.Length).ToArray();
         Parallel.For(0, height, new ParallelOptions { CancellationToken = cancellationToken }, () => new Dictionary<int, byte>(), (y, _, known) =>
         {
             if (known.Count > 200_000)
@@ -195,9 +192,7 @@ internal static class AlphaPalette
                 int key = cb << 24 | cg << 16 | cr << 8 | a;
                 if (!known.TryGetValue(key, out byte index))
                 {
-                    index = (byte)(a == 255 && solidTones.Length > 0
-                        ? solid[Nearest(solidTones, cb, cg, cr, 255)].index
-                        : Nearest(palette, cb, cg, cr, a));
+                    index = (byte)(a == 255 ? 1 + Nearest(solid, cb, cg, cr, 255) : 1 + solid.Length + Nearest(soft, cb, cg, cr, a));
                     known[key] = index;
                 }
                 indexes[y * width + x] = index;
