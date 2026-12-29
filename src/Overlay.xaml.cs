@@ -1213,6 +1213,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
     [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr window, int index);
     [DllImport("user32.dll")] private static extern int SetWindowLongW(IntPtr window, int index, int value);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetPropW(IntPtr window, string name, IntPtr value);
 
     internal void ImportPointerTarget(PointerImage? hit)
     {
@@ -1237,6 +1238,9 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             var handle = new WindowInteropHelper(this).Handle;
             // WS_EX_TOOLWINDOW excludes the palette from Alt+Tab. Keep the notification icon.
             SetWindowLongW(handle, -20, (GetWindowLongW(handle, -20) | 0x80) & ~0x40000);
+            // The window covers the whole monitor, but it isn't a full-screen app: without this Windows takes it for
+            // one over a maximized window and keeps an auto-hidden taskbar from coming up.
+            SetPropW(handle, "NonRudeHWND", new IntPtr(1));
         };
         Deactivated += (_, _) =>
         {
