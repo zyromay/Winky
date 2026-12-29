@@ -129,7 +129,7 @@ internal sealed class PrivacyGate : SoftWindow
         Section("Your content");
         Para("You are responsible for the files you open and for what you download with Save from a link. Only process and download content you own or have permission to use, and follow the terms of the website you download from.");
         Section("Third-party tools");
-        Para("Video features and Save from a link use FFmpeg (GPL 3) and yt-dlp, downloaded by the setup from their official releases and verified. When you save from a link, Winky also checks there for a newer yt-dlp. They run on your PC under their own licenses.");
+        Para("Video features and Save from a link use FFmpeg (GPL 3) and yt-dlp, downloaded by the setup from their official releases and verified. Winky checks there for a newer yt-dlp when it updates and when a download fails. They run on your PC under their own licenses.");
         Section("Updates");
         Para("Winky checks GitHub for new versions about once a day. Nothing is downloaded or installed until you choose to. When these terms change, Winky shows them again.");
 

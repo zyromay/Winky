@@ -62,7 +62,7 @@ public partial class SetupWindow : Window
             && File.Exists(Path.Combine(folder, "yt-dlp.exe")))
         {
             ToolsOption.IsChecked = false;
-            ToolsNote.Text = "Already installed. Tick to download the latest versions.";
+            ToolsNote.Text = "Already installed. Setup always updates yt-dlp; tick to download FFmpeg again too.";
         }
         tourTimer.Tick += (_, _) => ShowTour(tourIndex + 1);
         SourceInitialized += (_, _) => DarkTitleBar();
@@ -265,7 +265,7 @@ public partial class SetupWindow : Window
         {
             SetProgress("Closing Winky", 0);
             await Task.Run(() => Installer.CloseWinky());
-            double extractShare = tools ? .3 : (photoshop ? .9 : .95);
+            double extractShare = tools ? .3 : .85;
             bool extracting = true;
             var extract = new Progress<double>(part => { if (extracting) SetProgress("Copying Winky", part * extractShare); });
             await Task.Run(() => Installer.Extract(folder, extract, cancel.Token));
@@ -273,18 +273,18 @@ public partial class SetupWindow : Window
             cancel.Token.ThrowIfCancellationRequested();
             SetProgress("Adding Winky to the Start menu", extractShare);
             await Task.Run(() => Installer.Register(folder, startup, desktop));
-            if (tools)
+            double toolsEnd = photoshop ? .96 : 1.0;
+            bool downloading = true;
+            var download = new Progress<Installer.ToolProgress>(step =>
             {
-                double toolsEnd = photoshop ? .96 : 1.0;
-                bool downloading = true;
-                var download = new Progress<Installer.ToolProgress>(step =>
-                {
-                    if (downloading)
-                        SetProgress(step.Text, extractShare + step.Fraction * (toolsEnd - extractShare));
-                });
+                if (downloading)
+                    SetProgress(step.Text, extractShare + step.Fraction * (toolsEnd - extractShare));
+            });
+            if (tools)
                 toolFailures = await Installer.InstallVideoTools(folder, download, cancel.Token);
-                downloading = false;
-            }
+            else
+                await Installer.RefreshYtDlp(folder, download, cancel.Token);
+            downloading = false;
             cancel.Token.ThrowIfCancellationRequested();
             bool pluginFailed = false;
             if (PhotoshopOption.Visibility == Visibility.Visible)

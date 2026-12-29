@@ -87,8 +87,6 @@ internal static class LinkDownloader
                     (code, errors) = await RunAsync().ConfigureAwait(false);
                 }
             }
-            else
-                DownloaderUpdate.CheckLater();
             if (code != 0)
                 throw new ConversionException(ExplainError(errors));
 

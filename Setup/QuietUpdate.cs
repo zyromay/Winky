@@ -104,9 +104,13 @@ internal sealed class QuietUpdate : Window
             await Task.Run(() => Installer.CloseWinky());
             SetProgress(heading, "Replacing the app files…", 0.05);
             bool extracting = true;
-            var extract = new Progress<double>(share => { if (extracting) SetProgress(heading, "Replacing the app files…", 0.05 + share * 0.9); });
+            var extract = new Progress<double>(share => { if (extracting) SetProgress(heading, "Replacing the app files…", 0.05 + share * 0.8); });
             await Task.Run(() => Installer.Extract(folder, extract, CancellationToken.None));
             extracting = false;
+            bool refreshing = true;
+            var tool = new Progress<Installer.ToolProgress>(step => { if (refreshing) SetProgress(heading, step.Text, 0.85 + step.Fraction * 0.1); });
+            await Installer.RefreshYtDlp(folder, tool, CancellationToken.None);
+            refreshing = false;
             await Task.Run(() => Installer.RefreshVersion(folder));
             // The Photoshop plugin follows the app (installed or updated), unless the user turned it off in the setup.
             if (Installer.PhotoshopInstalled && Installer.PluginWanted)

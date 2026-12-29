@@ -8,7 +8,8 @@ using System.Threading.Tasks;
 
 namespace Winky;
 
-// Keeps yt-dlp current: sites change often and only its latest version follows them. Winky's own updates don't touch it.
+// A newer yt-dlp when a download fails: sites change often and only its latest version follows them.
+// Otherwise it is updated by the setup, together with Winky: no checks of its own in the background.
 // Same source and check as the setup: the official release, accepted only if its SHA-256 matches the published one.
 internal static class DownloaderUpdate
 {
@@ -16,7 +17,7 @@ internal static class DownloaderUpdate
     internal static string Folder { get; set; } = AppContext.BaseDirectory;
     internal static string Stamp { get; set; } = AppPaths.LocalFile("yt-dlp-check.txt");
 
-    private static readonly TimeSpan Regular = TimeSpan.FromDays(1), AfterFailure = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan Pause = TimeSpan.FromMinutes(10);
     private static readonly Lazy<HttpClient> Http = new(() => new HttpClient { Timeout = Timeout.InfiniteTimeSpan });
     private static readonly SemaphoreSlim Checking = new(1);
 
@@ -32,13 +33,8 @@ internal static class DownloaderUpdate
         return string.Equals(ExternalTools.Find("yt-dlp.exe"), own, StringComparison.OrdinalIgnoreCase) ? own : null;
     }
 
-    // After a download, at most once a day, in the background.
-    public static void CheckLater() => _ = Task.Run(() => TryAsync(Regular, CancellationToken.None));
-
     // After a failed download. True if there is a new version, so trying again makes sense.
-    public static Task<bool> TryNowAsync(CancellationToken cancellationToken) => TryAsync(AfterFailure, cancellationToken);
-
-    private static async Task<bool> TryAsync(TimeSpan every, CancellationToken cancellationToken)
+    public static async Task<bool> TryNowAsync(CancellationToken cancellationToken)
     {
         if (Own() is not string program)
             return false;
@@ -46,7 +42,7 @@ internal static class DownloaderUpdate
         string? fresh = null;
         try
         {
-            if (!Due(every))
+            if (!Due())
                 return false;
             string sums;
             using (var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
@@ -130,10 +126,10 @@ internal static class DownloaderUpdate
     }
 
     // The date of the file is the last completed check. One in the future (clock moved back) counts as none.
-    private static bool Due(TimeSpan every)
+    private static bool Due()
     {
         var since = DateTime.UtcNow - File.GetLastWriteTimeUtc(Stamp);
-        return since >= every || since < TimeSpan.Zero;
+        return since >= Pause || since < TimeSpan.Zero;
     }
 
     private static void Remember()

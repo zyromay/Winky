@@ -283,8 +283,7 @@ internal static class Installer
     // ---- Video tools: FFmpeg (gyan.dev "essentials" build) and yt-dlp, verified against the published SHA-256. ----
 
     private const string FfmpegZip = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
-    private const string YtDlp = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-    private const string YtDlpSums = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
+    internal static string YtDlpSource { get; set; } = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/";
 
     internal sealed record ToolProgress(string Text, double Fraction);
 
@@ -325,14 +324,11 @@ internal static class Installer
 
             try
             {
-                string sums = await GetString(http, YtDlpSums, cancel);
-                var line = Regex.Match(sums, @"^([0-9a-fA-F]{64})\s+\*?yt-dlp\.exe\s*$", RegexOptions.Multiline);
-                if (!line.Success)
-                    throw new IOException("No checksum for yt-dlp.exe.");
+                string expected = await YtDlpHash(http, cancel);
                 string target = Path.Combine(temp, "yt-dlp.exe");
-                await Download(http, YtDlp, target, "Downloading yt-dlp", .9, .1, progress, cancel);
+                await Download(http, YtDlpSource + "yt-dlp.exe", target, "Downloading yt-dlp", .9, .1, progress, cancel);
                 cancel.ThrowIfCancellationRequested();
-                Verify(target, line.Groups[1].Value);
+                Verify(target, expected);
                 File.Copy(target, Path.Combine(folder, "yt-dlp.exe"), overwrite: true);
             }
             catch (Exception error) when (error is not OperationCanceledException && !cancel.IsCancellationRequested)
@@ -350,6 +346,72 @@ internal static class Installer
         return failed;
     }
 
+    // Every install and update also brings the latest yt-dlp: sites change often and an old one stops working.
+    // Only where it is already installed. Any problem leaves the one that is there and never stops the setup.
+    internal static async Task RefreshYtDlp(string folder, IProgress<ToolProgress> progress, CancellationToken cancel)
+    {
+        string program = Path.Combine(folder, "yt-dlp.exe");
+        if (!File.Exists(program))
+            return;
+        System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+        string fresh = Path.Combine(folder, $".yt-dlp-{Guid.NewGuid():N}.exe");
+        using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("WinkySetup/" + Version);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        try
+        {
+            limit.CancelAfter(TimeSpan.FromSeconds(10));
+            string expected = await YtDlpHash(http, limit.Token);
+            if (await Task.Run(() => Hash(program)) == expected)
+                return;
+            // Winky stays closed meanwhile: on a slow connection it's better to go on with the old one.
+            limit.CancelAfter(TimeSpan.FromSeconds(60));
+            await Download(http, YtDlpSource + "yt-dlp.exe", fresh, "Updating yt-dlp", 0, 1, progress, limit.Token);
+            await Task.Run(() =>
+            {
+                Verify(fresh, expected);
+                if (!Starts(fresh))
+                    throw new IOException("The new yt-dlp doesn't start on this PC.");
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        File.Replace(fresh, program, null);
+                        break;
+                    }
+                    catch (Exception error) when ((error is IOException or UnauthorizedAccessException) && attempt < 6)
+                    {
+                        Thread.Sleep(400); // Antivirus reading the new file.
+                    }
+                }
+            });
+        }
+        catch (Exception error) when (!cancel.IsCancellationRequested)
+        {
+            Log(error);
+        }
+        finally
+        {
+            try { File.Delete(fresh); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private static bool Starts(string program)
+    {
+        using var process = Process.Start(new ProcessStartInfo(program, "--version") { UseShellExecute = false, CreateNoWindow = true });
+        if (process.WaitForExit(20000))
+            return process.ExitCode == 0;
+        try { process.Kill(); } catch (InvalidOperationException) { }
+        return false;
+    }
+
+    private static async Task<string> YtDlpHash(HttpClient http, CancellationToken cancel)
+    {
+        string sums = await GetString(http, YtDlpSource + "SHA2-256SUMS", cancel);
+        var line = Regex.Match(sums, @"^([0-9a-fA-F]{64})\s+\*?yt-dlp\.exe\s*$", RegexOptions.Multiline);
+        return line.Success ? line.Groups[1].Value.ToUpperInvariant() : throw new IOException("No checksum for yt-dlp.exe.");
+    }
+
     private static async Task<string> GetString(HttpClient http, string url, CancellationToken cancel)
     {
         using var response = await http.GetAsync(url, cancel);
@@ -363,12 +425,16 @@ internal static class Installer
         return match.Success ? match.Value : throw new IOException("Checksum not found.");
     }
 
-    private static void Verify(string file, string expected)
+    private static string Hash(string file)
     {
         using var sha = SHA256.Create();
         using var stream = File.OpenRead(file);
-        string actual = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
-        if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
+        return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+    }
+
+    private static void Verify(string file, string expected)
+    {
+        if (!Hash(file).Equals(expected, StringComparison.OrdinalIgnoreCase))
             throw new IOException("The download did not match its published checksum.");
     }
 
