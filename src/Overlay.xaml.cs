@@ -3125,7 +3125,12 @@ CopyButton.Content = "Copy";
         });
         RunJob(copy, $"Downloading as {format.ToUpperInvariant()}…", async () =>
         {
-            string output = await LinkDownloader.DownloadAsync(link, format, destination, progress, cancellation.Token);
+            var status = new Progress<string>(step =>
+            {
+                if (jobCancellation == cancellation && !cancellation.IsCancellationRequested)
+                    ReportJob(null, step);
+            });
+            string output = await LinkDownloader.DownloadAsync(link, format, destination, progress, cancellation.Token, status);
             return (output, System.IO.Path.GetFileName(output));
         }, cancellation);
     }

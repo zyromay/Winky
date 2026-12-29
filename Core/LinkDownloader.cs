@@ -35,7 +35,7 @@ internal static class LinkDownloader
     }
 
     internal static async Task<string> DownloadAsync(Uri link, string format, string destination,
-        IProgress<int>? progress, CancellationToken cancellationToken)
+        IProgress<int>? progress, CancellationToken cancellationToken, IProgress<string>? status = null)
     {
         if (!IsWebLink(link) || format is not ("mp4" or "mp3"))
             throw new ConversionException("Paste a web link and choose MP4 or MP3.");
@@ -65,7 +65,7 @@ internal static class LinkDownloader
                 "--ignore-config", "--no-playlist", "--playlist-items", "1", "--no-simulate",
                 "--newline", "--color", "never", "--progress", "--progress-template",
                 "download:" + ProgressPrefix + "%(info.vcodec)s|%(info.acodec)s|%(progress._percent_str)s",
-                "--ffmpeg-location", ffmpeg, "-o", Path.Combine(staging, "media.%(ext)s")
+                "--ffmpeg-location", ffmpeg, "-o", Path.Combine(staging.Replace("%", "%%"), "media.%(ext)s")
             };
             if (ExternalTools.Find("node.exe") is string node)
                 arguments.AddRange(new[] { "--js-runtimes", "node:" + node });
@@ -76,8 +76,35 @@ internal static class LinkDownloader
             arguments.Add("--");
             arguments.Add(link.AbsoluteUri);
 
-            int shown = -1;
-            var (code, _, errors) = await ExternalTools.Run(downloader, arguments, cancellationToken, line =>
+            var (code, errors) = await RunAsync().ConfigureAwait(false);
+            // The site may have changed since this yt-dlp came out: once more, if there is a newer one.
+            if (code != 0 && !errors.Contains("DRM", StringComparison.OrdinalIgnoreCase))
+            {
+                status?.Report("Checking for a newer downloader…");
+                if (await DownloaderUpdate.TryNowAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    status?.Report("Trying again…");
+                    (code, errors) = await RunAsync().ConfigureAwait(false);
+                }
+            }
+            else
+                DownloaderUpdate.CheckLater();
+            if (code != 0)
+                throw new ConversionException(ExplainError(errors));
+
+            async Task<(int Code, string Errors)> RunAsync()
+            {
+                await DownloaderUpdate.InUse.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    int shown = -1;
+                    var (exit, _, text) = await ExternalTools.Run(downloader, arguments, cancellationToken, line => ReadProgress(line, ref shown), killTree: true).ConfigureAwait(false);
+                    return (exit, text);
+                }
+                finally { DownloaderUpdate.InUse.Release(); }
+            }
+
+            void ReadProgress(string line, ref int shown)
             {
                 if (!line.StartsWith(ProgressPrefix, StringComparison.Ordinal))
                     return;
@@ -95,9 +122,7 @@ internal static class LinkDownloader
                     if ((int)value > shown)
                         progress?.Report(shown = (int)value);
                 }
-            }, killTree: true).ConfigureAwait(false);
-            if (code != 0)
-                throw new ConversionException(ExplainError(errors));
+            }
 
             string result = Path.Combine(staging, "media." + format);
             if (ExternalTools.Weight(result) is not long bytes || bytes <= 0)
@@ -138,6 +163,8 @@ internal static class LinkDownloader
             return "This site or link is unsupported.";
         if (errors.Contains("DRM", StringComparison.OrdinalIgnoreCase))
             return "This content is protected by DRM.";
+        if (errors.Contains("not a bot", StringComparison.OrdinalIgnoreCase))
+            return "The site is blocking downloads from your connection for now. Try again later or from another network.";
         if (errors.Contains("Sign in", StringComparison.OrdinalIgnoreCase))
             return "The site requires sign-in or verification. Try a public link.";
         if (errors.Contains("JavaScript runtime", StringComparison.OrdinalIgnoreCase))
