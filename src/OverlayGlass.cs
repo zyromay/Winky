@@ -209,11 +209,17 @@ internal sealed class OverlayGlass : FrameworkElement
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmFlush();
 
-    // Capture while the palette is open: Winky's window is excluded from the capture (Windows 10 2004+),
-    // so the glass follows windows that open or move underneath. Without exclusion nothing is captured,
-    // otherwise the glass would photograph itself. The "fingerprint" value skips useless updates.
+    // Capture while the palette is open, without Winky's window: the glass follows windows that open or move
+    // underneath. ScreenBehind does it without anyone noticing; where it can't, the window leaves every capture for
+    // a moment (Windows 10 2004+), and it blinks for whoever watches a shared screen. Without either nothing is
+    // captured, otherwise the glass would photograph itself. The "fingerprint" value skips useless updates.
     internal static BitmapSource? CaptureBehind(IntPtr window, System.Drawing.Rectangle bounds, out long fingerprint)
     {
+        if (TrySnapshotBehind(window, bounds, out var behind))
+        {
+            fingerprint = behind.Fingerprint;
+            return behind.Snapshot;
+        }
         fingerprint = 0;
         if (!SetWindowDisplayAffinity(window, 0x11))
             return null;
@@ -235,6 +241,9 @@ internal sealed class OverlayGlass : FrameworkElement
     internal static async System.Threading.Tasks.Task<(BitmapSource? Snapshot, long Fingerprint)> CaptureBehindAsync(
         IntPtr window, System.Drawing.Rectangle bounds, Func<bool>? stayExcluded = null)
     {
+        var (found, behind) = await System.Threading.Tasks.Task.Run(() => (TrySnapshotBehind(window, bounds, out var result), result));
+        if (found)
+            return behind;
         if (!SetWindowDisplayAffinity(window, 0x11))
             return (null, 0);
         try
@@ -253,6 +262,9 @@ internal sealed class OverlayGlass : FrameworkElement
         }
     }
 
+    private static bool TrySnapshotBehind(IntPtr window, System.Drawing.Rectangle bounds, out (BitmapSource? Snapshot, long Fingerprint) result) =>
+        ScreenBehind.TryRead(window, bounds, (scan0, stride) => ((BitmapSource?)ReadSnapshot(scan0, stride, bounds.Width, bounds.Height, out long fingerprint), fingerprint), out result);
+
     internal static void IncludeInCapture(IntPtr window) => SetWindowDisplayAffinity(window, 0);
 
     // A capture of part of the screen as raw BGRA rows in a pooled buffer (stride = width × 4), for patches:
@@ -262,6 +274,10 @@ internal sealed class OverlayGlass : FrameworkElement
     internal static async System.Threading.Tasks.Task<RawCapture?> CaptureBehindRawAsync(
         IntPtr window, System.Drawing.Rectangle bounds, Func<bool>? stayExcluded = null)
     {
+        var (found, behind) = await System.Threading.Tasks.Task.Run(() =>
+            (ScreenBehind.TryRead(window, bounds, (scan0, stride) => ReadRaw(scan0, stride, bounds.Width, bounds.Height), out var result), result));
+        if (found)
+            return behind;
         if (!SetWindowDisplayAffinity(window, 0x11))
             return null;
         try
@@ -302,29 +318,12 @@ internal sealed class OverlayGlass : FrameworkElement
                     graphics.CopyFromScreen(bounds.Location, System.Drawing.Point.Empty, bounds.Size);
                 var data = captureBitmap.LockBits(new System.Drawing.Rectangle(System.Drawing.Point.Empty, bounds.Size),
                     System.Drawing.Imaging.ImageLockMode.ReadOnly, captureBitmap.PixelFormat);
-                byte[]? buffer = null;
                 try
                 {
-                    int rowBytes = bounds.Width * 4;
-                    int totalBytes = rowBytes * bounds.Height;
-                    buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(totalBytes);
-                    if (data.Stride == rowBytes)
-                        System.Runtime.InteropServices.Marshal.Copy(data.Scan0, buffer, 0, totalBytes);
-                    else
-                        for (int y = 0; y < bounds.Height; y++)
-                            System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * data.Stride, buffer, y * rowBytes, rowBytes);
-                    long hash = 17;
-                    for (int y = 0; y < bounds.Height; y += 6)
-                        for (int x = y % 12; x < bounds.Width; x += 12)
-                            hash = hash * 31 + (BitConverter.ToInt32(buffer, y * rowBytes + x * 4) & 0xFFFFFF);
-                    var result = new RawCapture(buffer, bounds.Width, bounds.Height, hash);
-                    buffer = null;
-                    return result;
+                    return ReadRaw(data.Scan0, data.Stride, bounds.Width, bounds.Height);
                 }
                 finally
                 {
-                    if (buffer is not null)
-                        System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
                     captureBitmap.UnlockBits(data);
                 }
             }
@@ -333,6 +332,45 @@ internal sealed class OverlayGlass : FrameworkElement
                 return null;
             }
         }
+    }
+
+    private static RawCapture ReadRaw(IntPtr scan0, int stride, int width, int height)
+    {
+        int rowBytes = width * 4;
+        byte[]? buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(rowBytes * height);
+        try
+        {
+            if (stride == rowBytes)
+                System.Runtime.InteropServices.Marshal.Copy(scan0, buffer, 0, rowBytes * height);
+            else
+                for (int y = 0; y < height; y++)
+                    System.Runtime.InteropServices.Marshal.Copy(scan0 + y * stride, buffer, y * rowBytes, rowBytes);
+            long hash = 17;
+            for (int y = 0; y < height; y += 6)
+                for (int x = y % 12; x < width; x += 12)
+                    hash = hash * 31 + (BitConverter.ToInt32(buffer, y * rowBytes + x * 4) & 0xFFFFFF);
+            var result = new RawCapture(buffer, width, height, hash);
+            buffer = null;
+            return result;
+        }
+        finally
+        {
+            if (buffer is not null)
+                System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static BitmapSource ReadSnapshot(IntPtr scan0, int stride, int width, int height, out long fingerprint)
+    {
+        long hash = 17;
+        for (int y = 0; y < height; y += 6)
+            for (int x = y % 12; x < width; x += 12)
+                hash = hash * 31 + (System.Runtime.InteropServices.Marshal.ReadInt32(scan0, y * stride + x * 4) & 0xFFFFFF);
+        fingerprint = hash;
+        // The last row ends at its last pixel: when the rows are part of a wider picture, the rest isn't ours.
+        var snapshot = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgr32, null, scan0, stride * (height - 1) + width * 4, stride);
+        snapshot.Freeze();
+        return snapshot;
     }
 
     internal static BitmapSource? CaptureDesktop(System.Drawing.Rectangle bounds) => CaptureDesktop(bounds, out _);
@@ -352,15 +390,7 @@ internal sealed class OverlayGlass : FrameworkElement
                 System.Drawing.Imaging.ImageLockMode.ReadOnly, bitmap.PixelFormat);
             try
             {
-                long hash = 17;
-                for (int y = 0; y < bounds.Height; y += 6)
-                    for (int x = y % 12; x < bounds.Width; x += 12)
-                        hash = hash * 31 + (System.Runtime.InteropServices.Marshal.ReadInt32(data.Scan0, y * data.Stride + x * 4) & 0xFFFFFF);
-                fingerprint = hash;
-                var snapshot = BitmapSource.Create(bounds.Width, bounds.Height, 96, 96,
-                    PixelFormats.Bgr32, null, data.Scan0, data.Stride * bounds.Height, data.Stride);
-                snapshot.Freeze();
-                return snapshot;
+                return ReadSnapshot(data.Scan0, data.Stride, bounds.Width, bounds.Height, out fingerprint);
             }
             finally
             {
