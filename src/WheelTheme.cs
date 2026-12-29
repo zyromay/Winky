@@ -54,7 +54,7 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
     // Tint, EdgeLight, Shadow, Corners and Gradient: the other sliders, .5 = the look Winky ships with.
 
     internal static double CornerScale(double corners) =>
-        corners <= .5 ? .3 + 1.4 * Math.Max(0, corners) : 1 + 1.4 * (Math.Min(1, corners) - .5);
+        corners <= .5 ? 2 * Math.Max(0, corners) : 1 + 1.4 * (Math.Min(1, corners) - .5);
     internal const double DefaultGlass = .6;
     internal static readonly WheelTheme Default = new("#190D26", "#C77BFF");
 

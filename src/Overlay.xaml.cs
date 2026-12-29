@@ -778,9 +778,15 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             Math.Clamp(shift, 8 - start, Math.Max(8 - start, extent - end - 8));
     }
 
+    private const double ClickSlack = 8;
+    private Point palettePress;
+    private bool paletteMoved;
+
     private void StartPaletteDrag(object sender, System.Windows.Controls.Primitives.DragStartedEventArgs e)
     {
-        paletteDragOffset = Mouse.GetPosition(Backdrop) - ToolPicker.TranslatePoint(new Point(), Backdrop);
+        palettePress = Mouse.GetPosition(Backdrop);
+        paletteDragOffset = palettePress - ToolPicker.TranslatePoint(new Point(), Backdrop);
+        paletteMoved = false;
         paletteDragging = true;
         glassRefresh.Interval = GlassDragInterval;
         SweepGlass();
@@ -789,8 +795,18 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
 
     private void MovePaletteDrag(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
     {
+        var pointer = Mouse.GetPosition(Backdrop);
+        if (!paletteMoved)
+        {
+            // The hand shifts a little while clicking: the palette stays still until it is clearly being dragged.
+            var shift = pointer - palettePress;
+            if (shift.Length < ClickSlack)
+                return;
+            paletteMoved = true;
+            paletteDragOffset += shift; // it starts from where it is, without a jump
+        }
         // Coalesce mouse events before shifting either the content or the lens.
-        draggedPalettePosition = Mouse.GetPosition(Backdrop) - paletteDragOffset;
+        draggedPalettePosition = pointer - paletteDragOffset;
         RequestGlass();
     }
 
@@ -807,7 +823,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         GlassScene.Follow(fast: false); // the full glass again at the spot where it was dropped
         RequestGlass();
         // a press on the logo that didn't move the palette is a click: Winky winks back
-        if (Math.Abs(e.HorizontalChange) < 3 && Math.Abs(e.VerticalChange) < 3)
+        if (!paletteMoved && !e.Canceled)
             Wink();
     }
 
