@@ -4,7 +4,10 @@ using System.IO;
 
 namespace Winky;
 
-internal sealed class ConversionException(string message) : Exception(message);
+internal class ConversionException(string message) : Exception(message);
+
+// Nothing went wrong: the file is already as small as it gets with these settings.
+internal sealed class NoGainException(string message) : ConversionException(message);
 
 internal readonly record struct PixelSize(int Width, int Height);
 

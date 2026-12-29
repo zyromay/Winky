@@ -102,6 +102,7 @@ public partial class Overlay : Window
     private string? currentFile;
     private readonly List<string> mediaFiles = new();
     private readonly HashSet<string> checkedFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> folderOf = new(StringComparer.OrdinalIgnoreCase); // file -> the folder it was added with
     private readonly Dictionary<string, ToggleButton> previewChecks = new(StringComparer.OrdinalIgnoreCase);
     private string[] batchFiles = Array.Empty<string>();
     private bool IsBatch => batchFiles.Length > 1;
@@ -1249,6 +1250,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
     public Overlay()
     {
         InitializeComponent();
+        pickOutputFolder = AskOutputFolder;
         SourceInitialized += (_, _) =>
         {
             var handle = new WindowInteropHelper(this).Handle;
@@ -1634,7 +1636,8 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                     previewChecks[mediaFiles[0]].Focus();
                 return;
             }
-            if (checkedFiles.Any(file => !IsSupportedFile(file)))
+            // One file gone from a folder counts as failed in the batch, it doesn't stop the others.
+            if (checkedFiles.Any(file => !folderOf.ContainsKey(file) && !IsSupportedFile(file)))
             {
                 ClosePanel();
                 Say("A selected file is missing. Deselect it or add it again.");
@@ -1874,6 +1877,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
     }
 
     private bool inDialog;
+    private Func<string?> pickOutputFolder; // a field, so that tests can answer for the dialog
     private bool? ShowPicker(Microsoft.Win32.CommonDialog picker)
     {
         inDialog = true;
@@ -1892,6 +1896,13 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         };
         if (ShowPicker(picker) == true)
             SetFiles(picker.FileNames);
+    }
+
+    private void ChooseFolder(object sender, RoutedEventArgs e)
+    {
+        var picker = new Microsoft.Win32.OpenFolderDialog { Title = "Choose folders with photos or videos", Multiselect = true };
+        if (ShowPicker(picker) == true)
+            SetFiles(picker.FolderNames);
     }
 
     private void HandleDragOver(object sender, DragEventArgs e)
@@ -1974,7 +1985,8 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         }
     }
 
-    private static bool CanSelectFiles(string[] files) => files.Any(IsSupportedFile);
+    // Asked at every move of a drag: folders are accepted without looking inside.
+    private static bool CanSelectFiles(string[] files) => files.Any(file => IsSupportedFile(file) || Directory.Exists(file));
 
     private void SetFiles(string[] files)
     {
@@ -1983,7 +1995,92 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             Hint.Text = BusyWait;
             return;
         }
-        var supported = files.Where(IsSupportedFile).Select(System.IO.Path.GetFullPath).ToArray();
+        if (files.Any(Directory.Exists))
+            AddFolders(files);
+        else
+            AddMedia(files.Where(IsSupportedFile).Select(System.IO.Path.GetFullPath).ToArray(), files.Length);
+    }
+
+    // Folders are read in the background: a big one, or one on a network drive, must not freeze the palette.
+    private async void AddFolders(string[] paths)
+    {
+        browserImport?.Cancel();
+        using var request = new CancellationTokenSource();
+        browserImport = request;
+        Hint.Text = "Reading folder…";
+        var files = new List<string>();
+        var roots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        bool cut = false;
+        try
+        {
+            await Task.Run(() =>
+            {
+                foreach (string path in paths)
+                {
+                    if (!Directory.Exists(path))
+                    {
+                        if (IsSupportedFile(path))
+                            files.Add(System.IO.Path.GetFullPath(path));
+                        continue;
+                    }
+                    string root = System.IO.Path.GetFullPath(path);
+                    string[] found = MediaFolder.Find(root, request.Token);
+                    cut |= found.Length == MediaFolder.MaxFiles;
+                    files.AddRange(found);
+                    if (found.Length > 1) // a folder with a single file is just that file
+                        foreach (string file in found)
+                            roots.TryAdd(file, root);
+                }
+            });
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            if (!request.IsCancellationRequested)
+                Hint.Text = "Could not read this folder.";
+            return;
+        }
+        finally
+        {
+            if (browserImport == request)
+                browserImport = null;
+        }
+        if (request.IsCancellationRequested)
+            return;
+        if (converting || copyingOutput)
+        {
+            Hint.Text = BusyWait;
+            return;
+        }
+        if (files.Count == 0)
+        {
+            Hint.Text = "No photos or videos in this folder.";
+            Shake(Hint);
+            return;
+        }
+        // Added again: what is no longer in the folder leaves the list.
+        var readAgain = roots.Values.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        ForgetFiles(folderOf.Where(entry => readAgain.Contains(entry.Value) && !roots.ContainsKey(entry.Key)).Select(entry => entry.Key).ToArray());
+        Hint.Text = DefaultHint;
+        AddMedia(files.ToArray(), files.Count, roots);
+        if (cut)
+            Hint.Text = $"Large folder · Only the first {Count(MediaFolder.MaxFiles)} files were added";
+    }
+
+    private void ForgetFiles(string[] files)
+    {
+        var gone = files.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        mediaFiles.RemoveAll(gone.Contains);
+        foreach (string file in files)
+        {
+            checkedFiles.Remove(file);
+            fileTraits.Remove(file);
+            previewThumbs.Remove(file);
+            folderOf.Remove(file);
+        }
+    }
+
+    private void AddMedia(string[] supported, int given, Dictionary<string, string>? roots = null)
+    {
         if (supported.Length == 0)
         {
             Hint.Text = UnsupportedFile;
@@ -1991,22 +2088,27 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             return;
         }
         browserImport?.Cancel();
+        var known = mediaFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (string file in supported)
         {
-            if (!mediaFiles.Contains(file, StringComparer.OrdinalIgnoreCase))
+            if (known.Add(file))
+            {
                 mediaFiles.Add(file);
+                if (roots?.TryGetValue(file, out string? root) == true)
+                    folderOf[file] = root;
+            }
             checkedFiles.Add(file);
             fileTraits.Remove(file); // added again: it may have changed on disk
         }
         RenderMediaPreviews();
         ApplyMediaSelection();
-        InspectFiles(supported);
+        // Files of a folder aren't opened one by one: a damaged one is reported by the batch instead of stopping it.
+        InspectFiles(supported.Where(file => !folderOf.ContainsKey(file)).ToArray());
 
         if (compact)
         {
-            foreach (string file in supported.Distinct(StringComparer.OrdinalIgnoreCase))
+            foreach (var check in supported.Select(file => mediaFiles.Count == 1 ? InputReadyBadge : previewChecks[file]).Distinct())
             {
-                var check = mediaFiles.Count == 1 ? InputReadyBadge : previewChecks[file];
                 check.ApplyTemplate();
                 if (check.Template.FindName("Tick", check) is Shape tick)
                     PlayConfirmation(check, tick);
@@ -2020,7 +2122,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             OpenTool(waiting);
         else if (!compact)
             Pulse(Hub);
-        if (supported.Length < files.Length)
+        if (supported.Length < given)
             Hint.Text = "Files added · Unsupported formats were skipped";
         TutorialMoment?.Invoke(Winky.TutorialMoment.FilesAdded);
     }
@@ -2098,8 +2200,18 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         if (!multiple)
             return;
 
+        // A folder is one row for its photos and one for its videos, however many they are.
+        var folders = mediaFiles.Where(folderOf.ContainsKey)
+            .GroupBy(file => (Root: folderOf[file].ToUpperInvariant(), Video: Converter.IsVideo(file)))
+            .ToDictionary(group => group.Key, group => group.ToArray());
         foreach (string file in mediaFiles)
         {
+            if (folderOf.TryGetValue(file, out string? root))
+            {
+                if (folders.Remove((root.ToUpperInvariant(), Converter.IsVideo(file)), out string[]? inside))
+                    AddFolderRow(root, inside);
+                continue;
+            }
             string name = System.IO.Path.GetFileName(file);
             var check = new ToggleButton
             {
@@ -2151,6 +2263,76 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         }
     }
 
+    private void AddFolderRow(string root, string[] files)
+    {
+        string name = MediaFolder.NameOf(root);
+        bool video = Converter.IsVideo(files[0]);
+        string count = $"{Count(files.Length)} {(video ? "video" : "photo")}{(files.Length == 1 ? "" : "s")}";
+        var check = new ToggleButton { Style = (Style)FindResource("PreviewCheck"), IsChecked = files.Any(checkedFiles.Contains) };
+        void Label()
+        {
+            AutomationProperties.SetName(check, $"Select {count} from {name}");
+            check.ToolTip = check.IsChecked == true ? "Deselect" : "Select for processing";
+        }
+        void Change(object sender, RoutedEventArgs e)
+        {
+            foreach (string file in files)
+                if (check.IsChecked == true) checkedFiles.Add(file);
+                else checkedFiles.Remove(file);
+            Label();
+            ApplyMediaSelection();
+        }
+        Label();
+        check.Checked += Change;
+        check.Unchecked += Change;
+        foreach (string file in files)
+            previewChecks[file] = check;
+
+        var artwork = new Grid { Width = 32, Height = 32, Margin = new Thickness(0, 0, 10, 0) };
+        var circle = new Ellipse();
+        circle.SetResourceReference(Shape.FillProperty, "HubBackground");
+        var icon = new System.Windows.Shapes.Path
+        {
+            Width = 15, Height = 13, Stretch = Stretch.Uniform, StrokeThickness = 1.4, StrokeLineJoin = PenLineJoin.Round,
+            Data = Geometry.Parse("M 1,13 V 2.5 H 6 L 8,4.5 H 15 V 13 Z"),
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
+        icon.SetResourceReference(Shape.StrokeProperty, "WheelInk");
+        artwork.Children.Add(circle);
+        artwork.Children.Add(icon);
+
+        var bin = new Button
+        {
+            Style = (Style)FindResource("PaletteCommand"), Width = 24, Height = 24, Padding = new Thickness(0), Margin = new Thickness(2, 0, 0, 0),
+            HorizontalContentAlignment = HorizontalAlignment.Center, ToolTip = "Remove from the list",
+            Content = new System.Windows.Shapes.Path { Style = (Style)FindResource("BinIcon") }
+        };
+        AutomationProperties.SetName(bin, $"Remove {count} from {name}");
+        bin.Click += (_, _) => RemoveMedia(files);
+
+        var title = new TextBlock { Text = name, FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+        var detail = new TextBlock { Text = count, FontSize = 11, Opacity = 0.9 };
+        title.SetResourceReference(TextBlock.ForegroundProperty, "WheelInk");
+        detail.SetResourceReference(TextBlock.ForegroundProperty, "WheelInk");
+        var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0),
+            Background = Brushes.Transparent, ToolTip = $"{root}\nSubfolders included" };
+        labels.Children.Add(title);
+        labels.Children.Add(detail);
+
+        DockPanel.SetDock(artwork, Dock.Left);
+        DockPanel.SetDock(bin, Dock.Right);
+        DockPanel.SetDock(check, Dock.Right);
+        var row = new DockPanel();
+        row.Children.Add(artwork);
+        row.Children.Add(bin);
+        row.Children.Add(check);
+        row.Children.Add(labels);
+        var tile = new Border { Padding = new Thickness(10, 4, 4, 4), Margin = new Thickness(0, 0, 0, 4), Child = row };
+        tile.SetResourceReference(Border.CornerRadiusProperty, "InnerCorners");
+        tile.SetResourceReference(Border.BackgroundProperty, "SourceSurface");
+        MediaTiles.Children.Add(tile);
+    }
+
     // Rows that scroll under the top or bottom edge fade out softly instead of being cut by a hard line.
     private void FadeMediaEdges(object sender, ScrollChangedEventArgs e)
     {
@@ -2175,18 +2357,17 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         MediaPreviews.OpacityMask = mask;
     }
 
-    // Removes a single file from the list; the last one left becomes the selected file.
-    private void RemoveMediaFile(string file)
+    private void RemoveMediaFile(string file) => RemoveMedia(new[] { file });
+
+    // Removes a file, or the files of a folder, from the list; the last one left becomes the selected file.
+    private void RemoveMedia(string[] files)
     {
         if (converting || copyingOutput)
         {
             Hint.Text = BusyWait;
             return;
         }
-        mediaFiles.Remove(file);
-        checkedFiles.Remove(file);
-        fileTraits.Remove(file);
-        previewThumbs.Remove(file);
+        ForgetFiles(files);
         if (mediaFiles.Count == 0)
         {
             ResetWheel();
@@ -2383,6 +2564,7 @@ CopyButton.Content = "Copy";
         inspectRevision++;
         mediaFiles.Clear();
         checkedFiles.Clear();
+        folderOf.Clear();
         fileTraits.Clear();
         previewThumbs.Clear();
         RenderMediaPreviews();
@@ -2963,25 +3145,34 @@ CopyButton.Content = "Copy";
         await Converter.CompressAsync(source, target, quality, size, destination, token, overwrite: false);
     }
 
+    private string? AskOutputFolder()
+    {
+        var picker = new Microsoft.Win32.OpenFolderDialog { Title = "Choose an output folder" };
+        return ShowPicker(picker) == true ? picker.FolderName : null;
+    }
+
     private void StartBatchExport(string target, string suffix, string mediaLabel,
         Func<string, string, CancellationToken, Task> export, Predicate<string>? skip = null, Func<string, string>? targetForSource = null)
     {
         string[] sources = batchFiles;
-        var picker = new Microsoft.Win32.OpenFolderDialog { Title = "Choose an output folder" };
-        if (ShowPicker(picker) != true)
+        var roots = sources.Where(folderOf.ContainsKey).ToDictionary(file => file, file => folderOf[file], StringComparer.OrdinalIgnoreCase);
+        if (pickOutputFolder() is not string folder)
             return;
 
         ClosePanel();
         var cancellation = new CancellationTokenSource();
-        RunJob(false, "Preparing files…", () => ExportBatch(sources, picker.FolderName, target,
-            suffix, mediaLabel, export, skip, cancellation.Token, targetForSource), cancellation);
+        RunJob(false, "Preparing files…", () => ExportBatch(sources, folder, target,
+            suffix, mediaLabel, export, skip, cancellation.Token, targetForSource, roots), cancellation);
     }
 
     private async Task<(string Output, string Summary)> ExportBatch(string[] sources, string folder, string target,
         string suffix, string mediaLabel, Func<string, string, CancellationToken, Task> export,
-        Predicate<string>? skip, CancellationToken cancellationToken, Func<string, string>? targetForSource = null)
+        Predicate<string>? skip, CancellationToken cancellationToken, Func<string, string>? targetForSource = null,
+        IReadOnlyDictionary<string, string>? roots = null)
     {
-        int saved = 0, skipped = 0, failed = 0;
+        // A folder comes out as a new folder next to the other results ("Holidays-min"), with the same subfolders and file names.
+        var outputs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        int saved = 0, skipped = 0, failed = 0, small = 0;
         string? firstError = null;
         for (int i = 0; i < sources.Length && !cancellationToken.IsCancellationRequested; i++)
         {
@@ -2994,29 +3185,61 @@ CopyButton.Content = "Copy";
             }
             // Batch progress: files done out of the total; the countdown comes from the pace so far.
             ReportJob((double)i / sources.Length, $"{mediaLabel} {i + 1} of {sources.Length} · {name}");
-            string candidate = System.IO.Path.Combine(folder, name);
             try
             {
-                string destination = Converter.FreeName(candidate, targetForSource?.Invoke(source) ?? target, suffix);
+                string candidate = System.IO.Path.Combine(folder, name), mark = suffix;
+                if (roots?.TryGetValue(source, out string? root) == true)
+                {
+                    if (!outputs.TryGetValue(root, out string? copy))
+                        outputs[root] = copy = MediaFolder.FreeFolder(folder, MediaFolder.NameOf(root) + (suffix.Length > 0 ? suffix : "-" + target));
+                    candidate = System.IO.Path.Combine(copy, System.IO.Path.GetRelativePath(root, source));
+                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(candidate)!);
+                    mark = "";
+                }
+                string destination = Converter.FreeName(candidate, targetForSource?.Invoke(source) ?? target, mark);
                 await export(source, destination, cancellationToken);
                 saved++;
                 RecordProcessed(source, destination);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
+            catch (NoGainException) { small++; }
             catch (Exception error) when (error is ConversionException or IOException or UnauthorizedAccessException)
             {
                 failed++;
                 firstError ??= $"{name}: {error.Message}";
             }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                // One bad file never costs the rest of the batch.
+                App.LogError(error);
+                failed++;
+                firstError ??= $"{name}: {(error is OutOfMemoryException ? "Not enough memory for this file." : "Something went wrong. The details are in errors.log.")}";
+            }
         }
+        foreach (string output in outputs.Values)
+            DeleteEmptyFolders(output);
         if (saved == 0 && cancellationToken.IsCancellationRequested)
             cancellationToken.ThrowIfCancellationRequested();
         string status = cancellationToken.IsCancellationRequested ? "Canceled · " : "";
-        string detail = firstError is null ? "" : $" · {firstError}";
+        string detail = (small == 0 ? "" : $" · Already small: {small}") + (firstError is null ? "" : $" · {firstError}");
         string summary = $"{status}Saved: {saved} · Skipped: {skipped} · Failed: {failed}{detail}";
         if (saved == 0)
             throw new ConversionException(summary);
-        return (folder, summary);
+        // Everything came from one folder: "Show in folder" opens its results directly.
+        return (outputs.Count == 1 && sources.All(source => roots!.ContainsKey(source)) ? outputs.Values.First() : folder, summary);
+    }
+
+    // Subfolders made for files that then failed. Only empty ones go: Delete refuses the others.
+    private static void DeleteEmptyFolders(string folder)
+    {
+        try
+        {
+            foreach (string inside in Directory.GetDirectories(folder))
+                DeleteEmptyFolders(inside);
+            if (!Directory.EnumerateFileSystemEntries(folder).Any())
+                Directory.Delete(folder);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     private void ShowDownloadPanel()
@@ -3826,17 +4049,20 @@ CopyButton.Content = "Copy";
         e.Handled = whole.DesiredSize.Width <= CompactSourceTitle.ActualWidth + .5;
     }
 
+    private static string Count(int number) => number.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+
     private void UpdateDropCue()
     {
         bool waiting = toolWaitingForFile.HasValue;
         bool photoOnly = toolWaitingForFile is BackgroundTool or UpscaleTool;
         bool multiple = mediaFiles.Count > 1;
         CompactSourceTitle.Text = multiple ? "Add files" : waiting ? (photoOnly ? "Add a photo" : "Add a photo or video")
-            : previewSource is null ? "Drop a file here"
+            : previewSource is null ? "Drop files here"
             // The type is already on the line below ("PNG · 1.2 MB"): the extension would only push the name into "…".
             : previewSource.IsFile ? System.IO.Path.GetFileNameWithoutExtension(HubTitle.Text) : HubTitle.Text;
-        CompactSourceHelp.Text = multiple ? $"{checkedFiles.Count} of {mediaFiles.Count} selected"
-            : waiting || previewSource is null ? "Or choose a file" : HubHint.Text;
+        CompactSourceHelp.Text = multiple ? (checkedFiles.Count == mediaFiles.Count ? $"{Count(mediaFiles.Count)} selected"
+                : $"{Count(checkedFiles.Count)} of {Count(mediaFiles.Count)} selected")
+            : waiting ? "Or choose a file" : previewSource is null ? "Or a whole folder" : HubHint.Text;
         // Outline only when it means something: a file is being dragged over, or a tool is waiting for one.
         bool showOutline = hubDragActive || waiting;
         CompactDropOutline.Visibility = showOutline ? Visibility.Visible : Visibility.Collapsed;
@@ -3965,6 +4191,9 @@ CopyButton.Content = "Copy";
         MediaPreviews.IsEnabled = !converting && !copyingOutput;
         InputReadyBadge.IsEnabled = MediaPreviews.IsEnabled;
         bool canClear = (previewSource is not null || mediaFiles.Count > 0) && !converting;
+        CompactChooseFolder.Visibility = mediaFiles.Count == 1 || previewSource is not null && mediaFiles.Count == 0
+            ? Visibility.Collapsed : Visibility.Visible;
+        CompactChooseFolder.IsEnabled = MediaPreviews.IsEnabled;
         ClearInputButton.Visibility = canClear && !compact ? Visibility.Visible : Visibility.Collapsed;
         CompactClearInput.Visibility = canClear && compact ? Visibility.Visible : Visibility.Collapsed;
         string clearLabel = mediaFiles.Count > 1 ? "Clear all files" : "Remove file or link";
@@ -4621,7 +4850,13 @@ CopyButton.Content = "Copy";
         string text;
         try
         {
-            if (TryImportBrowserPhoto(Clipboard.GetDataObject()))
+            var data = Clipboard.GetDataObject();
+            if (data?.GetData(DataFormats.FileDrop) is string[] paths && paths.Any(Directory.Exists))
+            {
+                SetFiles(paths);
+                return;
+            }
+            if (TryImportBrowserPhoto(data))
                 return;
             text = Clipboard.GetText();
         }
@@ -4660,6 +4895,7 @@ CopyButton.Content = "Copy";
         inspectRevision++;
         mediaFiles.Clear();
         checkedFiles.Clear();
+        folderOf.Clear();
         fileTraits.Clear();
         previewThumbs.Clear();
         RenderMediaPreviews();

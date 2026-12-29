@@ -208,7 +208,7 @@ internal static class Converter
             {
                 string advice = target == "png" && Kind(source) != "png"
                     ? "PNG makes this photo larger. Try JPG or WEBP." : "Try a lower quality setting.";
-                throw new ConversionException($"The output would be {FormatBytes(after)}, up from {FormatBytes(before)}. {advice}");
+                throw new NoGainException($"The output would be {FormatBytes(after)}, up from {FormatBytes(before)}. {advice}");
             }
             output.Commit(cancellationToken, overwrite);
             return new Compression(destination, before, after);
@@ -882,7 +882,7 @@ internal static class Converter
             }
             await ProbeVideoAsync(temporary, cancellationToken).ConfigureAwait(false);
             if (compress && after >= before)
-                throw new ConversionException($"The output would be {FormatBytes(after)}, up from {FormatBytes(before)}. Try a lower quality setting.");
+                throw new NoGainException($"The output would be {FormatBytes(after)}, up from {FormatBytes(before)}. Try a lower quality setting.");
 
             cancellationToken.ThrowIfCancellationRequested();
             // The temporary file is in the same folder: replacing happens with a single rename.

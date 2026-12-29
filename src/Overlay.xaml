@@ -502,6 +502,12 @@
                   Visibility="Collapsed" Click="ClearInput">
            <Path Style="{StaticResource BinIcon}"/>
           </Button>
+          <Button x:Name="CompactChooseFolder" DockPanel.Dock="Right" Width="28" Height="28" Margin="0,0,2,0"
+                  Padding="0" HorizontalContentAlignment="Center" Style="{StaticResource PaletteCommand}"
+                  AutomationProperties.Name="Choose a folder" ToolTip="Choose a folder" Click="ChooseFolder">
+           <Path Width="15" Height="13" Stretch="Uniform" Data="M 1,13 V 2.5 H 6 L 8,4.5 H 15 V 13 Z"
+                 Stroke="{DynamicResource WheelInk}" StrokeThickness="1.25" StrokeLineJoin="Round" IsHitTestVisible="False"/>
+          </Button>
           <ToggleButton x:Name="InputReadyBadge" DockPanel.Dock="Right" Style="{StaticResource PreviewCheck}"
                         Checked="ToggleSinglePreview" Unchecked="ToggleSinglePreview" Visibility="Collapsed"/>
           <Button x:Name="CompactSource" Margin="0" Padding="9,5,4,5" Click="ChooseFile"
