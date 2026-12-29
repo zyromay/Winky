@@ -64,8 +64,13 @@ public partial class App : Application
         // Safety net: an unexpected error is logged and the app stays open in the tray.
         DispatcherUnhandledException += (_, args) =>
         {
-            LogError(args.Exception);
             args.Handled = true;
+            if (IsGraphicsLoss(args.Exception))
+            {
+                RestartAfterGraphicsLoss(args.Exception);
+                return;
+            }
+            LogError(args.Exception);
             Notify("Something went wrong. Winky is still running.", null);
         };
         WpfImageCodec.Install();
@@ -163,6 +168,54 @@ public partial class App : Application
             StartTutorial();
         else if (!options.Background)
             OpenOverlay();
+    }
+
+    // The graphics driver restarted or ran out of memory and took WPF's drawing with it. WPF never recovers: every window
+    // stays frozen or empty and each message raises the same error, so only a new Winky helps.
+    private static bool IsGraphicsLoss(Exception error) =>
+        error is COMException { HResult: unchecked((int)0x88980406) }; // UCEERR_RENDERTHREADFAILURE
+
+    private readonly long startedAt = Environment.TickCount64;
+    private System.Windows.Threading.DispatcherTimer? restart;
+
+    private void RestartAfterGraphicsLoss(Exception error)
+    {
+        if (restart is not null)
+            return;
+        LogError(error);
+        // A job doesn't need the windows: let it finish and save first.
+        restart = new() { Interval = TimeSpan.FromSeconds(1) };
+        restart.Tick += (_, _) =>
+        {
+            if (overlay?.Working == true)
+                return;
+            restart.Stop();
+            bool open = overlay?.IsVisible == true;
+            StopWork();
+            tray?.Dispose();
+            if (registeredId is int id && messages != null)
+                UnregisterHotKey(messages.Handle, id);
+            instance?.Dispose(); // or the new one would find this one and close
+            // Lost again within a minute of starting: the graphics are not back, and trying forever would not help.
+            if (Environment.TickCount64 - startedAt > 60_000 && Environment.ProcessPath is string program)
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(program, open ? "" : "--background") { UseShellExecute = false })?.Dispose();
+                }
+                catch (System.ComponentModel.Win32Exception failure) { LogError(failure); }
+            }
+            Environment.Exit(1); // a normal shutdown would wait for the drawing that is gone
+        };
+        restart.Start();
+    }
+
+    // Whatever is still running ends with Winky, and its half-written files go away.
+    private void StopWork()
+    {
+        overlay?.Abandon();
+        ExternalTools.StopAll();
+        Unfinished.Discard();
     }
 
     internal string ShortcutText => theme.EffectiveShortcut.ToString();
@@ -668,6 +721,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         updateTimer.Stop();
+        StopWork();
         probeCancel.Cancel();
         probeCancel.Dispose();
         Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;

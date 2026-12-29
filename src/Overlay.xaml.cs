@@ -2022,7 +2022,9 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 return;
             if (!Converter.IsImage(file) || fileTraits.ContainsKey(file))
                 continue;
-            var traits = await Converter.InspectAsync(file);
+            ImageTraits traits;
+            try { traits = await Converter.InspectAsync(file); }
+            catch (OutOfMemoryException) { continue; } // nothing known about it: the tools stay on and say so if it doesn't fit
             if (revision != inspectRevision || !mediaFiles.Contains(file, StringComparer.OrdinalIgnoreCase))
                 continue;
             fileTraits[file] = traits;
@@ -2200,16 +2202,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                     if (Converter.KindOf(file) == "svg")
                         image = Converter.RenderSvg(file, null, 64);
                     else
-                    {
-                        var thumbnail = new BitmapImage();
-                        thumbnail.BeginInit();
-                        thumbnail.UriSource = new Uri(file);
-                        thumbnail.DecodePixelWidth = 64;
-                        thumbnail.CacheOption = BitmapCacheOption.OnLoad;
-                        thumbnail.EndInit();
-                        thumbnail.Freeze();
-                        image = thumbnail;
-                    }
+                        image = ResultPreview.Load(file, null, 96);
                     previewThumbs[file] = (ticks, image);
                 }
                 var brush = new ImageBrush(image) { Stretch = Stretch.UniformToFill };
@@ -2218,7 +2211,8 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 return artwork;
             }
             catch (Exception error) when (error is IOException or NotSupportedException or ArgumentException or
-                FileFormatException or OverflowException or COMException or UnauthorizedAccessException or ConversionException or System.Xml.XmlException) { }
+                FileFormatException or OverflowException or COMException or UnauthorizedAccessException or ConversionException or System.Xml.XmlException
+                or InvalidOperationException or OutOfMemoryException) { }
         }
         var icon = new System.Windows.Shapes.Path
         {
@@ -2548,7 +2542,7 @@ CopyButton.Content = "Copy";
             if (target is "jpg" or "bmp" or "avif" && MayBeTransparent(file))
                 parts.Add($"{target.ToUpperInvariant()} has no transparency: transparent areas become white.");
             if (IsAnimated(file) && activeTool is ConvertTool or UpscaleTool or BackgroundTool)
-                parts.Add("Animated GIF: only the first frame is kept.");
+                parts.Add(Converter.KindOf(file) == "tiff" ? "Several pages: only the first one is kept." : "Animated image: only the first frame is kept.");
             if (parts.Count > 0)
                 note = string.Join(" ", parts);
         }
@@ -3307,7 +3301,8 @@ CopyButton.Content = "Copy";
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception error) when (error is not OutOfMemoryException)
+        // Out of memory included: only the estimate is missing, the photo can still be exported.
+        catch (Exception error)
         {
             System.Diagnostics.Debug.WriteLine(error);
             if (estimateCancellation == cancellation)
@@ -3333,11 +3328,6 @@ CopyButton.Content = "Copy";
             compress ? "Save compressed video" : "Save converted video");
         if (destination is null)
             return;
-        if (Converter.KindOf(destination) != target)
-        {
-            Hint.Text = $"Use the .{target} extension for this format.";
-            return;
-        }
 
         ClosePanel();
         string operation = compress ? "Compressing" : "Converting";
@@ -3363,6 +3353,17 @@ CopyButton.Content = "Copy";
             }
             return (result.Output, summary);
         }, cancellation);
+    }
+
+    internal bool Working => converting || copyingOutput;
+
+    // Winky is closing: nothing may go on without it.
+    internal void Abandon()
+    {
+        StopSizeEstimate();
+        backgroundWarmup?.Cancel();
+        upscaleWarmup?.Cancel();
+        jobCancellation?.Cancel();
     }
 
     private void CancelJob(object sender, RoutedEventArgs e)
@@ -4115,7 +4116,14 @@ CopyButton.Content = "Copy";
             AddExtension = true,
             OverwritePrompt = true
         };
-        return ShowPicker(picker) == true ? picker.FileName : null;
+        if (ShowPicker(picker) != true)
+            return null;
+        // "photo.png" typed while saving a JPG would be a JPG with the wrong name, which some programs refuse to open.
+        if (Converter.KindOf(picker.FileName) == target)
+            return picker.FileName;
+        Hint.Text = $"Use the .{target} extension for this format.";
+        Shake(Hint);
+        return null;
     }
 
     internal static string SuggestedExportPath(string source, string target, string suffix)
@@ -4699,6 +4707,12 @@ CopyButton.Content = "Copy";
 
         try
         {
+            if (source.IsFile)
+            {
+                // Upright, as phones mean it to be seen, and the largest picture of an icon.
+                ShowPhoto(ResultPreview.Load(source.LocalPath, null, 768));
+                return;
+            }
             var image = new BitmapImage();
             pendingImage = image;
             image.DownloadCompleted += (_, _) =>
@@ -4710,15 +4724,16 @@ CopyButton.Content = "Copy";
             image.DecodeFailed += (_, _) => PreviewFailed(image);
             image.BeginInit();
             image.DecodePixelWidth = 512;
-            image.CacheOption = source.IsFile ? BitmapCacheOption.OnLoad : BitmapCacheOption.OnDemand;
-            image.UriSource = thumbnail ?? source;
+            image.CacheOption = BitmapCacheOption.OnDemand;
+            image.UriSource = thumbnail;
             image.EndInit();
             if (!image.IsDownloading && pendingImage == image)
                 ShowPhoto(image);
         }
         // A damaged photo raises FileFormatException, which is not an IOException; InspectFiles then says "Can't read".
         catch (Exception error) when (error is IOException or NotSupportedException or ArgumentException
-            or FileFormatException or OverflowException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+            or FileFormatException or OverflowException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException
+            or InvalidOperationException or OutOfMemoryException)
         {
             pendingImage = null;
         }
@@ -4741,7 +4756,7 @@ CopyButton.Content = "Copy";
             ? new Uri($"https://i.ytimg.com/vi/{id}/hqdefault.jpg") : null;
     }
 
-    private void ShowPhoto(BitmapImage image)
+    private void ShowPhoto(BitmapSource image)
     {
         PhotoPreview.Source = image;
         RevealPreview();

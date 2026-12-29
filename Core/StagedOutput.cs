@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Threading;
 
@@ -19,6 +19,7 @@ internal sealed class StagedOutput : IDisposable
         if (string.IsNullOrEmpty(folder) || Directory.Exists(this.destination))
             throw new ConversionException("Choose a valid destination file.");
         Path = System.IO.Path.Combine(folder, $".winky-{Guid.NewGuid():N}.{extension}");
+        Unfinished.Add(Path);
     }
 
     public long GetSize() => ExternalTools.Weight(Path) is > 0 and long size
@@ -33,6 +34,7 @@ internal sealed class StagedOutput : IDisposable
 
     public void Dispose()
     {
+        Unfinished.Remove(Path);
         if (committed)
             return;
         try { File.Delete(Path); }

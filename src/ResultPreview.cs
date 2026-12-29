@@ -305,7 +305,15 @@ internal sealed class ResultPreview : Window
     internal static BitmapSource Load(string path, PhotoshopTransfer? crop = null, int maxSide = MaxSide)
     {
         using var stream = File.OpenRead(path);
-        var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.OnDemand).Frames[0];
+        var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.OnDemand);
+        if (decoder is IconBitmapDecoder)
+        {
+            // An icon is at most 256 px: its largest picture as it is.
+            var icon = new WriteableBitmap(Converter.MainFrame(decoder));
+            icon.Freeze();
+            return icon;
+        }
+        var frame = decoder.Frames[0];
         int width = frame.PixelWidth, height = frame.PixelHeight;
         int orientation = Converter.Orientation(frame);
         stream.Position = 0;

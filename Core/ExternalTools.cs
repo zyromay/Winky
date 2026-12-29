@@ -96,6 +96,9 @@ internal static class ExternalTools
         {
             throw new ConversionException($"Could not start {Path.GetFileNameWithoutExtension(tool)}.");
         }
+        ToolJob.Add(process);
+        Running[process] = killTree;
+        using var finished = new Finished(process);
         using var registration = cancellationToken.Register(() =>
         {
             try { process.Kill(entireProcessTree: killTree); }
@@ -168,6 +171,27 @@ internal static class ExternalTools
         if (text.Length > maxChars)
             text.Remove(0, text.Length - maxChars);
         return text.ToString();
+    }
+
+    // Programs at work right now, to stop them when Winky closes.
+    private static readonly ConcurrentDictionary<Process, bool> Running = new();
+
+    private readonly struct Finished(Process process) : IDisposable
+    {
+        public void Dispose() => Running.TryRemove(process, out _);
+    }
+
+    public static void StopAll()
+    {
+        foreach (var (process, tree) in Running)
+        {
+            try
+            {
+                process.Kill(entireProcessTree: tree);
+                process.WaitForExit(2000);
+            }
+            catch (Exception error) when (error is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException) { }
+        }
     }
 
     // Engine temporary files, in the user's temp folder.

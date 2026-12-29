@@ -239,9 +239,11 @@ internal static class Upscaler
             if (!FitsFormat(new PixelSize(width, height), factor, target))
                 throw new ConversionException("Too large for WEBP. Choose PNG or JPG.");
 
+            bool alpha = HasTransparency(pixels);
+            if (alpha)
+                SpreadColors(pixels, width, height);
             var result = Enlarge(pixels, width, height, factor, model, progress, cancellationToken);
             var size = new PixelSize(width * factor, height * factor);
-            bool alpha = HasTransparency(pixels);
             if (alpha)
                 CopyAlpha(pixels, width, height, result, size);
             pixels = null!;
@@ -545,6 +547,79 @@ internal static class Upscaler
             }
         });
 
+    // Fully transparent pixels usually hide black (Remove background writes them so). The model would see a hard dark
+    // border around the subject and bring some of it inside: the colors at the edge are carried outwards first.
+    internal static void SpreadColors(byte[] pixels, int width, int height)
+    {
+        const int reach = 24;
+        long count = (long)width * height;
+        var known = new bool[count];
+        long blue = 0, green = 0, red = 0, visible = 0;
+        for (long index = 0; index < count; index++)
+        {
+            long at = index * 4;
+            if (pixels[at + 3] == 0)
+                continue;
+            known[index] = true;
+            blue += pixels[at];
+            green += pixels[at + 1];
+            red += pixels[at + 2];
+            visible++;
+        }
+        if (visible == 0 || visible == count)
+            return;
+
+        var edge = new List<long>();
+        for (long index = 0; index < count; index++)
+            if (!known[index] && Neighbors(index).Found > 0)
+                edge.Add(index);
+        for (int step = 0; step < reach && edge.Count > 0; step++)
+        {
+            // All of a ring is computed before it counts as known, so the direction of the scan leaves no trace.
+            foreach (long index in edge)
+            {
+                var (found, b, g, r) = Neighbors(index);
+                pixels[index * 4] = (byte)(b / found);
+                pixels[index * 4 + 1] = (byte)(g / found);
+                pixels[index * 4 + 2] = (byte)(r / found);
+            }
+            foreach (long index in edge)
+                known[index] = true;
+            var next = new HashSet<long>();
+            foreach (long index in edge)
+            {
+                int x = (int)(index % width), y = (int)(index / width);
+                for (int ny = Math.Max(0, y - 1); ny <= Math.Min(height - 1, y + 1); ny++)
+                    for (int nx = Math.Max(0, x - 1); nx <= Math.Min(width - 1, x + 1); nx++)
+                        if (!known[(long)ny * width + nx])
+                            next.Add((long)ny * width + nx);
+            }
+            edge = new List<long>(next);
+        }
+        // Further away only the average, so no other border is left near the subject.
+        byte meanBlue = (byte)(blue / visible), meanGreen = (byte)(green / visible), meanRed = (byte)(red / visible);
+        for (long index = 0; index < count; index++)
+            if (!known[index])
+                (pixels[index * 4], pixels[index * 4 + 1], pixels[index * 4 + 2]) = (meanBlue, meanGreen, meanRed);
+
+        (int Found, int B, int G, int R) Neighbors(long index)
+        {
+            int x = (int)(index % width), y = (int)(index / width), found = 0, b = 0, g = 0, r = 0;
+            for (int ny = Math.Max(0, y - 1); ny <= Math.Min(height - 1, y + 1); ny++)
+                for (int nx = Math.Max(0, x - 1); nx <= Math.Min(width - 1, x + 1); nx++)
+                {
+                    long other = (long)ny * width + nx;
+                    if (!known[other])
+                        continue;
+                    found++;
+                    b += pixels[other * 4];
+                    g += pixels[other * 4 + 1];
+                    r += pixels[other * 4 + 2];
+                }
+            return (found, b, g, r);
+        }
+    }
+
     // The model only sees colors: transparency is enlarged separately, in a classic smooth way.
     private static void CopyAlpha(byte[] source, int width, int height, byte[] output, PixelSize size)
     {
@@ -561,7 +636,12 @@ internal static class Upscaler
         {
             long row = (long)y * outWidth;
             for (int x = 0; x < outWidth; x++)
-                output[(row + x) * 4 + 3] = large[row + x];
+            {
+                long at = (row + x) * 4;
+                output[at + 3] = large[row + x];
+                if (large[row + x] == 0)
+                    output[at] = output[at + 1] = output[at + 2] = 0; // nothing to see: a smaller file
+            }
         });
     }
 

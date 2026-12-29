@@ -58,12 +58,13 @@ internal static class LinkDownloader
             if (string.IsNullOrEmpty(parent) || Directory.Exists(fullDestination))
                 throw new ConversionException("Choose a valid destination file.");
             staging = Path.Combine(parent, ".winky-download-" + Guid.NewGuid().ToString("N"));
+            Unfinished.Add(staging);
             Directory.CreateDirectory(staging);
             var arguments = new List<string>
             {
                 "--ignore-config", "--no-playlist", "--playlist-items", "1", "--no-simulate",
                 "--newline", "--color", "never", "--progress", "--progress-template",
-                "download:" + ProgressPrefix + "%(progress._percent_str)s",
+                "download:" + ProgressPrefix + "%(info.vcodec)s|%(info.acodec)s|%(progress._percent_str)s",
                 "--ffmpeg-location", ffmpeg, "-o", Path.Combine(staging, "media.%(ext)s")
             };
             if (ExternalTools.Find("node.exe") is string node)
@@ -75,14 +76,25 @@ internal static class LinkDownloader
             arguments.Add("--");
             arguments.Add(link.AbsoluteUri);
 
+            int shown = -1;
             var (code, _, errors) = await ExternalTools.Run(downloader, arguments, cancellationToken, line =>
             {
                 if (!line.StartsWith(ProgressPrefix, StringComparison.Ordinal))
                     return;
-                string percent = line[ProgressPrefix.Length..].Trim().TrimEnd('%');
+                string[] parts = line[ProgressPrefix.Length..].Split('|');
+                string percent = parts[^1].Trim().TrimEnd('%');
                 if (double.TryParse(percent, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) &&
                     double.IsFinite(value) && value is >= 0 and <= 100)
-                    progress?.Report((int)value);
+                {
+                    // MP4 often arrives as two files, video then audio: one bar for both instead of filling it twice.
+                    if (format == "mp4" && parts.Length == 3 && parts[1].Trim() == "none")
+                        value *= 0.9;
+                    else if (format == "mp4" && parts.Length == 3 && parts[0].Trim() == "none")
+                        value = 90 + value * 0.1;
+                    // Streams in many pieces correct their total as they go: the bar only moves forward.
+                    if ((int)value > shown)
+                        progress?.Report(shown = (int)value);
+                }
             }, killTree: true).ConfigureAwait(false);
             if (code != 0)
                 throw new ConversionException(ExplainError(errors));
@@ -108,12 +120,15 @@ internal static class LinkDownloader
         finally
         {
             if (staging is not null)
+            {
                 try
                 {
                     if (Directory.Exists(staging))
                         Directory.Delete(staging, recursive: true);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                Unfinished.Remove(staging);
+            }
         }
     }
 

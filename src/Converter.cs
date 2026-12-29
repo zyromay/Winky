@@ -84,7 +84,7 @@ internal static class Converter
                     try
                     {
                         using var stream = File.OpenRead(path);
-                        var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+                        var frame = MainFrame(BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None));
                         // Phone photos are often stored sideways: what counts is how they should be shown.
                         return (PixelSize?)(Orientation(frame) >= 5
                             ? new PixelSize(frame.PixelHeight, frame.PixelWidth) : new PixelSize(frame.PixelWidth, frame.PixelHeight));
@@ -123,9 +123,9 @@ internal static class Converter
                 {
                     using var stream = File.OpenRead(path);
                     var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
-                    var frame = decoder.Frames[0];
+                    var frame = MainFrame(decoder);
                     bool transparent = HasAlpha(frame.Format) && HasTransparentPixels(frame);
-                    return (ImageTraits?)new ImageTraits(true, transparent, decoder.Frames.Count > 1);
+                    return (ImageTraits?)new ImageTraits(true, transparent, decoder.Frames.Count > 1 && decoder is not IconBitmapDecoder);
                 }
                 catch (Exception error) when (error is NotSupportedException or FileFormatException or System.Runtime.InteropServices.COMException
                     or ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
@@ -220,6 +220,10 @@ internal static class Converter
         catch (IOException)
         {
             throw new ConversionException("Could not save the photo. Check available disk space and close the destination file if it is open.");
+        }
+        catch (OutOfMemoryException)
+        {
+            throw new ConversionException("Not enough memory for this photo. Close other programs and try again.");
         }
         catch (Exception error) when (error is not (ConversionException or OperationCanceledException))
         {
@@ -325,7 +329,7 @@ internal static class Converter
             string kind = Kind(source);
             // In Compress mode PNG also goes through FFmpeg: WPF can't compress it well.
             bool viaFfmpeg = target is "webp" or "avif" || (target == "png" && quality.Compact);
-            if (target == "webp" && size is null && kind == "png" && !quality.Compact)
+            if (target == "webp" && size is null && kind == "png" && !quality.Compact && !HasColorProfile(source))
             {
                 await RunFfmpeg(FfmpegImageArguments(source, output, target, quality), cancellationToken);
                 return;
@@ -334,6 +338,7 @@ internal static class Converter
             // WebP, AVIF and compressed PNG are written by FFmpeg from an intermediate PNG.
             // AVIF here doesn't keep transparency, so like JPG it is flattened on white.
             string encoded = viaFfmpeg ? TemporaryFile(temporary, "png") : output;
+            bool softPalette = false; // set below: semi-transparent PNG already reduced to a palette by Winky
             string format = target switch { "webp" => "png", "avif" => "png-white", _ when viaFfmpeg => "png", _ => target };
             bool done = await OnSta(() =>
             {
@@ -342,7 +347,7 @@ internal static class Converter
                 if (image is null)
                     return false;
                 cancellationToken.ThrowIfCancellationRequested();
-                Encode(image, encoded, format, quality);
+                Write(image);
                 return true;
             });
             cancellationToken.ThrowIfCancellationRequested();
@@ -362,19 +367,55 @@ internal static class Converter
                 {
                     var image = TryLoad(decoded, size) ?? throw new ConversionException(MissingCodec(kind));
                     cancellationToken.ThrowIfCancellationRequested();
-                    Encode(image, encoded, format, quality);
+                    Write(image);
                     return true;
                 });
             }
             cancellationToken.ThrowIfCancellationRequested();
             if (viaFfmpeg)
-                await RunFfmpeg(FfmpegImageArguments(encoded, output, target, quality), cancellationToken);
+                await RunFfmpeg(softPalette
+                    ? new[] { "-i", encoded, "-frames:v", "1", "-update", "1", "-compression_level", "9", output }
+                    : FfmpegImageArguments(encoded, output, target, quality), cancellationToken);
+
+            void Write(BitmapSource image)
+            {
+                // FFmpeg's palette knows only "visible" and "invisible": soft edges (hair, shadows, cutouts) would turn jagged.
+                if (target == "png" && quality.PngColors > 0 && HasAlpha(image.Format))
+                {
+                    var (pixels, width, height) = Bgra(image);
+                    if (AlphaPalette.HasSoftAlpha(pixels))
+                    {
+                        AlphaPalette.WritePng(pixels, width, height, image.DpiX, image.DpiY, quality.PngColors, encoded, cancellationToken);
+                        softPalette = true;
+                        return;
+                    }
+                }
+                Encode(image, encoded, format, quality);
+            }
         }
         finally
         {
             foreach (string file in temporary)
                 Delete(file);
         }
+    }
+
+    // PNG with its own color profile (Mac screenshots, wide-gamut photos). FFmpeg would copy the numbers and drop the
+    // profile, changing the colors; reading it through Windows converts them.
+    private static bool HasColorProfile(string png)
+    {
+        using var reader = new BinaryReader(File.OpenRead(png));
+        var stream = reader.BaseStream;
+        stream.Position = 8;
+        while (stream.Position + 8 <= stream.Length)
+        {
+            uint length = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(reader.ReadUInt32());
+            string name = System.Text.Encoding.ASCII.GetString(reader.ReadBytes(4));
+            if (name is "iCCP" or "IDAT")
+                return name == "iCCP";
+            stream.Position += length + 4L;
+        }
+        return false;
     }
 
     private static string[] FfmpegImageArguments(string input, string output, string target, ImageQuality quality) => target switch
@@ -445,7 +486,7 @@ internal static class Converter
         try
         {
             using var stream = File.OpenRead(path);
-            var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
+            var frame = MainFrame(BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad));
             if (frame.PixelWidth < 1 || frame.PixelHeight < 1)
                 return null;
             image = Upright(frame);
@@ -460,6 +501,12 @@ internal static class Converter
         return new TransformedBitmap(image, new ScaleTransform(
             (double)wanted.Width / image.PixelWidth, (double)wanted.Height / image.PixelHeight));
     }
+
+    // An icon holds the same picture at several sizes, smallest first for Windows: the one to use is the largest.
+    // Everything else starts from its first frame or page.
+    internal static BitmapFrame MainFrame(BitmapDecoder decoder) => decoder is IconBitmapDecoder
+        ? decoder.Frames.OrderByDescending(frame => (long)frame.PixelWidth * frame.PixelHeight).ThenByDescending(frame => frame.Format.BitsPerPixel).First()
+        : decoder.Frames[0];
 
     // EXIF orientation (tag 274): 1 = upright, 2–8 = mirrored and/or rotated. WPF doesn't apply it
     // and metadata isn't copied to the new file, so without this fix phone photos would come out sideways.
@@ -698,7 +745,7 @@ internal static class Converter
     public static async Task<VideoInfo> ProbeVideoAsync(string path, CancellationToken cancellationToken = default)
     {
         var (code, output, errors) = await Run(FindTool("ffprobe.exe"), new[] { "-v", "error", "-select_streams", "V:0",
-            "-show_entries", "stream=width,height,duration:format=duration", "-of", "json", Path.GetFullPath(path) },
+            "-show_entries", "stream=width,height,duration:stream_side_data=rotation:format=duration", "-of", "json", Path.GetFullPath(path) },
             cancellationToken).ConfigureAwait(false);
         if (code != 0)
         {
@@ -718,6 +765,11 @@ internal static class Converter
                 || width <= 0 || height <= 0)
                 throw new ConversionException("Could not read the video dimensions.");
 
+            // Phone videos are stored lying down with a rotation: the size shown is the one people see.
+            if (stream.TryGetProperty("side_data_list", out var sides) && sides.ValueKind == JsonValueKind.Array
+                && sides.EnumerateArray().Any(side => side.TryGetProperty("rotation", out var turn)
+                    && turn.TryGetDouble(out double degrees) && Math.Abs(degrees) % 180 == 90))
+                (width, height) = (height, width);
             double? duration = ProbeDuration(stream);
             if (duration is null && root.TryGetProperty("format", out var format))
                 duration = ProbeDuration(format);
@@ -796,6 +848,7 @@ internal static class Converter
         if (string.IsNullOrEmpty(outputDir) || Directory.Exists(output))
             throw new ConversionException("Choose a valid destination file.");
         string temporary = Path.Combine(outputDir, $".winky-{Guid.NewGuid():N}.{target}");
+        Unfinished.Add(temporary);
         try
         {
             var info = await ProbeVideoAsync(source, cancellationToken).ConfigureAwait(false);
@@ -847,6 +900,7 @@ internal static class Converter
         finally
         {
             Delete(temporary);
+            Unfinished.Remove(temporary);
         }
     }, cancellationToken);
 
@@ -920,6 +974,8 @@ internal static class Converter
             case "webm":
                 arguments.AddRange(new[] { "-c:v", "libvpx-vp9", "-crf", quality.Vp9Crf.ToString(CultureInfo.InvariantCulture),
                     "-b:v", "0", "-row-mt", "1", "-cpu-used", "4", "-c:a", "libopus",
+                    // Opus refuses the "side" surround layout of most films (AC3): the nearest one it knows is used.
+                    "-af", "aformat=channel_layouts=mono|stereo|3.0|quad|5.0|5.1|6.1|7.1",
                     "-b:a", quality.OpusKbps.ToString(CultureInfo.InvariantCulture) + "k" });
                 break;
             default:
