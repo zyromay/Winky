@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.1.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center">
@@ -47,24 +47,24 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.0.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.1.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center"><img src="docs/assets/winky/head-more.png" alt="More" width="100%"></p>
 
 <details>
-<summary><b>What's new in 1.1.0</b></summary>
+<summary><b>What's new in 1.1.1</b></summary>
 <br>
 
-- **WinkyUpscaler V2.** New Fast and Detailed models. Faces, hair and text look more natural, and blurry photos come out clearer.
-- **Faster upscaling.** A 1600 × 1068 photo at ×4 went from 5.8 to 2.6 seconds with Detailed and from 1.0 to 0.6 with Fast, on a GTX 1660 Ti.
-- **Much faster Remove background.** A new DirectX 12 engine takes about a second per photo on the same card, with the same result and far less graphics memory.
-- **Before & after for upscaling.** Select **Compare** on the result, then drag the handle or zoom in.
-- **Photos up to 500 megapixels** (it was 150), if your PC has enough memory.
-- **Your PC stays responsive** while Winky works, and WebP saving is faster.
-- **A What's new page** after each update, and the terms are asked only once.
+- **Whole folders.** Drop a folder on the palette, or pick it with the folder icon. Subfolders are included, the results go to a new folder and your originals stay as they are.
+- **Downloads that keep up.** The downloader is updated together with Winky, and again when a download fails.
+- **Cleaner transparent images.** No dark edge on upscaled cutouts, and soft edges are kept in compressed PNGs.
+- **A calmer palette.** An auto-hidden taskbar opens while Winky is on screen, and the palette is steadier when you share your screen.
+- **Many small fixes** for phone videos, surround sound, icons and very large photos.
 
-Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v1.1.0).
+New in 1.1.0: the WinkyUpscaler V2 models, a much faster Remove background and photos up to 500 megapixels.
+
+Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v1.1.1).
 
 </details>
 
