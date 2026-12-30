@@ -150,7 +150,7 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 
 </details>
 
-<p align="center">If Winky saves you time, leave a ⭐ or <a href="https://ko-fi.com/winkyupscale">buy me a coffee</a></p>
+<p align="center">Winky is made by one person and will always be free and open source.<br>If it saves you time, leave a ⭐ or <a href="https://ko-fi.com/winkyupscale">buy me a coffee</a></p>
 
 <p align="center">
   <a href="https://github.com/zyromay/Winky"><img src="https://getwinky.me/download/stars.svg?v=4" alt="Star history of Winky since launch" width="100%"></a>
