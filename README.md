@@ -159,3 +159,5 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 The source code is under the [MIT License](LICENSE). The [WinkyUpscaler V2](https://github.com/zyromay/WinkyUpscaler-2) models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 See the [code signing policy](docs/CODE-SIGNING.md).
+
+<sub>Winky is free and stays free. If you'd like to help, there's a <a href="https://ko-fi.com/winkyupscale">Ko-fi</a>.</sub>
