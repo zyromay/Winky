@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.1.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.2.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center">
@@ -22,12 +22,13 @@
 </p>
 
 <p align="center">
-  <a href="https://getwinky.me"><img src="docs/assets/winky/btn-website.png" alt="Website" width="130"></a>
-  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="docs/assets/winky/btn-releases.png" alt="Release notes and checksum" width="130"></a>
-  <a href="https://www.youtube.com/@winkytools"><img src="docs/assets/winky/btn-youtube.png" alt="YouTube" width="130"></a>
-  <a href="https://www.instagram.com/winkytools/"><img src="docs/assets/winky/btn-instagram.png" alt="Instagram" width="130"></a>
-  <a href="https://www.tiktok.com/@winkytools"><img src="docs/assets/winky/btn-tiktok.png" alt="TikTok" width="130"></a>
-  <a href="https://ko-fi.com/winkyupscale"><img src="docs/assets/winky/btn-kofi.png" alt="Support Winky on Ko-fi" width="130"></a>
+  <a href="https://getwinky.me"><img src="docs/assets/winky/btn-website.png" alt="Website" width="112"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="docs/assets/winky/btn-releases.png" alt="Release notes and checksum" width="112"></a>
+  <a href="https://www.youtube.com/@winkytools"><img src="docs/assets/winky/btn-youtube.png" alt="YouTube" width="112"></a>
+  <a href="https://www.instagram.com/winkytools/"><img src="docs/assets/winky/btn-instagram.png" alt="Instagram" width="112"></a>
+  <a href="https://www.tiktok.com/@winkytools"><img src="docs/assets/winky/btn-tiktok.png" alt="TikTok" width="112"></a>
+  <a href="https://ko-fi.com/winkyupscale"><img src="docs/assets/winky/btn-kofi.png" alt="Support Winky on Ko-fi" width="112"></a>
+  <a href="https://discord.gg/vNf93RhwEU"><img src="docs/assets/winky/btn-discord.png" alt="Join the Winky Discord" width="112"></a>
 </p>
 
 <p align="center"><img src="docs/assets/winky/head-action.png" alt="See it in action" width="100%"></p>
@@ -48,24 +49,24 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.1.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.2.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center"><img src="docs/assets/winky/head-more.png" alt="More" width="100%"></p>
 
 <details>
-<summary><b>What's new in 1.1.1</b></summary>
+<summary><b>What's new in 1.1.2</b></summary>
 <br>
 
-- **Whole folders.** Drop a folder on the palette, or pick it with the folder icon. Subfolders are included, the results go to a new folder and your originals stay as they are.
-- **Downloads that keep up.** The downloader is updated together with Winky, and again when a download fails.
-- **Cleaner transparent images.** No dark edge on upscaled cutouts, and soft edges are kept in compressed PNGs.
-- **A calmer palette.** An auto-hidden taskbar opens while Winky is on screen, and the palette is steadier when you share your screen.
-- **Many small fixes** for phone videos, surround sound, icons and very large photos.
+- **Folder icon in the drop area.** Click it to pick a whole folder, click anywhere else to pick files.
+- **From one monitor to another.** Drag the palette to any of your monitors. The glass and area screenshots are also right when monitors use different scales.
+- **A list that clears itself.** Turn on **Clear the list after saving** in Settings and finished files leave on their own. The ones that failed stay.
+- **Styles that keep everything.** Your own styles now save glass, tint, gradient, edge, shadow and corners, not only the colors.
+- **A Discord server** for bugs, ideas and help: [join here](https://discord.gg/vNf93RhwEU).
 
-New in 1.1.0: the WinkyUpscaler V2 models, a much faster Remove background and photos up to 500 megapixels.
+New in 1.1.1: whole folders with their subfolders, and a downloader that stays up to date.
 
-Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v1.1.1).
+Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v1.1.2).
 
 </details>
 
