@@ -22,11 +22,12 @@
 </p>
 
 <p align="center">
-  <a href="https://getwinky.me"><img src="docs/assets/winky/btn-website.png" alt="Website" width="140"></a>
-  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="docs/assets/winky/btn-releases.png" alt="Release notes and checksum" width="140"></a>
-  <a href="https://www.youtube.com/@winkytools"><img src="docs/assets/winky/btn-youtube.png" alt="YouTube" width="140"></a>
-  <a href="https://www.instagram.com/winkytools/"><img src="docs/assets/winky/btn-instagram.png" alt="Instagram" width="140"></a>
-  <a href="https://www.tiktok.com/@winkytools"><img src="docs/assets/winky/btn-tiktok.png" alt="TikTok" width="140"></a>
+  <a href="https://getwinky.me"><img src="docs/assets/winky/btn-website.png" alt="Website" width="130"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest"><img src="docs/assets/winky/btn-releases.png" alt="Release notes and checksum" width="130"></a>
+  <a href="https://www.youtube.com/@winkytools"><img src="docs/assets/winky/btn-youtube.png" alt="YouTube" width="130"></a>
+  <a href="https://www.instagram.com/winkytools/"><img src="docs/assets/winky/btn-instagram.png" alt="Instagram" width="130"></a>
+  <a href="https://www.tiktok.com/@winkytools"><img src="docs/assets/winky/btn-tiktok.png" alt="TikTok" width="130"></a>
+  <a href="https://ko-fi.com/winkyupscale"><img src="docs/assets/winky/btn-kofi.png" alt="Support Winky on Ko-fi" width="130"></a>
 </p>
 
 <p align="center"><img src="docs/assets/winky/head-action.png" alt="See it in action" width="100%"></p>
@@ -148,7 +149,7 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 
 </details>
 
-<p align="center">If Winky saves you time, leave a ⭐</p>
+<p align="center">If Winky saves you time, leave a ⭐ or <a href="https://ko-fi.com/winkyupscale">buy me a coffee</a></p>
 
 <p align="center">
   <a href="https://github.com/zyromay/Winky"><img src="https://getwinky.me/download/stars.svg?v=4" alt="Star history of Winky since launch" width="100%"></a>
@@ -159,5 +160,3 @@ powershell -ExecutionPolicy Bypass -File .\build-release.ps1   # the setup and i
 The source code is under the [MIT License](LICENSE). The [WinkyUpscaler V2](https://github.com/zyromay/WinkyUpscaler-2) models are under the [Apache License 2.0](Models/LICENSE-WinkyUpscaler.txt). Other models, libraries and external programs keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 See the [code signing policy](docs/CODE-SIGNING.md).
-
-<sub>Winky is free and stays free. If you'd like to help, there's a <a href="https://ko-fi.com/winkyupscale">Ko-fi</a>.</sub>
