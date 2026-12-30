@@ -548,7 +548,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 glassRefresh.Stop(); // Windows without capture exclusion: keep the capture taken when opening
             return;
         }
-        if (!IsVisible || !NoteGlassChange(shot.Fingerprint, smallPatch: (long)patch.Width * patch.Height <= 500_000))
+        if (!IsVisible || screen != currentScreenBounds || !NoteGlassChange(shot.Fingerprint, smallPatch: (long)patch.Width * patch.Height <= 500_000))
         {
             OverlayGlass.Release(shot);
             return;
@@ -599,11 +599,12 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 if (!IsVisible || !glassEnabled || GlassScene.PatchArea(0) is null)
                     return;
                 var handle = new WindowInteropHelper(this).Handle;
+                var screen = Forms.Screen.FromHandle(handle).Bounds;
                 OverlayGlass.RawCapture? shot;
                 glassCapturing = true;
                 try
                 {
-                    shot = await OverlayGlass.CaptureBehindRawAsync(handle, Forms.Screen.FromHandle(handle).Bounds, () => paletteDragging);
+                    shot = await OverlayGlass.CaptureBehindRawAsync(handle, screen, () => paletteDragging);
                 }
                 finally
                 {
@@ -611,7 +612,10 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 }
                 if (shot is null)
                     return;
-                await GlassScene.SweepAsync(shot);
+                if (screen == currentScreenBounds)
+                    await GlassScene.SweepAsync(shot);
+                else
+                    OverlayGlass.Release(shot); // the palette went to another monitor meanwhile
                 glassSwept = Environment.TickCount64;
                 if (paletteDragging)
                     await System.Threading.Tasks.Task.Delay(300);
@@ -638,7 +642,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         {
             glassCapturing = false;
         }
-        if (!IsVisible)
+        if (!IsVisible || screen != currentScreenBounds)
             return;
         if (snapshot is null)
         {
@@ -811,9 +815,40 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             paletteMoved = true;
             paletteDragOffset += shift; // it starts from where it is, without a jump
         }
+        // The window covers one monitor: when the pointer crosses to another one, the palette goes with it.
+        var screen = Forms.Screen.FromPoint(Forms.Cursor.Position);
+        if (screen.Bounds != currentScreenBounds)
+        {
+            MovePaletteToScreen(screen);
+            pointer = Backdrop.PointFromScreen(new Point(Forms.Cursor.Position.X, Forms.Cursor.Position.Y));
+        }
         // Coalesce mouse events before shifting either the content or the lens.
         draggedPalettePosition = pointer - paletteDragOffset;
         RequestGlass();
+    }
+
+    private void MovePaletteToScreen(Forms.Screen screen)
+    {
+        var bounds = screen.Bounds;
+        // Taken before the palette gets there, so it isn't in the picture.
+        BitmapSource? snapshot = glassEnabled ? OverlayGlass.CaptureDesktop(bounds) : null;
+        currentScreenBounds = bounds; // captures of the other monitor still in flight are dropped when they see this
+        if (pendingPatch is { } old)
+        {
+            pendingPatch = null;
+            OverlayGlass.Release(old.Shot);
+        }
+        double before = AppliedPaletteScale;
+        ApplyPaletteSize(screen);
+        paletteDragOffset *= AppliedPaletteScale / before; // the same spot of the bar stays under the pointer
+        var handle = new WindowInteropHelper(this).Handle;
+        SetWindowPos(handle, new IntPtr(-1), bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x0010);
+        UpdateLayout();
+        GlassScene.SetDesktop(snapshot);
+        glassFingerprint = 0;
+        glassQuietCount = 0;
+        if (glassEnabled)
+            glassRefresh.Start();
     }
 
     private void EndPaletteDrag(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
@@ -861,7 +896,8 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
 
     private void Wink()
     {
-        if (!Animated || PrepareWinkLogo() is not Image logo)
+        // Also with the animations of Windows off: it is tiny and only answers a click on the logo.
+        if (PrepareWinkLogo() is not Image logo)
             return;
         // One continuous motion, no holds: every curve keeps moving until the very end, and the
         // eye changes overlap so there is never a still frame in the middle.
@@ -2250,24 +2286,36 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             row.Children.Add(bin);
             row.Children.Add(check);
             bool unreadable = IsUnreadable(file);
-            var label = new TextBlock
-            {
-                Text = unreadable ? $"{name} · Can't read" : name, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12,
-                FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0),
-                ToolTip = unreadable ? $"{file}\nCan't read this file. It may be damaged." : file,
-                Opacity = unreadable ? 0.6 : 1
-            };
-            label.SetResourceReference(TextBlock.ForegroundProperty, "WheelInk");
-            row.Children.Add(label);
-            var tile = new Border
-            {
-                Padding = new Thickness(10, 4, 4, 4), Margin = new Thickness(0, 0, 0, 4),
-                Child = row
-            };
-            tile.SetResourceReference(Border.CornerRadiusProperty, "InnerCorners");
-            tile.SetResourceReference(Border.BackgroundProperty, "SourceSurface");
-            MediaTiles.Children.Add(tile);
+            // The type is on the second line, as in the drop row: the extension would only push the name into "…".
+            var labels = RowLabels(System.IO.Path.GetFileNameWithoutExtension(file), FileDetail(file),
+                unreadable ? $"{file}\nCan't read this file. It may be damaged." : file);
+            labels.Opacity = unreadable ? 0.6 : 1;
+            row.Children.Add(labels);
+            AddMediaRow(row);
         }
+    }
+
+    // Name and detail with the same letters as the drop row.
+    private StackPanel RowLabels(string name, string detail, string tip)
+    {
+        var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0),
+            Background = Brushes.Transparent, ToolTip = tip };
+        var title = new TextBlock { Text = name, FontSize = CompactSourceTitle.FontSize, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+        var help = new TextBlock { Text = detail, FontSize = CompactSourceHelp.FontSize, Opacity = 0.9, TextTrimming = TextTrimming.CharacterEllipsis };
+        title.SetResourceReference(TextBlock.ForegroundProperty, "WheelInk");
+        help.SetResourceReference(TextBlock.ForegroundProperty, "WheelInk");
+        labels.Children.Add(title);
+        labels.Children.Add(help);
+        return labels;
+    }
+
+    // As tall as the drop row above.
+    private void AddMediaRow(DockPanel row)
+    {
+        var tile = new Border { Height = 48, Padding = new Thickness(10, 4, 4, 4), Margin = new Thickness(0, 0, 0, 4), Child = row };
+        tile.SetResourceReference(Border.CornerRadiusProperty, "InnerCorners");
+        tile.SetResourceReference(Border.BackgroundProperty, "SourceSurface");
+        MediaTiles.Children.Add(tile);
     }
 
     private void AddFolderRow(string root, string[] files)
@@ -2317,14 +2365,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         AutomationProperties.SetName(bin, $"Remove {count} from {name}");
         bin.Click += (_, _) => RemoveMedia(files);
 
-        var title = new TextBlock { Text = name, FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
-        var detail = new TextBlock { Text = count, FontSize = 11, Opacity = 0.9 };
-        title.SetResourceReference(TextBlock.ForegroundProperty, "WheelInk");
-        detail.SetResourceReference(TextBlock.ForegroundProperty, "WheelInk");
-        var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0),
-            Background = Brushes.Transparent, ToolTip = $"{root}\nSubfolders included" };
-        labels.Children.Add(title);
-        labels.Children.Add(detail);
+        var labels = RowLabels(name, count, $"{root}\nSubfolders included");
 
         DockPanel.SetDock(artwork, Dock.Left);
         DockPanel.SetDock(bin, Dock.Right);
@@ -2334,10 +2375,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         row.Children.Add(bin);
         row.Children.Add(check);
         row.Children.Add(labels);
-        var tile = new Border { Padding = new Thickness(10, 4, 4, 4), Margin = new Thickness(0, 0, 0, 4), Child = row };
-        tile.SetResourceReference(Border.CornerRadiusProperty, "InnerCorners");
-        tile.SetResourceReference(Border.BackgroundProperty, "SourceSurface");
-        MediaTiles.Children.Add(tile);
+        AddMediaRow(row);
     }
 
     // Rows that scroll under the top or bottom edge fade out softly instead of being cut by a hard line.
@@ -2593,6 +2631,32 @@ CopyButton.Content = "Copy";
         InputActions.Visibility = Visibility.Visible;
         Hint.Text = DefaultHint;
         UpdateMediaSectors();
+    }
+
+    // Files the last job is done with: with "Clear the list after saving" they leave the list. Failed ones stay.
+    private readonly List<string> savedSources = new();
+
+    private void ClearSaved(bool link)
+    {
+        if (appliedTheme?.AutoClear != true || !link && savedSources.Count == 0)
+            return;
+        // The result card stays: only the input goes.
+        var result = (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer, lastUpscaled);
+        var card = ResultActions.Visibility;
+        ForgetFiles(savedSources.ToArray());
+        savedSources.Clear();
+        if (mediaFiles.Count == 0)
+            ResetWheel();
+        else
+        {
+            if (mediaFiles.Count == 1)
+                checkedFiles.Add(mediaFiles[0]);
+            RenderMediaPreviews();
+            ApplyMediaSelection();
+            Hint.Text = DefaultHint;
+        }
+        (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer, lastUpscaled) = result;
+        ResultActions.Visibility = card;
     }
 
     private const string BusyWait = "Wait for the current job to finish, or cancel it.";
@@ -3162,6 +3226,7 @@ CopyButton.Content = "Copy";
         Func<string, string, CancellationToken, Task> export, Predicate<string>? skip = null, Func<string, string>? targetForSource = null)
     {
         string[] sources = batchFiles;
+        savedSources.Clear();
         var roots = sources.Where(folderOf.ContainsKey).ToDictionary(file => file, file => folderOf[file], StringComparer.OrdinalIgnoreCase);
         if (pickOutputFolder() is not string folder)
             return;
@@ -3206,10 +3271,11 @@ CopyButton.Content = "Copy";
                 string destination = Converter.FreeName(candidate, targetForSource?.Invoke(source) ?? target, mark);
                 await export(source, destination, cancellationToken);
                 saved++;
+                savedSources.Add(source);
                 RecordProcessed(source, destination);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
-            catch (NoGainException) { small++; }
+            catch (NoGainException) { small++; savedSources.Add(source); } // nothing left to do with it
             catch (Exception error) when (error is ConversionException or IOException or UnauthorizedAccessException)
             {
                 failed++;
@@ -4063,13 +4129,13 @@ CopyButton.Content = "Copy";
         bool waiting = toolWaitingForFile.HasValue;
         bool photoOnly = toolWaitingForFile is BackgroundTool or UpscaleTool;
         bool multiple = mediaFiles.Count > 1;
-        CompactSourceTitle.Text = multiple ? "Add files" : waiting ? (photoOnly ? "Add a photo" : "Add a photo or video")
+        CompactSourceTitle.Text = multiple ? "Add files" : waiting ? (photoOnly ? "Add a photo" : "Add a file")
             : previewSource is null ? "Drop files here"
             // The type is already on the line below ("PNG · 1.2 MB"): the extension would only push the name into "…".
             : previewSource.IsFile ? System.IO.Path.GetFileNameWithoutExtension(HubTitle.Text) : HubTitle.Text;
-        CompactSourceHelp.Text = multiple ? (checkedFiles.Count == mediaFiles.Count ? $"{Count(mediaFiles.Count)} selected"
-                : $"{Count(checkedFiles.Count)} of {Count(mediaFiles.Count)} selected")
-            : waiting ? "Or choose a file" : previewSource is null ? "Or a whole folder" : HubHint.Text;
+        CompactSourceHelp.Text = multiple ? (checkedFiles.Count == mediaFiles.Count ? $"{Count(mediaFiles.Count)} files"
+                : $"{Count(checkedFiles.Count)} of {Count(mediaFiles.Count)}")
+            : waiting || previewSource is null ? "Or browse" : HubHint.Text;
         // Outline only when it means something: a file is being dragged over, or a tool is waiting for one.
         bool showOutline = hubDragActive || waiting;
         CompactDropOutline.Visibility = showOutline ? Visibility.Visible : Visibility.Collapsed;
@@ -4201,6 +4267,9 @@ CopyButton.Content = "Copy";
         CompactChooseFolder.Visibility = mediaFiles.Count == 1 || previewSource is not null && mediaFiles.Count == 0
             ? Visibility.Collapsed : Visibility.Visible;
         CompactChooseFolder.IsEnabled = MediaPreviews.IsEnabled;
+        // Next to the bin it gets smaller and moves right, over the checks of the rows below.
+        CompactChooseFolder.Width = CompactChooseFolder.Height = canClear && compact ? 26 : 32;
+        CompactChooseFolder.Margin = new Thickness(0, 0, canClear && compact ? 0 : 10, 0);
         ClearInputButton.Visibility = canClear && !compact ? Visibility.Visible : Visibility.Collapsed;
         CompactClearInput.Visibility = canClear && compact ? Visibility.Visible : Visibility.Collapsed;
         string clearLabel = mediaFiles.Count > 1 ? "Clear all files" : "Remove file or link";
@@ -4507,7 +4576,13 @@ CopyButton.Content = "Copy";
                 lastOutput = destination;
                 lastOutputIsTemporary = false;
                 SetResultDetail("Saved to disk");
+                bool link = LinkDownloader.IsWebLink(previewSource);
+                savedSources.Clear();
+                if (!link && currentFile == source && !IsBatch)
+                    savedSources.Add(source);
                 ShowResultActions(celebrate: true);
+                if (!converting)
+                    ClearSaved(link && lastOutputSource == source && LinkDownloader.SuggestedSource(previewSource!) == source);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -4833,6 +4908,16 @@ CopyButton.Content = "Copy";
             UpdateInputActions();
         }
         bool succeeded = lastOutput is not null;
+        if (succeeded && !copy)
+        {
+            bool link = currentFile is null;
+            if (!IsBatch && !link)
+            {
+                savedSources.Clear();
+                savedSources.Add(currentFile!);
+            }
+            ClearSaved(link);
+        }
         if (!succeeded && previousResult.lastOutput is string previous && (File.Exists(previous) || Directory.Exists(previous)))
         {
             (lastOutput, lastOutputIsTemporary, lastOutputSource, lastPhotoshopTransfer, lastUpscaled) = previousResult;

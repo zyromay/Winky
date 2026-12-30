@@ -502,14 +502,9 @@
                   Visibility="Collapsed" Click="ClearInput">
            <Path Style="{StaticResource BinIcon}"/>
           </Button>
-          <Button x:Name="CompactChooseFolder" DockPanel.Dock="Right" Width="28" Height="28" Margin="0,0,2,0"
-                  Padding="0" HorizontalContentAlignment="Center" Style="{StaticResource PaletteCommand}"
-                  AutomationProperties.Name="Choose a folder" ToolTip="Choose a folder" Click="ChooseFolder">
-           <Path Width="15" Height="13" Stretch="Uniform" Data="M 1,13 V 2.5 H 6 L 8,4.5 H 15 V 13 Z"
-                 Stroke="{DynamicResource WheelInk}" StrokeThickness="1.25" StrokeLineJoin="Round" IsHitTestVisible="False"/>
-          </Button>
           <ToggleButton x:Name="InputReadyBadge" DockPanel.Dock="Right" Style="{StaticResource PreviewCheck}"
                         Checked="ToggleSinglePreview" Unchecked="ToggleSinglePreview" Visibility="Collapsed"/>
+          <Grid>
           <Button x:Name="CompactSource" Margin="0" Padding="9,5,4,5" Click="ChooseFile"
                   ToolTipService.Placement="Top" ToolTipService.VerticalOffset="-4" ToolTipOpening="SkipFullNameTip"
                   Style="{StaticResource PaletteCommand}" AutomationProperties.Name="{Binding Text, ElementName=CompactSourceTitle}"
@@ -519,11 +514,51 @@
              <Border Background="Transparent" Padding="{TemplateBinding Padding}"><ContentPresenter VerticalAlignment="Center"/></Border>
             </ControlTemplate>
            </Button.Template>
-           <StackPanel x:Name="CompactSourceLabels" Margin="42,0,0,0">
+           <StackPanel x:Name="CompactSourceLabels">
+            <StackPanel.Style>
+             <Style TargetType="StackPanel">
+              <Setter Property="Margin" Value="42,0,0,0"/>
+              <Style.Triggers>
+               <DataTrigger Binding="{Binding Visibility, ElementName=CompactChooseFolder}" Value="Visible"><Setter Property="Margin" Value="42,0,47,0"/></DataTrigger>
+              </Style.Triggers>
+             </Style>
+            </StackPanel.Style>
             <TextBlock x:Name="CompactSourceTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
             <TextBlock x:Name="CompactSourceHelp" Opacity="0.90" FontSize="12" TextTrimming="CharacterEllipsis"/>
            </StackPanel>
           </Button>
+          <!-- The twin of the icon on the left: same circle, same distance from the edge. Only the circle answers: around it the row still picks files. -->
+          <Button x:Name="CompactChooseFolder" Width="32" Height="32" Margin="0,0,10,0" HorizontalAlignment="Right" VerticalAlignment="Center" Click="ChooseFolder"
+                  Style="{StaticResource PaletteCommand}" AutomationProperties.Name="Choose a folder" ToolTip="Choose a folder">
+           <Button.Template>
+            <ControlTemplate TargetType="Button">
+             <Grid>
+              <Grid x:Name="Circle" RenderTransformOrigin="0.5,0.5">
+               <Ellipse Fill="{DynamicResource HubBackground}" Stroke="{DynamicResource WheelBorder}" StrokeThickness="1"/>
+               <Ellipse x:Name="Fill" Fill="{DynamicResource Accent}" Opacity="0"/>
+               <Path x:Name="Glyph" Width="16" Height="16" Stretch="Uniform" Data="M 1,13.5 V 2.5 H 6 L 8,4.8 H 15 V 13.5 Z"
+                     Stroke="{DynamicResource WheelInk}" StrokeThickness="1.45" StrokeLineJoin="Round"/>
+              </Grid>
+             </Grid>
+             <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+               <Setter TargetName="Glyph" Property="Stroke" Value="{DynamicResource AccentInk}"/>
+               <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Fill" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.1"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+               <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Fill" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.08"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+               <Setter TargetName="Circle" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.92" ScaleY="0.92"/></Setter.Value></Setter>
+              </Trigger>
+              <!-- The small size it takes next to the bin. -->
+              <Trigger Property="Width" Value="26">
+               <Setter TargetName="Glyph" Property="Width" Value="13"/>
+               <Setter TargetName="Glyph" Property="Height" Value="13"/>
+              </Trigger>
+             </ControlTemplate.Triggers>
+            </ControlTemplate>
+           </Button.Template>
+          </Button>
+          </Grid>
          </DockPanel>
          <Grid x:Name="CompactInputIcon" Width="32" Height="32" HorizontalAlignment="Left"
                VerticalAlignment="Center" Margin="10,0,0,0" IsHitTestVisible="False">
@@ -556,8 +591,41 @@
          <TextBlock x:Name="CompactDropFeedback" Text="Drop here" FontWeight="SemiBold" Foreground="{DynamicResource WheelInk}"
                     Margin="52,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
         </Grid>
-        <ScrollViewer x:Name="MediaPreviews" Visibility="Collapsed" Margin="0,0,0,5" MaxHeight="176" ScrollChanged="FadeMediaEdges"
+        <!-- The bar runs in the edge of the palette, beside the rows: inside, it narrowed them from the fifth file on. -->
+        <ScrollViewer x:Name="MediaPreviews" Visibility="Collapsed" Margin="0,0,-9,5" MaxHeight="208" ScrollChanged="FadeMediaEdges"
                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+         <ScrollViewer.Template>
+          <ControlTemplate TargetType="ScrollViewer">
+           <Grid>
+            <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Margin="0,0,9,0" CanContentScroll="{TemplateBinding CanContentScroll}"/>
+            <ScrollBar x:Name="PART_VerticalScrollBar" HorizontalAlignment="Right" Width="9" MinWidth="9" Margin="0,8"
+                       Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}"
+                       Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}"
+                       Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}">
+             <ScrollBar.Template>
+              <ControlTemplate TargetType="ScrollBar">
+               <Track x:Name="PART_Track" IsDirectionReversed="True">
+                <Track.Thumb>
+                 <Thumb>
+                  <Thumb.Template>
+                   <ControlTemplate TargetType="Thumb">
+                    <Border Background="Transparent" Padding="2.5,0">
+                     <Border x:Name="T" CornerRadius="2" Background="{DynamicResource WheelBorder}"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="T" Property="Background" Value="{DynamicResource Accent}"/></Trigger>
+                    </ControlTemplate.Triggers>
+                   </ControlTemplate>
+                  </Thumb.Template>
+                 </Thumb>
+                </Track.Thumb>
+               </Track>
+              </ControlTemplate>
+             </ScrollBar.Template>
+            </ScrollBar>
+           </Grid>
+          </ControlTemplate>
+         </ScrollViewer.Template>
          <StackPanel x:Name="MediaTiles"/>
         </ScrollViewer>
         <!-- One highlight for all the tools: it glides from row to row under the pointer. -->

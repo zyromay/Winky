@@ -73,10 +73,34 @@ internal abstract class SoftWindow : Window
             <Setter Property="Background" Value="{DynamicResource Action}"/>
             <Setter Property="Foreground" Value="{DynamicResource ActionInk}"/>
           </Style>
+          <Style x:Key="Pill" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+            <Setter Property="RenderTransformOrigin" Value=".5,.5"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                  <Grid>
+                    <Border Background="{TemplateBinding Background}" CornerRadius="{DynamicResource PillRadius}"/>
+                    <Border x:Name="Wash" Background="{TemplateBinding Foreground}" CornerRadius="{DynamicResource PillRadius}" Opacity="0"/>
+                    <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Grid>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Wash" Property="Opacity" Value=".14"/></Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                      <Setter TargetName="Wash" Property="Opacity" Value=".22"/>
+                      <Setter Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX=".965" ScaleY=".965"/></Setter.Value></Setter>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
         </ResourceDictionary>
         """;
 
-    private readonly bool dark;
+    protected bool Dark { get; }
+    protected GlossIcon.Palette Shades { get; } // the colors of the icon in this theme
     private readonly ImageSource gloss;
     protected double Zoom { get; }
     protected double Small { get; }
@@ -91,9 +115,10 @@ internal abstract class SoftWindow : Window
         if (!WheelTheme.TryColor(theme.Background, out var background)) WheelTheme.TryColor(WheelTheme.Default.Background, out background);
         if (!WheelTheme.TryColor(theme.Accent, out var accent)) WheelTheme.TryColor(WheelTheme.Default.Accent, out accent);
         var ink = WheelTheme.Ink(background);
-        dark = ink == Colors.White;
+        Dark = ink == Colors.White;
         gloss = GlossIcon.Create(accent, background);
-        var canvas = Mix(background, dark ? Colors.Black : Colors.White, .14);
+        Shades = GlossIcon.Colors(accent, background);
+        var canvas = Mix(background, Dark ? Colors.Black : Colors.White, .14);
         var panel = Mix(canvas, ink, .055);
         var action = TowardInk(accent, ink, 3, canvas);
         InkBrush = Frozen(ink);
@@ -121,6 +146,7 @@ internal abstract class SoftWindow : Window
             CaptionHeight = 0, GlassFrameThickness = new Thickness(-1), ResizeBorderThickness = new Thickness(0), UseAeroCaptionButtons = false
         });
         Zoom = theme.LargeText ? 19 / 15.0 : 1;
+        Resources["PillRadius"] = new CornerRadius(21 * Zoom);
         Width = Math.Min(width * Zoom, SystemParameters.WorkArea.Width);
         Height = Math.Min(height * Zoom, SystemParameters.WorkArea.Height - 24);
         Background = Frozen(canvas);
@@ -185,7 +211,7 @@ internal abstract class SoftWindow : Window
         const int GwlStyle = -16;
         const long WsSysMenu = 0x80000;
         SetWindowLongPtr(window, GwlStyle, new IntPtr(GetWindowLongPtr(window, GwlStyle).ToInt64() & ~WsSysMenu));
-        int round = 2, darkFrame = dark ? 1 : 0;
+        int round = 2, darkFrame = Dark ? 1 : 0;
         DwmSetWindowAttribute(window, 33, ref round, sizeof(int));     // rounded corners on Windows 11
         DwmSetWindowAttribute(window, 20, ref darkFrame, sizeof(int)); // frame in the theme's light or dark
     }

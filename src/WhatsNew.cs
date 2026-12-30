@@ -1,40 +1,50 @@
 using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Interop;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 
 namespace Winky;
 
 // What changed in this version: opens once after an update or a new run of the setup, for whoever already used Winky,
-// and again from the tray or Settings, About. Nothing to accept here. For a new release, change Items and the two photos.
+// and again from the tray or Settings, About. Nothing to accept here. For a new release, change Items.
 internal sealed class WhatsNew : SoftWindow
 {
     private static readonly (string Icon, string Title, string Text)[] Items =
     {
         ("M 1,15 V 3 H 6.5 L 8.5,5.5 H 17 V 15 Z",
-            "Whole folders", "Drop a folder and Winky takes everything inside, subfolders included. The results go to a new folder; your originals stay as they are."),
-        ("M 9,2 V 11 M 5,7.5 L 9,11.5 L 13,7.5 M 3,16 H 15",
-            "Downloads that keep up", "Sites change often, so the downloader is now updated together with Winky, and again when a download fails."),
-        ("M 2,3 H 16 V 15 H 2 Z M 2,12 L 6.5,8 L 10,11.5 L 12,9.5 L 16,13",
-            "Cleaner transparent images", "Upscaled cutouts no longer get a dark edge, and compressed PNGs keep their soft edges."),
+            "Whole folders", "Drop a folder, or pick one with the folder icon in the drop area. Subfolders are included and your originals stay as they are."),
         ("M 2,3 H 16 V 13 H 2 Z M 6,16 H 12",
-            "A calmer palette", "An auto-hidden taskbar opens while Winky is on screen, and the palette is steadier when you share your screen."),
+            "From one monitor to another", "Drag the palette to any of your monitors. The glass and area screenshots are also right when they use different scales."),
+        ("M 3,5 H 15 M 3,9.5 H 9 M 3,14 H 7 M 10,12.5 L 12.5,15 L 16.5,10",
+            "A list that clears itself", "Turn on Clear the list after saving in Settings and finished files leave on their own. The ones that failed stay."),
+        ("M 9,2 V 11 M 5,7.5 L 9,11.5 L 13,7.5 M 3,16 H 15",
+            "Downloads that keep up", "Sites change often, so the downloader is updated together with Winky, and again when a download fails."),
         ("M 3,9.5 L 7,13.5 L 15,4.5",
-            "Many small fixes", "Phone videos, surround sound, icons and very large photos now behave as they should."),
+            "Small fixes", "Your styles now keep glass, corners and tint too, and saving one takes a click. The logo winks back even with Windows animations turned off."),
     };
 
-    private readonly RectangleGeometry clip = new();
-    private readonly TranslateTransform shift = new();
-    private readonly Slider slider = new() { Minimum = 0, Maximum = 100, Value = 50, SmallChange = 2, LargeChange = 10, Opacity = 0, Height = 1, IsHitTestVisible = false };
+    // One quiet line after the news: where to talk about them.
+    private TextBlock More()
+    {
+        var line = new TextBlock { FontSize = Small, Foreground = MutedBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 14, 0, 0) };
+        var link = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Join the Discord")) { ToolTip = Links.Discord };
+        link.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "AccentMark");
+        link.Click += (_, _) => Links.Open(Links.Discord);
+        line.Inlines.Add("Found a bug or have an idea? ");
+        line.Inlines.Add(link);
+        return line;
+    }
 
     // next: what the main button does after closing (open the palette, start the tour); null leaves a single Done button.
-    internal WhatsNew(WheelTheme theme, string? nextLabel = null, Action? next = null) : base(theme, "Winky • What's new", 600, 744)
+    internal WhatsNew(WheelTheme theme, string? nextLabel = null, Action? next = null) : base(theme, "Winky • What's new", 600, 788)
     {
         var layout = new Grid { Margin = new Thickness(28, 24, 28, 24) };
         foreach (var height in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
@@ -43,11 +53,10 @@ internal sealed class WhatsNew : SoftWindow
         layout.Children.Add(Header($"What's new in Winky {Updater.Current}", "Your styles and settings are still here."));
 
         var page = new StackPanel();
-        page.Children.Add(Photo());
-        page.Children.Add(new TextBlock { Text = "Drag to compare. The same photo before and after upscaling 4× with Detailed.", Foreground = MutedBrush, FontSize = Small,
-            Margin = new Thickness(2, 8, 0, 4), TextWrapping = TextWrapping.Wrap });
+        page.Children.Add(Coffee());
         foreach (var (icon, title, text) in Items)
             page.Children.Add(Row(icon, title, text));
+        page.Children.Add(More());
         var scroll = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
         Grid.SetRow(scroll, 1);
         layout.Children.Add(scroll);
@@ -94,62 +103,159 @@ internal sealed class WhatsNew : SoftWindow
         return row;
     }
 
-    // The divider follows the pointer from anywhere on the photo; arrows move it from the keyboard.
-    private FrameworkElement Photo()
+    // The card on top: Winky is free, and this is the way to help. Same world as the site: meadow by day, midnight for dark
+    // styles, Space Grotesk, a pill button and a glossy mug that winks, in the color of the theme. Sizes are for a 544 px wide card.
+    private FrameworkElement Coffee()
     {
-        static BitmapImage Read(string name) => new(new Uri($"pack://application:,,,/Winky;component/Assets/{name}"));
-        var area = new Grid { Height = 231 * Zoom, Background = Brushes.Transparent, Cursor = Cursors.SizeWE };
-        var after = new Image { Source = Read("news-after.jpg"), Stretch = Stretch.UniformToFill };
-        var before = new Image { Source = Read("news-before.jpg"), Stretch = Stretch.UniformToFill, Clip = clip };
-        foreach (var image in new[] { after, before })
-        {
-            image.HorizontalAlignment = HorizontalAlignment.Center;
-            image.VerticalAlignment = VerticalAlignment.Center;
-            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-        }
-        area.Children.Add(after);
-        area.Children.Add(before);
-        var divider = new Grid { Width = 36, HorizontalAlignment = HorizontalAlignment.Left, IsHitTestVisible = false, RenderTransform = shift };
-        divider.Children.Add(new Border { Background = Brushes.White, Width = 2 });
-        divider.Children.Add(new Border
-        {
-            Background = Brushes.White, CornerRadius = new CornerRadius(17), Width = 34, Height = 34, VerticalAlignment = VerticalAlignment.Center,
-            Child = new Path { Data = Geometry.Parse("M 5,1 L 1,5 L 5,9 M 11,1 L 15,5 L 11,9"), Stroke = new SolidColorBrush(Color.FromRgb(25, 13, 38)), StrokeThickness = 1.8,
-                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
-        });
-        area.Children.Add(divider);
-        AutomationProperties.SetName(slider, "Before and after divider");
-        area.Children.Add(slider);
+        const string assets = "pack://application:,,,/Winky;component/Assets/News/";
+        static SolidColorBrush Tone(byte r, byte g, byte b) => new(Color.FromRgb(r, g, b));
+        static BitmapImage Read(string name) => new(new Uri(assets + name));
+        var ink = Dark ? Tone(255, 250, 243) : Tone(23, 19, 38);
+        var paper = Dark ? Tone(23, 19, 48) : Brushes.White;
+        var display = new FontFamily(new Uri(assets), "./#Winky Display");
 
-        void Place()
+        var lift = new TranslateTransform();
+        var tilt = new RotateTransform(-8);
+        var mug = new Canvas { Width = 520, Height = 480, RenderTransformOrigin = new Point(.42, .6), RenderTransform = new TransformGroup { Children = { tilt, lift } } };
+        foreach (var source in new BitmapSource[] { Tinted(Read("mug.png"), Shades), Read("coffee.png") })
         {
-            double x = area.ActualWidth * slider.Value / 100;
-            shift.X = x - 18;
-            clip.Rect = new Rect(0, 0, Math.Max(0, x - (area.ActualWidth - before.ActualWidth) / 2), Math.Max(1, before.ActualHeight));
+            var picture = new Image { Source = source, Width = 520, Height = 480 };
+            RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
+            mug.Children.Add(picture);
         }
-        void Follow(MouseEventArgs e)
+        var blink = new ScaleTransform(1, 1, 75, 75);
+        var face = new Canvas { RenderTransform = new MatrixTransform(.42, 0, 0, .42, 136, 256) };
+        foreach (var (data, eye) in new[] { ("M75 0C33 0 0 33 0 75S33 150 75 150S150 117 150 75S117 0 75 0Z", true),
+            ("M236 48Q302 18 372 48Q388 54 383 73L375 96Q371 107 357 101Q302 78 250 102Q237 108 231 94L224 72Q219 55 236 48Z", false) })
         {
-            slider.BeginAnimation(RangeBase.ValueProperty, null);
-            slider.Value = Math.Clamp(100 * e.GetPosition(area).X / Math.Max(1, area.ActualWidth), 0, 100);
+            var part = new Path { Data = Geometry.Parse(data), Fill = new LinearGradientBrush(Shades.InkMiddle, Shades.InkBottom, 90) };
+            if (eye)
+                part.RenderTransform = blink;
+            face.Children.Add(part);
         }
-        slider.ValueChanged += (_, _) => Place();
-        area.SizeChanged += (_, e) => { area.Clip = new RectangleGeometry(new Rect(e.NewSize), 12, 12); Place(); };
-        before.SizeChanged += (_, _) => Place();
-        area.MouseLeftButtonDown += (_, e) => { slider.Focus(); area.CaptureMouse(); Follow(e); e.Handled = true; };
-        area.MouseMove += (_, e) => { if (area.IsMouseCaptured) Follow(e); };
-        area.MouseLeftButtonUp += (_, _) => area.ReleaseMouseCapture();
-        // One slow pass at the start shows that it moves.
-        Loaded += (_, _) =>
+        mug.Children.Add(face);
+
+        var steam = new Canvas { Width = 520, Height = 480, IsHitTestVisible = false };
+        var wisps = new List<(Path Shape, TranslateTransform Rise)>();
+        foreach (string data in new[] { "M 158,98 C 128,66 186,42 156,2", "M 216,92 C 184,52 250,24 214,-28", "M 272,98 C 244,66 300,42 272,2" })
         {
-            Place();
+            var rise = new TranslateTransform();
+            var wisp = new Path
+            {
+                Data = Geometry.Parse(data), StrokeThickness = 17, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, RenderTransform = rise,
+                Stroke = new LinearGradientBrush(Color.FromArgb(0, 255, 255, 255), Color.FromArgb(235, 255, 255, 255), 90), Effect = new BlurEffect { Radius = 11 }
+            };
+            wisps.Add((wisp, rise));
+            steam.Children.Add(wisp);
+        }
+        var cup = new Grid { Children = { steam, mug } };
+        var scene = new Viewbox { Width = 216 * Zoom, Height = 200 * Zoom, Child = cup, HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(20 * Zoom, 0, 0, 6 * Zoom) };
+
+        var words = new StackPanel { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(246 * Zoom, 28 * Zoom, 0, 0) };
+        words.Children.Add(new TextBlock { Text = "Winky is free.\nCoffee isn’t.", FontFamily = display, FontSize = 36 * Zoom, LineHeight = 36 * Zoom,
+            LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Foreground = ink });
+        words.Children.Add(new TextBlock { Text = "If it saves you time, buy me one.", FontSize = 14 * Zoom, FontWeight = FontWeights.SemiBold, Foreground = ink, Margin = new Thickness(1, 9 * Zoom, 0, 14 * Zoom) });
+        var support = new Button { Content = "Buy me a coffee", Style = (Style)Resources["Pill"], FontFamily = display, FontSize = 15.5 * Zoom, Height = 42 * Zoom,
+            Padding = new Thickness(21 * Zoom, 0, 21 * Zoom, 3), Background = ink, Foreground = paper, HorizontalAlignment = HorizontalAlignment.Left, ToolTip = Links.Support };
+        support.Click += (_, _) => Links.Open(Links.Support);
+        words.Children.Add(support);
+
+        var card = new Grid { Height = 236 * Zoom, Margin = new Thickness(0, 0, 0, 6) };
+        var land = new Image { Source = Read(Dark ? "night.jpg" : "day.jpg"), Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom };
+        RenderOptions.SetBitmapScalingMode(land, BitmapScalingMode.HighQuality);
+        card.Children.Add(land);
+        card.Children.Add(scene);
+        card.Children.Add(words);
+        card.SizeChanged += (_, e) => card.Clip = new RectangleGeometry(new Rect(e.NewSize), 18, 18);
+
+        void Wink(int after = 0)
+        {
             if (!SystemParameters.ClientAreaAnimation)
                 return;
-            var pass = new DoubleAnimationUsingKeyFrames { BeginTime = TimeSpan.FromMilliseconds(350), FillBehavior = FillBehavior.Stop };
-            foreach (var (at, value) in new[] { (0, 50.0), (900, 82), (2000, 18), (2900, 50) })
-                pass.KeyFrames.Add(new EasingDoubleKeyFrame(value, TimeSpan.FromMilliseconds(at), new CubicEase { EasingMode = EasingMode.EaseInOut }));
-            slider.BeginAnimation(RangeBase.ValueProperty, pass);
+            var shut = new DoubleAnimationUsingKeyFrames { BeginTime = TimeSpan.FromMilliseconds(after), FillBehavior = FillBehavior.Stop };
+            foreach (var (at, value) in new[] { (0, 1.0), (110, .12), (190, .12), (380, 1) })
+                shut.KeyFrames.Add(new EasingDoubleKeyFrame(value, TimeSpan.FromMilliseconds(at), new QuadraticEase()));
+            blink.BeginAnimation(ScaleTransform.ScaleYProperty, shut);
+        }
+        // As the objects on the site: a small lift and half the tilt.
+        void Lift(bool up)
+        {
+            var time = TimeSpan.FromMilliseconds(SystemParameters.ClientAreaAnimation ? 360 : 0);
+            var ease = new BackEase { Amplitude = .5, EasingMode = EasingMode.EaseOut };
+            tilt.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(up ? -3 : -8, time) { EasingFunction = ease });
+            lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(up ? -12 : 0, time) { EasingFunction = ease });
+            if (up)
+                Wink();
+        }
+        foreach (var target in new UIElement[] { mug, support })
+        {
+            target.MouseEnter += (_, _) => Lift(true);
+            target.MouseLeave += (_, _) => Lift(false);
+        }
+        mug.MouseLeftButtonDown += (_, _) => Wink();
+        Loaded += (_, _) =>
+        {
+            Wink(900);
+            if (!SystemParameters.ClientAreaAnimation)
+                return;
+            // The steam moves for a while, then rests.
+            for (int i = 0; i < wisps.Count; i++)
+            {
+                DoubleAnimation Drift(double from, double to) => new(from, to, TimeSpan.FromMilliseconds(1500 + 250 * i))
+                {
+                    AutoReverse = true, RepeatBehavior = new RepeatBehavior(6), FillBehavior = FillBehavior.Stop, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+                };
+                wisps[i].Rise.BeginAnimation(TranslateTransform.YProperty, Drift(0, -16));
+                wisps[i].Shape.BeginAnimation(OpacityProperty, Drift(1, .5));
+            }
         };
-        return area;
+        return card;
+    }
+
+    // The mug is drawn in Winky's violet. Each brightness takes the matching step of the icon's gradient in this theme,
+    // so mug and icon always have the same color; the white highlights stay white.
+    private static BitmapSource Tinted(BitmapSource source, GlossIcon.Palette shades)
+    {
+        static Color Dim(Color c, double by) => Color.FromRgb((byte)(c.R * by), (byte)(c.G * by), (byte)(c.B * by));
+        var steps = new[] { (0, Dim(shades.Deep, .12)), (50, Dim(shades.Deep, .55)), (100, shades.Deep), (171, shades.Middle), (233, shades.Light), (255, Colors.White) };
+        var map = new Color[256];
+        for (int i = 0, step = 0; i < 256; i++)
+        {
+            if (i > steps[step + 1].Item1)
+                step++;
+            var (from, low) = steps[step];
+            var (to, high) = steps[step + 1];
+            double share = (i - from) / (double)(to - from);
+            map[i] = Color.FromRgb((byte)(low.R + (high.R - low.R) * share), (byte)(low.G + (high.G - low.G) * share), (byte)(low.B + (high.B - low.B) * share));
+        }
+        var plain = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+        int stride = plain.PixelWidth * 4;
+        var pixels = new byte[stride * plain.PixelHeight];
+        plain.CopyPixels(pixels, stride, 0);
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            var color = map[(pixels[i] * 29 + pixels[i + 1] * 150 + pixels[i + 2] * 77) >> 8];
+            (pixels[i], pixels[i + 1], pixels[i + 2]) = (color.B, color.G, color.R);
+        }
+        var result = BitmapSource.Create(plain.PixelWidth, plain.PixelHeight, 96, 96, PixelFormats.Bgra32, null, pixels, stride);
+        result.Freeze();
+        return result;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    // After an update Windows leaves a window opened by another program behind the others, blinking in the taskbar. This one
+    // stays above every app until the user has been here and moves on; then it is a normal window again.
+    internal void ShowInFront()
+    {
+        bool seen = false;
+        Topmost = true;
+        Activated += (_, _) => seen |= GetForegroundWindow() == new WindowInteropHelper(this).Handle;
+        PreviewMouseDown += (_, _) => seen = true;
+        Deactivated += (_, _) => { if (seen) Topmost = false; };
+        Show();
+        Activate();
     }
 }

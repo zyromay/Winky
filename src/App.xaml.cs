@@ -163,7 +163,7 @@ public partial class App : Application
             OpenVideo(video);
         // Updated or installed again: what changed comes first. A new user has the terms and the tour instead.
         else if (theme.TermsAccepted && (options.Updated || options.Shortcut is not null))
-            ShowNews(options.Tutorial);
+            ShowNewsWhenFree(options.Tutorial);
         else if (options.Tutorial)
             StartTutorial();
         else if (!options.Background)
@@ -253,9 +253,35 @@ public partial class App : Application
             overlay?.Hide();
             news = new WhatsNew(theme, tour ? "Start the quick tour" : "Open Winky", tour ? StartTutorial : OpenOverlay);
             news.Closed += (_, _) => news = null;
-            news.Show();
+            news.ShowInFront();
         }
-        news.Activate();
+        else
+            news.Activate();
+    }
+
+    [DllImport("shell32.dll")]
+    private static extern int SHQueryUserNotificationState(out int state);
+
+    // On its own, never over a game, a video or a presentation in full screen, nor over a palette already in use.
+    private void ShowNewsWhenFree(bool tour)
+    {
+        bool Free() => !OverlayShown && settings is null && gate is null
+            && (SHQueryUserNotificationState(out int state) != 0 || state is not (2 or 3 or 4)); // busy, Direct3D full screen, presentation
+        if (Free())
+        {
+            ShowNews(tour);
+            return;
+        }
+        var wait = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        wait.Tick += (_, _) =>
+        {
+            if (news is null && !Free())
+                return;
+            wait.Stop();
+            if (news is null)
+                ShowNews(tour);
+        };
+        wait.Start();
     }
 
     internal void StartTutorial()

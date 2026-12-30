@@ -80,6 +80,7 @@ public partial class SettingsWindow : Window
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         StartupSwitch.IsChecked = Startup.IsEnabled;
         HideOnBlurSwitch.IsChecked = theme.HideOnBlur;
+        AutoClearSwitch.IsChecked = theme.AutoClear;
         PointerImageSwitch.IsChecked = theme.PointerImage;
         LargeTextSwitch.IsChecked = theme.LargeText;
         SpeakSwitch.IsChecked = theme.Speak;
@@ -170,7 +171,9 @@ public partial class SettingsWindow : Window
         BuildPreviewTools();
         lookReady = true;
         ReadLook();
+        UpdateStyleSelection();
         Loaded += (_, _) => WatchChanges();
+        StyleEditor.IsVisibleChanged += (_, _) => ShowSaveLabel();
         GlassPreview.SizeChanged += (_, _) => UpdateGlassPreviewGeometry();
         GlassPreviewTint.SizeChanged += (_, _) => UpdateGlassPreviewGeometry();
         GlassPreviewTint.IsVisibleChanged += (_, _) => UpdateGlassPreviewGeometry();
@@ -195,6 +198,30 @@ public partial class SettingsWindow : Window
         glassTune.Stop();
         glassTune.Start();
         UpdateWindowTint();
+        UpdateStyleSelection();
+    }
+
+    private StyleLook CurrentLook => new(GlassSlider.Value / 100, TintSlider.Value / 100, Gradient, EdgeSlider.Value / 100,
+        ShadowSlider.Value / 100, CornersSlider.Value / 100);
+
+    private static StyleLook LookOf(SavedStyle style) => style.Look ?? Factory.Look;
+
+    // Colors and sliders together: a style never keeps the glass or the corners of the one before.
+    private void ShowStyle(string backgroundHex, string accentHex, StyleLook look)
+    {
+        static double Percent(double value) => Math.Round(Math.Clamp(value, 0, 1) * 100);
+        lookReady = false; // one refresh at the end instead of one for each slider
+        GlassSlider.Value = Percent(look.Glass);
+        TintSlider.Value = Percent(look.Tint);
+        EdgeSlider.Value = Percent(look.EdgeLight);
+        GradientSlider.Value = Percent(look.Gradient);
+        ShadowSlider.Value = Percent(look.Shadow);
+        CornersSlider.Value = Percent(look.Corners);
+        lookReady = true;
+        WheelTheme.TryColor(backgroundHex, out background);
+        WheelTheme.TryColor(accentHex, out accent);
+        LoadColor();
+        LookChanged(this, new RoutedPropertyChangedEventArgs<double>(0, 0));
     }
 
     private void PercentFocus(object sender, KeyboardFocusChangedEventArgs e) => ((TextBox)sender).SelectAll();
@@ -264,19 +291,8 @@ public partial class SettingsWindow : Window
     // Factory look, in the preview: like any other change it only counts after Apply.
     private void ResetLook(object sender, RoutedEventArgs e)
     {
-        lookReady = false; // one refresh at the end instead of one for each slider
-        GlassSlider.Value = Math.Round(Factory.GlassStrength * 100);
-        TintSlider.Value = Math.Round(Factory.Tint * 100);
-        EdgeSlider.Value = Math.Round(Factory.EdgeLight * 100);
-        GradientSlider.Value = Math.Round(Factory.Gradient * 100);
-        ShadowSlider.Value = Math.Round(Factory.Shadow * 100);
-        CornersSlider.Value = Math.Round(Factory.Corners * 100);
-        lookReady = true;
         preferredStyle = null;
-        WheelTheme.TryColor(Factory.Background, out background);
-        WheelTheme.TryColor(Factory.Accent, out accent);
-        LoadColor();
-        LookChanged(sender, new RoutedPropertyChangedEventArgs<double>(0, 0));
+        ShowStyle(Factory.Background, Factory.Accent, Factory.Look);
         ReportStatus("Factory look restored.");
     }
 
@@ -499,8 +515,14 @@ public partial class SettingsWindow : Window
         string bg = FormatHex(background), ac = FormatHex(accent);
         bool Matches(SavedStyle style) => string.Equals(style.Background, bg, StringComparison.OrdinalIgnoreCase)
             && string.Equals(style.Accent, ac, StringComparison.OrdinalIgnoreCase);
+        var look = CurrentLook;
         var selected = preferredStyle is not null && Matches(preferredStyle) ? preferredStyle
-            : styleCards.Select(tile => tile.Style).FirstOrDefault(Matches);
+            : styleCards.Select(tile => tile.Style).Where(Matches).OrderByDescending(style => LookOf(style).Same(look)).FirstOrDefault();
+        bool changed = selected is null || !LookOf(selected).Same(look);
+        chosenStyle = selected;
+        lookSaved = !changed;
+        if (!changed)
+            preferredStyle = selected; // changed from here on, it is still this one, even if a preset has the same colors
         foreach (var (card, style, check) in styleCards)
         {
             bool current = ReferenceEquals(style, selected);
@@ -510,7 +532,10 @@ public partial class SettingsWindow : Window
             check.Visibility = current ? Visibility.Visible : Visibility.Hidden;
             AutomationProperties.SetItemStatus(card, current ? "Selected" : "");
         }
-        CurrentStyleLabel.Text = selected is null ? "Custom colors" : $"Previewing {selected.Name}";
+        CurrentStyleLabel.Text = selected is null ? "Your own look, not saved as a style yet" : changed ? $"{selected.Name}, with your changes" : selected.Name;
+        // What was changed can become a style from here, without looking for where.
+        CreateStyleText.Text = changed ? "Save as style" : "Create style";
+        AutomationProperties.SetName(CreateStyleButton, CreateStyleText.Text);
     }
 
     // Credits: models, libraries, external programs and typefaces used by Winky (full texts in THIRD-PARTY-NOTICES.md).
@@ -683,9 +708,22 @@ public partial class SettingsWindow : Window
     private void OpenStyleEditor(object sender, RoutedEventArgs e)
     {
         ShowStyleEditor(true);
+        // A name is already there, so saving is one click. Your own style, changed, keeps its name and is updated.
+        StyleName.Text = suggestedName = !lookSaved && chosenStyle is not null && styles.Contains(chosenStyle) ? chosenStyle.Name : FreeName();
         editingAccent = false;
         LoadColor();
         BackgroundChoice.Focus();
+    }
+
+    private SavedStyle? chosenStyle; // the card marked in the gallery
+    private bool lookSaved;          // the preview is exactly that style, sliders included
+    private string suggestedName = "";
+
+    private string FreeName()
+    {
+        for (int number = 1; ; number++)
+            if (!styles.Any(style => string.Equals(style.Name, $"My style {number}", StringComparison.OrdinalIgnoreCase)))
+                return $"My style {number}";
     }
 
     private void BackToStyles(object sender, RoutedEventArgs e)
@@ -701,18 +739,22 @@ public partial class SettingsWindow : Window
         StyleEditor.Visibility = BackToStylesButton.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         StyleGallery.Visibility = CreateStyleButton.Visibility = ResetLookButton.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
         AppearanceTitle.Text = open ? "Create a style" : "Appearance";
-        StyleMessage.Text = "";
         Pages.ScrollToTop();
     }
 
     private void StyleNameChanged(object sender, TextChangedEventArgs e)
     {
-        if (SaveStyleButton is null)
+        ShowSaveLabel();
+    }
+
+    // One main button: while a style is being created it saves the style, everywhere else it applies the settings.
+    private void ShowSaveLabel()
+    {
+        if (SaveButton is null)
             return;
         string name = StyleName.Text.Trim();
-        SaveStyleButton.Content = styles.Any(style => string.Equals(style.Name, name, StringComparison.OrdinalIgnoreCase))
-            ? "Update style" : "Save style";
-        StyleMessage.Text = "";
+        SaveButton.Content = !StyleEditor.IsVisible ? "Apply"
+            : styles.Any(style => string.Equals(style.Name, name, StringComparison.OrdinalIgnoreCase)) ? "Update style" : "Save style";
     }
 
     private void StyleNameKey(object sender, KeyEventArgs e)
@@ -732,27 +774,52 @@ public partial class SettingsWindow : Window
             StyleName.Focus();
     }
 
+    private long styleSavedAt = -1000;
+
+    // Saved at once, and in use: no Apply to remember. The other settings on the page still wait for Apply.
     private void SaveStyle(object sender, RoutedEventArgs e)
+    {
+        if (KeepStyle() is not { } saved)
+            return;
+        styleSavedAt = Environment.TickCount64;
+        ShowStyleEditor(false);
+        styleCards.First(tile => ReferenceEquals(tile.Style, saved)).Card.Focus();
+        var stored = (opened ?? Candidate()) with
+        {
+            Background = saved.Background, Accent = saved.Accent, GlassStrength = saved.Look!.Glass, Tint = saved.Look.Tint, Gradient = saved.Look.Gradient,
+            EdgeLight = saved.Look.EdgeLight, Shadow = saved.Look.Shadow, Corners = saved.Look.Corners, Styles = styles.ToArray()
+        };
+        if (saveSettings(stored) is { } error)
+        {
+            ReportStatus(error, error: true);
+            return;
+        }
+        opened = stored;
+        ReportStatus($"“{saved.Name}” is saved and in use.");
+    }
+
+    // Adds the preview to Your styles, or updates the one with that name. Null when something is missing, and says what.
+    private SavedStyle? KeepStyle()
     {
         string name = StyleName.Text.Trim();
         if (!validHex)
         {
             Hex.Focus();
-            return;
+            return null;
         }
         if (name.Length == 0)
         {
-            StyleMessage.Text = "Give your style a name.";
+            ReportStatus("Give your style a name.", error: true);
             StyleName.Focus();
-            return;
+            return null;
         }
         int existing = styles.FindIndex(style => string.Equals(style.Name, name, StringComparison.OrdinalIgnoreCase));
         if (existing < 0 && styles.Count >= WheelTheme.MaxStyles)
         {
-            StyleMessage.Text = $"You can keep up to {WheelTheme.MaxStyles} styles. Delete one from Your styles first.";
-            return;
+            ReportStatus($"You can keep up to {WheelTheme.MaxStyles} styles. Delete one from Your styles first.", error: true);
+            return null;
         }
-        var saved = new SavedStyle(name, FormatHex(background), FormatHex(accent));
+        var saved = new SavedStyle(name, FormatHex(background), FormatHex(accent), CurrentLook);
         if (existing >= 0)
             styles[existing] = saved;
         else
@@ -760,9 +827,7 @@ public partial class SettingsWindow : Window
         preferredStyle = saved;
         StyleName.Clear();
         RenderStyles();
-        ShowStyleEditor(false);
-        styleCards.First(tile => ReferenceEquals(tile.Style, saved)).Card.Focus();
-        ReportStatus($"“{name}” is ready. Click Apply to keep it.");
+        return saved;
     }
 
     private void RemoveStyle(object sender, RoutedEventArgs e)
@@ -803,10 +868,8 @@ public partial class SettingsWindow : Window
     {
         var style = (SavedStyle)((Button)sender).Tag;
         preferredStyle = style;
-        WheelTheme.TryColor(style.Background, out background);
-        WheelTheme.TryColor(style.Accent, out accent);
         StyleName.Clear();
-        LoadColor();
+        ShowStyle(style.Background, style.Accent, LookOf(style));
     }
 
     private void SelectColor(object sender, RoutedEventArgs e)
@@ -1478,15 +1541,35 @@ public partial class SettingsWindow : Window
         catch (System.ComponentModel.Win32Exception) { ReportStatus("Visit getwinky.me/privacy.html", error: true); }
     }
 
+    private void OpenSupport(object sender, RoutedEventArgs e) => OpenLink(Links.Support);
+
+    private void OpenDiscord(object sender, RoutedEventArgs e) => OpenLink(Links.Discord);
+
+    private void OpenLink(string address)
+    {
+        if (!Links.Open(address))
+            ReportStatus($"Visit {address["https://".Length..]}", error: true);
+    }
+
     private WheelTheme Candidate() => new(FormatHex(background), FormatHex(accent), shortcut, upscaleOnCpu,
             styles.Count > 0 ? styles.ToArray() : null, glassStrength, PresenceSwitch.IsChecked == true, paletteSize, cutoutOnCpu,
             HideOnBlurSwitch.IsChecked == true, PointerImageSwitch.IsChecked == true, LargeTextSwitch.IsChecked == true, SpeakSwitch.IsChecked == true,
             Screenshot: screenshot, Tint: TintSlider.Value / 100, Gradient: Gradient, EdgeLight: EdgeSlider.Value / 100,
-            Shadow: ShadowSlider.Value / 100, Corners: CornersSlider.Value / 100);
+            Shadow: ShadowSlider.Value / 100, Corners: CornersSlider.Value / 100,
+            AutoClear: AutoClearSwitch.IsChecked == true);
 
     private void Save(object sender, RoutedEventArgs e)
     {
-        if (!validHex || capturing)
+        // The button that saved a style turns back into Apply, which closes the window: the second click of a double click stops here.
+        if (!validHex || capturing || !StyleEditor.IsVisible && Environment.TickCount64 - styleSavedAt < 700)
+            return;
+        if (StyleEditor.IsVisible)
+        {
+            SaveStyle(sender, e);
+            return;
+        }
+        // Applied from another page with the style still open: it is kept too, unless it is one that is already there.
+        if (StyleEditor.Visibility == Visibility.Visible && (!lookSaved || StyleName.Text.Trim() != suggestedName) && KeepStyle() is null)
             return;
         bool wantStartup = StartupSwitch.IsChecked == true;
         string? error = saveSettings(Candidate());

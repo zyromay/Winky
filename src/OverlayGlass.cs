@@ -295,6 +295,91 @@ internal sealed class OverlayGlass : FrameworkElement
         }
     }
 
+    // Winky measures every monitor with the scale of the main one, but screen pixels are always the real ones: on a
+    // monitor with another scale the same numbers would copy a different spot. There, the real area is copied and resized.
+    private static void CopyScreen(System.Drawing.Graphics graphics, System.Drawing.Rectangle bounds)
+    {
+        var real = RealArea(bounds);
+        if (real == bounds)
+        {
+            graphics.CopyFromScreen(bounds.Location, System.Drawing.Point.Empty, bounds.Size);
+            return;
+        }
+        IntPtr previous = SetThreadDpiAwarenessContext(PerMonitorV2);
+        IntPtr screen = GetDC(IntPtr.Zero), target = graphics.GetHdc();
+        try
+        {
+            SetStretchBltMode(target, 4); // HALFTONE: averages the pixels when shrinking
+            SetBrushOrgEx(target, 0, 0, IntPtr.Zero);
+            if (!StretchBlt(target, 0, 0, bounds.Width, bounds.Height, screen, real.X, real.Y, real.Width, real.Height, 0x00CC0020 | 0x40000000))
+                throw new System.ComponentModel.Win32Exception();
+        }
+        finally
+        {
+            graphics.ReleaseHdc(target);
+            _ = ReleaseDC(IntPtr.Zero, screen);
+            SetThreadDpiAwarenessContext(previous);
+        }
+    }
+
+    // The same area in real screen pixels; unchanged on monitors with the scale of the main one.
+    private static System.Drawing.Rectangle RealArea(System.Drawing.Rectangle bounds)
+    {
+        try
+        {
+            var area = new ScreenArea { Left = bounds.Left, Top = bounds.Top, Right = bounds.Right, Bottom = bounds.Bottom };
+            IntPtr monitor = MonitorFromRect(ref area, 2);
+            var seen = MonitorArea(monitor);
+            IntPtr previous = SetThreadDpiAwarenessContext(PerMonitorV2);
+            if (previous == IntPtr.Zero)
+                return bounds;
+            System.Drawing.Rectangle real;
+            try { real = MonitorArea(monitor); }
+            finally { SetThreadDpiAwarenessContext(previous); }
+            if (seen == real || seen.Width <= 0 || seen.Height <= 0 || real.Width <= 0 || real.Height <= 0)
+                return bounds;
+            double x = (double)real.Width / seen.Width, y = (double)real.Height / seen.Height;
+            return System.Drawing.Rectangle.FromLTRB(
+                real.X + (int)Math.Round((bounds.Left - seen.X) * x), real.Y + (int)Math.Round((bounds.Top - seen.Y) * y),
+                real.X + (int)Math.Round((bounds.Right - seen.X) * x), real.Y + (int)Math.Round((bounds.Bottom - seen.Y) * y));
+        }
+        catch (EntryPointNotFoundException) { return bounds; } // Windows older than 10 1703
+    }
+
+    private static System.Drawing.Rectangle MonitorArea(IntPtr monitor)
+    {
+        var info = new MonitorInfo { Size = System.Runtime.InteropServices.Marshal.SizeOf<MonitorInfo>() };
+        return GetMonitorInfoW(monitor, ref info)
+            ? System.Drawing.Rectangle.FromLTRB(info.Monitor.Left, info.Monitor.Top, info.Monitor.Right, info.Monitor.Bottom)
+            : System.Drawing.Rectangle.Empty;
+    }
+
+    private static readonly IntPtr PerMonitorV2 = new(-4);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct ScreenArea { public int Left, Top, Right, Bottom; }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MonitorInfo { public int Size; public ScreenArea Monitor, Work; public uint Flags; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromRect(ref ScreenArea area, uint flags);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetMonitorInfoW(IntPtr monitor, ref MonitorInfo info);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr window);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr window, IntPtr context);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern int SetStretchBltMode(IntPtr context, int mode);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool SetBrushOrgEx(IntPtr context, int x, int y, IntPtr previous);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool StretchBlt(IntPtr target, int x, int y, int width, int height,
+        IntPtr source, int fromX, int fromY, int fromWidth, int fromHeight, uint operation);
+
     internal static void Release(RawCapture capture) => System.Buffers.ArrayPool<byte>.Shared.Return(capture.Pixels);
 
     private static readonly object captureSync = new();
@@ -315,7 +400,7 @@ internal sealed class OverlayGlass : FrameworkElement
                     captureBitmap = new System.Drawing.Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
                 }
                 using (var graphics = System.Drawing.Graphics.FromImage(captureBitmap))
-                    graphics.CopyFromScreen(bounds.Location, System.Drawing.Point.Empty, bounds.Size);
+                    CopyScreen(graphics, bounds);
                 var data = captureBitmap.LockBits(new System.Drawing.Rectangle(System.Drawing.Point.Empty, bounds.Size),
                     System.Drawing.Imaging.ImageLockMode.ReadOnly, captureBitmap.PixelFormat);
                 try
@@ -384,7 +469,7 @@ internal sealed class OverlayGlass : FrameworkElement
         {
             using var bitmap = new System.Drawing.Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
             using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
-                graphics.CopyFromScreen(bounds.Location, System.Drawing.Point.Empty, bounds.Size);
+                CopyScreen(graphics, bounds);
 
             var data = bitmap.LockBits(new System.Drawing.Rectangle(System.Drawing.Point.Empty, bounds.Size),
                 System.Drawing.Imaging.ImageLockMode.ReadOnly, bitmap.PixelFormat);

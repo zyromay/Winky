@@ -5,11 +5,25 @@ using System.Windows.Media;
 
 namespace Winky;
 
-// A style saved by the style creator in Settings: name, background and accent in HEX.
-internal sealed record SavedStyle(string Name, string Background, string Accent);
+// The sliders in Settings, Appearance. They belong to a style as much as its colors.
+internal sealed record StyleLook(double Glass, double Tint, double Gradient, double EdgeLight, double Shadow, double Corners)
+{
+    // As the sliders show it, in whole percents.
+    internal bool Same(StyleLook other)
+    {
+        static bool Near(double a, double b) => Math.Round(a * 100) == Math.Round(b * 100);
+        return Near(Glass, other.Glass) && Near(Tint, other.Tint) && Near(Gradient, other.Gradient) && Near(EdgeLight, other.EdgeLight)
+            && Near(Shadow, other.Shadow) && Near(Corners, other.Corners);
+    }
+}
+
+// A style saved by the style creator in Settings: name, background and accent in HEX, and the sliders.
+// Look is missing in the presets and in styles saved before 1.1.2: those use the factory look.
+internal sealed record SavedStyle(string Name, string Background, string Accent, StyleLook? Look = null);
 
 // UpscaleOnCpu: Upscaling uses the processor instead of the graphics card (chosen in Settings).
 // Styles: user-made styles, shown next to the presets.
+// AutoClear: files leave the list once their result is saved.
 // (The old GlassEnabled and PrismStrength fields in existing theme.json files are ignored.)
 internal sealed record WheelTheme(string Background, string Accent, OpeningShortcut? Shortcut = null, bool UpscaleOnCpu = false,
     SavedStyle[]? Styles = null, double GlassStrength = WheelTheme.DefaultGlass,
@@ -19,7 +33,7 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
     int UsageNotice = 0, DateTimeOffset? UsageChosenAt = null,
     int TermsVersion = 0, DateTimeOffset? TermsAcceptedAt = null, OpeningShortcut? Screenshot = null,
     double Tint = .5, double EdgeLight = .5, double Shadow = .5, double Corners = .5,
-    double Gradient = .5)
+    double Gradient = .5, bool AutoClear = false)
 {
     // Notice 2: statistics on by default (legitimate interest, switch in the terms window and in Community).
     internal const int CurrentNotice = 2;
@@ -48,7 +62,7 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
 
     // Older themes stored a single device for both tools.
     internal bool EffectiveCutoutOnCpu => CutoutOnCpu ?? UpscaleOnCpu;
-    internal const int MaxStyles = 8;
+    internal const int MaxStyles = 24;
     // "Glass" slider in Settings: 0 = no glass, .6 = frosted, 1 = clear.
     internal bool HasGlass => GlassStrength > 0;
     // Tint, EdgeLight, Shadow, Corners and Gradient: the other sliders, .5 = the look Winky ships with.
@@ -57,6 +71,7 @@ internal sealed record WheelTheme(string Background, string Accent, OpeningShort
         corners <= .5 ? 2 * Math.Max(0, corners) : 1 + 1.4 * (Math.Min(1, corners) - .5);
     internal const double DefaultGlass = .6;
     internal static readonly WheelTheme Default = new("#190D26", "#C77BFF");
+    internal StyleLook Look => new(GlassStrength, Tint, Gradient, EdgeLight, Shadow, Corners);
 
     // Ready-made themes in Settings: dark or light background and an accent that keeps text readable on top.
     internal static readonly SavedStyle[] Presets =

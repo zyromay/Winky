@@ -102,6 +102,18 @@
    <Setter Property="Background" Value="Transparent"/>
    <Setter Property="Padding" Value="14,9"/>
   </Style>
+  <Style x:Key="Discord" TargetType="Path">
+   <Setter Property="Data" Value="F1 M 20.317 4.3698 a 19.7913 19.7913 0 0 0 -4.8851 -1.5152 .0741 .0741 0 0 0 -.0785 .0371 c -.211 .3753 -.4447 .8648 -.6083 1.2495 -1.8447 -.2762 -3.68 -.2762 -5.4868 0 -.1636 -.3933 -.4058 -.8742 -.6177 -1.2495 a .077 .077 0 0 0 -.0785 -.037 19.7363 19.7363 0 0 0 -4.8852 1.515 .0699 .0699 0 0 0 -.0321 .0277 C .5334 9.0458 -.319 13.5799 .0992 18.0578 a .0824 .0824 0 0 0 .0312 .0561 c 2.0528 1.5076 4.0413 2.4228 5.9929 3.0294 a .0777 .0777 0 0 0 .0842 -.0276 c .4616 -.6304 .8731 -1.2952 1.226 -1.9942 a .076 .076 0 0 0 -.0416 -.1057 c -.6528 -.2476 -1.2743 -.5495 -1.8722 -.8923 a .077 .077 0 0 1 -.0076 -.1277 c .1258 -.0943 .2517 -.1923 .3718 -.2914 a .0743 .0743 0 0 1 .0776 -.0105 c 3.9278 1.7933 8.18 1.7933 12.0614 0 a .0739 .0739 0 0 1 .0785 .0095 c .1202 .099 .246 .1981 .3728 .2924 a .077 .077 0 0 1 -.0066 .1276 12.2986 12.2986 0 0 1 -1.873 .8914 .0766 .0766 0 0 0 -.0407 .1067 c .3604 .698 .7719 1.3628 1.225 1.9932 a .076 .076 0 0 0 .0842 .0286 c 1.961 -.6067 3.9495 -1.5219 6.0023 -3.0294 a .077 .077 0 0 0 .0313 -.0552 c .5004 -5.177 -.8382 -9.6739 -3.5485 -13.6604 a .061 .061 0 0 0 -.0312 -.0286 z M 8.02 15.3312 c -1.1825 0 -2.1569 -1.0857 -2.1569 -2.419 0 -1.3332 .9555 -2.4189 2.157 -2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332 -.9555 2.4189 -2.1569 2.4189 z m 7.9748 0 c -1.1825 0 -2.1569 -1.0857 -2.1569 -2.419 0 -1.3332 .9554 -2.4189 2.1569 -2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332 -.946 2.4189 -2.1568 2.4189 Z"/>
+   <Setter Property="Fill" Value="{DynamicResource AccentMark}"/>
+   <Setter Property="Stretch" Value="Uniform"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style x:Key="Heart" TargetType="Path">
+   <Setter Property="Data" Value="M 8,14.5 C 3,10.6 1,8 1,5.2 C 1,2.9 2.7,1.2 4.8,1.2 C 6.1,1.2 7.3,1.9 8,3 C 8.7,1.9 9.9,1.2 11.2,1.2 C 13.3,1.2 15,2.9 15,5.2 C 15,8 13,10.6 8,14.5 Z"/>
+   <Setter Property="Fill" Value="{DynamicResource AccentMark}"/>
+   <Setter Property="Stretch" Value="Uniform"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
   <!-- sidebar items -->
   <Style x:Key="Nav" TargetType="RadioButton">
    <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
@@ -309,6 +321,20 @@
      <TextBlock Text="Settings" Margin="11,0,0,0" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>
     </StackPanel>
     <TextBlock x:Name="VersionText" DockPanel.Dock="Bottom" Margin="8,0,0,0" FontSize="12" Foreground="{DynamicResource Muted}"/>
+    <Button x:Name="SupportLink" DockPanel.Dock="Bottom" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+            Padding="8,7" Margin="0,0,0,8" Click="OpenSupport" ToolTip="Opens ko-fi.com in your browser" AutomationProperties.Name="Support Winky">
+     <StackPanel Orientation="Horizontal">
+      <Path Style="{StaticResource Heart}" Width="14" Height="13" Margin="0,1,9,0"/>
+      <TextBlock Text="Support Winky" VerticalAlignment="Center"/>
+     </StackPanel>
+    </Button>
+    <Button x:Name="DiscordLink" DockPanel.Dock="Bottom" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+            Padding="8,7" Margin="0,0,0,2" Click="OpenDiscord" ToolTip="Opens the Discord invite in your browser" AutomationProperties.Name="Join the Discord">
+     <StackPanel Orientation="Horizontal">
+      <Path Style="{StaticResource Discord}" Width="15" Height="12" Margin="0,1,8,0"/>
+      <TextBlock Text="Discord" VerticalAlignment="Center"/>
+     </StackPanel>
+    </Button>
     <StackPanel>
      <RadioButton x:Name="NavGeneral" Style="{StaticResource Nav}" Content="General" IsChecked="True" Checked="Navigate"/>
      <RadioButton x:Name="NavAppearance" Style="{StaticResource Nav}" Content="Appearance" Checked="Navigate"/>
@@ -327,7 +353,7 @@
               Style="{StaticResource Primary}" AutomationProperties.Name="Create style">
        <StackPanel Orientation="Horizontal">
         <Path Data="M 1,6 H 11 M 6,1 V 11" Width="12" Height="12" Margin="0,0,7,0" Stroke="{DynamicResource ActionInk}" StrokeThickness="1.5" VerticalAlignment="Center"/>
-        <TextBlock Text="Create style" FontWeight="SemiBold"/>
+        <TextBlock x:Name="CreateStyleText" Text="Create style" FontWeight="SemiBold"/>
        </StackPanel>
       </Button>
       <Button x:Name="ResetLookButton" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,8,0" Content="Reset look" Click="ResetLook"
@@ -434,7 +460,10 @@
      <Grid x:Name="StyleEditor" Visibility="Collapsed" Margin="0,6,0,0">
       <Grid.ColumnDefinitions><ColumnDefinition Width="0.85*"/><ColumnDefinition Width="1.15*"/></Grid.ColumnDefinitions>
       <StackPanel Margin="0,0,18,0">
-       <TextBlock Text="Colors" Style="{StaticResource Section}"/>
+       <Label Target="{Binding ElementName=StyleName}" Content="_Style name" Padding="0" Margin="2,14,0,6" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Muted}"/>
+       <TextBox x:Name="StyleName" Style="{StaticResource StyleEntry}" MaxLength="24"
+                TextChanged="StyleNameChanged" PreviewKeyDown="StyleNameKey"/>
+       <TextBlock Text="Colors" Style="{StaticResource Section}" Margin="2,14,0,6"/>
        <Button x:Name="BackgroundChoice" Padding="10,8" HorizontalContentAlignment="Stretch" Click="SelectColor"
                AutomationProperties.Name="Edit background color">
         <DockPanel>
@@ -451,11 +480,8 @@
          <TextBlock Text="Accent" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </DockPanel>
        </Button>
-       <Label Target="{Binding ElementName=StyleName}" Content="_Style name" Padding="0" Margin="2,18,0,6" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource Muted}"/>
-       <TextBox x:Name="StyleName" Style="{StaticResource StyleEntry}" MaxLength="24"
-                TextChanged="StyleNameChanged" PreviewKeyDown="StyleNameKey"/>
-       <Button x:Name="SaveStyleButton" HorizontalAlignment="Left" Margin="0,12,0,0" Content="Save style"
-               Style="{StaticResource Primary}" Click="SaveStyle"/>
+       <TextBlock Text="Keeps the colors and everything above: glass, corners, tint, gradient, edge and shadow." Margin="2,14,0,0" FontSize="12"
+                  Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
       </StackPanel>
       <StackPanel Grid.Column="1">
        <DockPanel Margin="0,22,0,8">
@@ -501,8 +527,6 @@
        </Grid>
        <!-- quick colors: one click sets the color being edited -->
        <WrapPanel x:Name="QuickColors" Margin="-3,12,0,0"/>
-       <TextBlock x:Name="StyleMessage" FontSize="12" Foreground="{DynamicResource ErrorInk}" TextWrapping="Wrap" Margin="0,6,0,0"
-                  AutomationProperties.LiveSetting="Polite"/>
       </StackPanel>
      </Grid>
     </StackPanel>
@@ -541,6 +565,15 @@
         <StackPanel VerticalAlignment="Center">
          <TextBlock Text="Hide when I switch away" FontWeight="SemiBold"/>
          <TextBlock Text="Click outside or switch apps to hide the palette. Jobs keep running." Style="{StaticResource RowHelp}"/>
+        </StackPanel>
+       </DockPanel>
+       <Border Style="{StaticResource Divider}"/>
+       <DockPanel Style="{StaticResource Row}">
+        <ToggleButton x:Name="AutoClearSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" Margin="12,0,0,0"
+                      AutomationProperties.Name="Clear the list after saving" AutomationProperties.HelpText="Saved files leave the list on their own. The ones that failed stay."/>
+        <StackPanel VerticalAlignment="Center">
+         <TextBlock Text="Clear the list after saving" FontWeight="SemiBold"/>
+         <TextBlock Text="Saved files leave the list on their own. The ones that failed stay." Style="{StaticResource RowHelp}"/>
         </StackPanel>
        </DockPanel>
        <Border Style="{StaticResource Divider}"/>
@@ -723,6 +756,29 @@
       </StackPanel>
      </StackPanel>
      <Button Content="What's new in this version" HorizontalAlignment="Left" Margin="0,0,0,18" Click="ShowNews"/>
+     <Border Style="{StaticResource Card}" Padding="0" Margin="0,0,0,18">
+      <StackPanel>
+      <DockPanel Style="{StaticResource Row}">
+       <Button DockPanel.Dock="Right" Content="Join the Discord  ↗" Click="OpenDiscord" Margin="12,0,0,0" VerticalAlignment="Center"
+               ToolTip="Opens the Discord invite in your browser"/>
+       <Path DockPanel.Dock="Left" Style="{StaticResource Discord}" Width="20" Height="16" Margin="0,0,14,0"/>
+       <StackPanel VerticalAlignment="Center">
+        <TextBlock Text="Winky on Discord" FontWeight="SemiBold"/>
+        <TextBlock Text="Report a bug, suggest an idea or show what you made." Style="{StaticResource RowHelp}"/>
+       </StackPanel>
+      </DockPanel>
+      <Border Style="{StaticResource Divider}" Margin="16,0"/>
+      <DockPanel Style="{StaticResource Row}">
+       <Button DockPanel.Dock="Right" Content="Support on Ko-fi  ↗" Click="OpenSupport" Margin="12,0,0,0" VerticalAlignment="Center"
+               ToolTip="Opens ko-fi.com in your browser"/>
+       <Path DockPanel.Dock="Left" Style="{StaticResource Heart}" Width="20" Height="18" Margin="0,0,14,0"/>
+       <StackPanel VerticalAlignment="Center">
+        <TextBlock Text="Support Winky" FontWeight="SemiBold"/>
+        <TextBlock Text="Winky is free and stays free. If it saves you time, you can buy me a coffee." Style="{StaticResource RowHelp}"/>
+       </StackPanel>
+      </DockPanel>
+      </StackPanel>
+     </Border>
      <TextBlock Text="Credits" Style="{StaticResource Section}" Margin="2,4,0,0"/>
      <TextBlock Text="Winky is built on these projects. Thank you to their authors." Style="{StaticResource Sub}"/>
      <StackPanel x:Name="CreditList"/>
