@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.2.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.3.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center">
@@ -49,24 +49,23 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.2.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.3.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center"><img src="docs/assets/winky/head-more.png" alt="More" width="100%"></p>
 
 <details>
-<summary><b>What's new in 1.1.2</b></summary>
+<summary><b>What's new in 1.1.3</b></summary>
 <br>
 
-- **Folder icon in the drop area.** Click it to pick a whole folder, click anywhere else to pick files.
-- **From one monitor to another.** Drag the palette to any of your monitors. The glass and area screenshots are also right when monitors use different scales.
-- **A list that clears itself.** Turn on **Clear the list after saving** in Settings and finished files leave on their own. The ones that failed stay.
-- **Styles that keep everything.** Your own styles now save glass, tint, gradient, edge, shadow and corners, not only the colors.
-- **A Discord server** for bugs, ideas and help: [join here](https://discord.gg/vNf93RhwEU).
+- **Much lighter on memory.** Uses up to 85% less RAM on 4K displays and far less memory and VRAM in the background, when opening the menu, and while tweaking Glass in Settings — while keeping shortcut opening instant.
+- **Glass that rests when you do.** Stays smooth at 60+ fps over videos and scrolling pages, then slows to one check a second when the screen behind is still.
+- **Faster start.** Checks your GPU in a separate quick step on first launch, runs What's new in its own window process, and only loads the video preview engine when you drop a video.
+- **Small fixes.** Before & after now frees its images when closed, copied phone photos stay upright, area screenshots handle screen edges cleanly, and link retries start fresh.
 
-New in 1.1.1: whole folders with their subfolders, and a downloader that stays up to date.
+New in 1.1.2: folder icon in the drop area, multi-monitor palette dragging, auto-clear list, and styles that save all glass sliders.
 
-Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v1.1.2).
+Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v1.1.3).
 
 </details>
 
