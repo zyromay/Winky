@@ -677,8 +677,7 @@
      <Grid x:Name="PreviewSurface" Width="236" Height="236" IsHitTestVisible="False" Visibility="Collapsed">
       <Grid.Clip><EllipseGeometry Center="118,118" RadiusX="118" RadiusY="118"/></Grid.Clip>
       <Image x:Name="PhotoPreview" Stretch="UniformToFill"/>
-      <MediaElement x:Name="VideoPreview" LoadedBehavior="Manual" UnloadedBehavior="Close" IsMuted="True"
-                    Stretch="UniformToFill" MediaOpened="VideoOpened" MediaFailed="VideoFailed" MediaEnded="LoopVideo"/>
+      <!-- VideoPreview (MediaElement) is created lazily only when a video is loaded, so wmp.dll/MFPlat stay unloaded otherwise. -->
       <Border x:Name="PreviewCaption" VerticalAlignment="Bottom" Background="#C0000000" Padding="0,7,0,16">
        <TextBlock x:Name="PreviewLabel" Foreground="White" TextAlignment="Center" Width="176" TextTrimming="CharacterEllipsis"/>
       </Border>

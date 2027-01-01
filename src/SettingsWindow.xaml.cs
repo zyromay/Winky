@@ -63,6 +63,7 @@ public partial class SettingsWindow : Window
             GlassSample.Source = null;
             darkBackdrop = null;
             lightBackdrop = null;
+            OverlayGlass.ReleaseCaptureResources();
             ScreenBehind.Release();
         };
         Deactivated += (_, _) =>

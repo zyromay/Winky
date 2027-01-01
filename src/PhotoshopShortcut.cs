@@ -30,6 +30,7 @@ internal sealed class PhotoshopShortcut : IDisposable
     private bool ready;
     private bool pressed;
     private bool swallowRelease;
+    internal bool IsActive => pending is not null || acknowledgement is not null || swallowRelease;
 
     internal PhotoshopShortcut(Dispatcher owner, Action<string> notify)
     {

@@ -5,8 +5,8 @@
     <TargetFramework>net9.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
-    <!-- Core/, Setup/ and Native/ are separate projects: they are not compiled in here. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);Core\**;Setup\**;Native\**;tools\**</DefaultItemExcludes>
+    <!-- Core/, Setup/, Native/ and Mac/ are separate projects: they are not compiled in here. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Archivio\**;Core\**;Setup\**;Native\**;Mac\**;Applicazione-Mac\**;tools\**;Upscaling-Pelle\**</DefaultItemExcludes>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <!-- x64: so the DirectML package copies its own DirectML.dll instead of relying on Windows'. -->
@@ -29,10 +29,9 @@
   </ItemGroup>
   <ItemGroup>
     <AssemblyMetadata Include="WinkyServiceUrl" Value="$(WinkyServiceUrl)" Condition="'$(WinkyServiceUrl)' != ''" />
-    <ApplicationDefinition Include="src\App.xaml" />
     <Resource Include="Assets\Brand\Winky-Gloss.ico" />
     <Resource Include="Assets\Brand\winky-gloss-icon-512.png" />
-    <!-- What's new: the site's landscapes, the mug and the brand font. -->
+    <!-- What's new: the site's landscapes, the mug and the brand font, made by tools/news/build.py. -->
     <Resource Include="Assets\News\*.*" />
     <!-- Engines shared through Core. -->
     <ProjectReference Include="Core\Winky.Core.csproj" />

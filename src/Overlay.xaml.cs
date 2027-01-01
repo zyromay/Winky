@@ -1398,6 +1398,8 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 UpdateArcSpin.BeginAnimation(RotateTransform.AngleProperty, null);
                 ProgressSpin.BeginAnimation(RotateTransform.AngleProperty, null);
                 GlassScene.SetDesktop(null);
+                OverlayGlass.ReleaseCaptureResources();
+                OverlayGlass.ReleasePool();
                 ScreenBehind.ReleaseSoon();
                 openingPointer = null;
                 draggedPalettePosition = null;
@@ -1411,10 +1413,10 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 ResetAura();
                 RefreshToolHighlight();
                 // Release the file handle on any local video so Windows Explorer can move/rename/delete it while hidden.
-                if (VideoPreview.Source is not null)
+                if (videoPreview?.Source is not null)
                 {
-                    VideoPreview.Close();
-                    VideoPreview.Source = null;
+                    videoPreview.Close();
+                    videoPreview.Source = null;
                 }
             }
             else
@@ -1430,9 +1432,10 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 if (previewSource is { IsFile: true } videoUri &&
                     VideoExtensions.Contains(System.IO.Path.GetExtension(videoUri.LocalPath)))
                 {
-                    VideoPreview.Source = videoUri;
+                    var player = EnsureVideoPreview();
+                    player.Source = videoUri;
                     if (!previewPaused)
-                        VideoPreview.Play();
+                        player.Play();
                 }
             }
             TutorialMoment?.Invoke(IsVisible ? Winky.TutorialMoment.Shown : Winky.TutorialMoment.Hidden);
@@ -1496,6 +1499,8 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             updateNoteTimer?.Stop();
             GlassScene.Refracted -= AdaptTint;
             GlassScene.SetDesktop(null);
+            OverlayGlass.ReleaseCaptureResources();
+            OverlayGlass.ReleasePool();
             OverlayGlass.LiveButtons.RemoveWhere(control => Window.GetWindow(control) == this);
             previewThumbs.Clear();
         };
@@ -5121,6 +5126,27 @@ CopyButton.Content = "Copy";
         ShowDownloadPanel();
     }
 
+    private MediaElement? videoPreview;
+
+    private MediaElement EnsureVideoPreview()
+    {
+        if (videoPreview is not null)
+            return videoPreview;
+        var player = new MediaElement
+        {
+            LoadedBehavior = MediaState.Manual,
+            UnloadedBehavior = MediaState.Close,
+            IsMuted = true,
+            Stretch = Stretch.UniformToFill
+        };
+        player.MediaOpened += VideoOpened;
+        player.MediaFailed += VideoFailed;
+        player.MediaEnded += LoopVideo;
+        PreviewSurface.Children.Insert(1, player);
+        videoPreview = player;
+        return player;
+    }
+
     private void ClearPreview()
     {
         previewPaused = false;
@@ -5128,8 +5154,11 @@ CopyButton.Content = "Copy";
         TogglePreviewButton.Content = "Pause preview";
         pendingImage = null;
         previewSource = null;
-        VideoPreview.Close();
-        VideoPreview.Source = null;
+        if (videoPreview is not null)
+        {
+            videoPreview.Close();
+            videoPreview.Source = null;
+        }
         PhotoPreview.Source = null;
         HubPrompt.Visibility = Visibility.Visible;
         PreviewSurface.Visibility = Visibility.Collapsed;
@@ -5143,8 +5172,9 @@ CopyButton.Content = "Copy";
         string extension = System.IO.Path.GetExtension(source.IsFile ? source.LocalPath : source.AbsolutePath).ToLowerInvariant();
         if (source.IsFile && VideoExtensions.Contains(extension))
         {
-            VideoPreview.Source = source;
-            VideoPreview.Play();
+            var player = EnsureVideoPreview();
+            player.Source = source;
+            player.Play();
             return;
         }
 
@@ -5243,7 +5273,7 @@ CopyButton.Content = "Copy";
 
     private void VideoOpened(object sender, RoutedEventArgs e)
     {
-        if (VideoPreview.Source is null)
+        if (videoPreview?.Source is null)
             return;
         RevealPreview();
         // In the palette the preview is a round thumbnail: the "Pause preview" button ended up outside the glass,
@@ -5255,19 +5285,19 @@ CopyButton.Content = "Copy";
 
     private void ToggleVideoPreview(object sender, RoutedEventArgs e)
     {
-        if (VideoPreview.Source is null)
+        if (videoPreview?.Source is null)
             return;
         previewPaused = !previewPaused;
         if (previewPaused)
-            VideoPreview.Pause();
+            videoPreview.Pause();
         else
-            VideoPreview.Play();
+            videoPreview.Play();
         TogglePreviewButton.Content = previewPaused ? "Play preview" : "Pause preview";
     }
 
-    private void VideoFailed(object sender, ExceptionRoutedEventArgs e)
+    private void VideoFailed(object? sender, ExceptionRoutedEventArgs e)
     {
-        if (VideoPreview.Source is not null)
+        if (videoPreview?.Source is not null)
             RestorePrompt();
     }
 
@@ -5282,9 +5312,11 @@ CopyButton.Content = "Copy";
 
     private void LoopVideo(object sender, RoutedEventArgs e)
     {
-        VideoPreview.Position = TimeSpan.Zero;
+        if (videoPreview is null)
+            return;
+        videoPreview.Position = TimeSpan.Zero;
         if (IsVisible && !previewPaused)
-            VideoPreview.Play();
+            videoPreview.Play();
     }
 
     [DllImport("user32.dll")]

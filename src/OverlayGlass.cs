@@ -47,16 +47,18 @@ internal sealed class OverlayGlass : FrameworkElement
     public static void SetIsButton(DependencyObject element, bool value) => element.SetValue(IsButtonProperty, value);
 
     private const int MaxSceneSide = 4096;
-    // Pool only small/medium buffers (<= 1 MB: palette/panel/status refractions and small patches).
-    // Full-screen captures and large Settings windows allocate directly so ArrayPool.Shared never pins 30-192 MB permanently.
+    // Pool only small/medium buffers (<= 1 MB: palette/panel/status refractions and small patches) in a small
+    // bounded pool that can be reset when hidden, instead of ArrayPool.Shared which pins 16+ MB across threads.
     private const int MaxPooledBytes = 1024 * 1024;
+    private static volatile System.Buffers.ArrayPool<byte> pool = System.Buffers.ArrayPool<byte>.Create(MaxPooledBytes, 4);
     private static byte[] RentBytes(int length) =>
-        length <= MaxPooledBytes ? System.Buffers.ArrayPool<byte>.Shared.Rent(length) : new byte[length];
+        length <= MaxPooledBytes ? pool.Rent(length) : new byte[length];
     private static void ReturnBytes(byte[] buffer)
     {
         if (buffer.Length <= MaxPooledBytes)
-            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+            pool.Return(buffer);
     }
+    internal static void ReleasePool() => pool = System.Buffers.ArrayPool<byte>.Create(MaxPooledBytes, 4);
 
     private Surface picker;
     private Surface panel;

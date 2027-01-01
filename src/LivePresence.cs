@@ -31,6 +31,10 @@ internal sealed class LivePresence : IDisposable
     private readonly object pendingLock = new();
     private readonly List<(string Tool, string Kind, int Count)> pending = new();
     private bool flushScheduled;
+    internal bool HasPending
+    {
+        get { lock (pendingLock) return pending.Count > 0 || flushScheduled; }
+    }
     private CancellationTokenSource? active;
     internal static LivePresence? Shared { get; private set; }
     internal bool IsConfigured => service is not null;

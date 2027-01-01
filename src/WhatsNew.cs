@@ -107,7 +107,17 @@ internal sealed class WhatsNew : SoftWindow
     {
         const string assets = "pack://application:,,,/Winky;component/Assets/News/";
         static SolidColorBrush Tone(byte r, byte g, byte b) => new(Color.FromRgb(r, g, b));
-        static BitmapImage Read(string name) => new(new Uri(assets + name));
+        static BitmapImage Read(string name, int decodeWidth)
+        {
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.UriSource = new Uri(assets + name);
+            image.DecodePixelWidth = decodeWidth;
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.EndInit();
+            image.Freeze();
+            return image;
+        }
         var ink = Dark ? Tone(255, 250, 243) : Tone(23, 19, 38);
         var paper = Dark ? Tone(23, 19, 48) : Brushes.White;
         var display = new FontFamily(new Uri(assets), "./#Winky Display");
@@ -115,7 +125,7 @@ internal sealed class WhatsNew : SoftWindow
         var lift = new TranslateTransform();
         var tilt = new RotateTransform(-8);
         var mug = new Canvas { Width = 520, Height = 480, RenderTransformOrigin = new Point(.42, .6), RenderTransform = new TransformGroup { Children = { tilt, lift } } };
-        foreach (var source in new BitmapSource[] { Tinted(Read("mug.png"), Shades), Read("coffee.png") })
+        foreach (var source in new BitmapSource[] { Tinted(Read("mug.png", 360), Shades), Read("coffee.png", 360) })
         {
             var picture = new Image { Source = source, Width = 520, Height = 480 };
             RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
@@ -160,7 +170,7 @@ internal sealed class WhatsNew : SoftWindow
         words.Children.Add(support);
 
         var card = new Grid { Height = 236 * Zoom, Margin = new Thickness(0, 0, 0, 6) };
-        var land = new Image { Source = Read(Dark ? "night.jpg" : "day.jpg"), Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom };
+        var land = new Image { Source = Read(Dark ? "night.jpg" : "day.jpg", 720), Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom };
         RenderOptions.SetBitmapScalingMode(land, BitmapScalingMode.HighQuality);
         card.Children.Add(land);
         card.Children.Add(scene);
