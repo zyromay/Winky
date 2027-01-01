@@ -61,11 +61,13 @@ public partial class Overlay
             var area = Region(e);
             double sx = snapshot.PixelWidth / layer.ActualWidth, sy = snapshot.PixelHeight / layer.ActualHeight;
             EndAreaSelection();
-            if (area.Width < 3 || area.Height < 3) return;
-            int x = (int)(area.Left * sx), y = (int)(area.Top * sy);
-            var crop = new CroppedBitmap(snapshot, new Int32Rect(x, y,
-                Math.Min(snapshot.PixelWidth - x, (int)Math.Ceiling(area.Width * sx)),
-                Math.Min(snapshot.PixelHeight - y, (int)Math.Ceiling(area.Height * sy))));
+            if (area.Width < 3 || area.Height < 3 || layer.ActualWidth <= 0 || layer.ActualHeight <= 0) return;
+            int x = Math.Clamp((int)(area.Left * sx), 0, snapshot.PixelWidth - 1);
+            int y = Math.Clamp((int)(area.Top * sy), 0, snapshot.PixelHeight - 1);
+            int w = Math.Clamp((int)Math.Ceiling(area.Width * sx), 1, snapshot.PixelWidth - x);
+            int h = Math.Clamp((int)Math.Ceiling(area.Height * sy), 1, snapshot.PixelHeight - y);
+            // Copy just the cropped pixels so the full-screen snapshot is not retained by CroppedBitmap.
+            var crop = new WriteableBitmap(new CroppedBitmap(snapshot, new Int32Rect(x, y, w, h)));
             crop.Freeze();
             ImportPointerImage(crop);
         };

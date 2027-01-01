@@ -406,14 +406,21 @@ internal static class Converter
     {
         using var reader = new BinaryReader(File.OpenRead(png));
         var stream = reader.BaseStream;
-        stream.Position = 8;
+        if (stream.Length < 8)
+            return true; // Truncated or non-PNG file: fall back to WPF decoder rather than sending raw bytes to FFmpeg.
+        ReadOnlySpan<byte> signature = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 };
+        if (!reader.ReadBytes(8).AsSpan().SequenceEqual(signature))
+            return true;
         while (stream.Position + 8 <= stream.Length)
         {
             uint length = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(reader.ReadUInt32());
             string name = System.Text.Encoding.ASCII.GetString(reader.ReadBytes(4));
             if (name is "iCCP" or "IDAT")
                 return name == "iCCP";
-            stream.Position += length + 4L;
+            long next = stream.Position + length + 4L;
+            if (next > stream.Length)
+                return true;
+            stream.Position = next;
         }
         return false;
     }
@@ -677,8 +684,9 @@ internal static class Converter
         double? width = null, height = null;
         double[]? box = null;
         var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null };
-        using (var reader = XmlReader.Create(path, settings))
+        try
         {
+            using var reader = XmlReader.Create(path, settings);
             if (reader.MoveToContent() == XmlNodeType.Element)
             {
                 width = Length(reader.GetAttribute("width"));
@@ -688,6 +696,7 @@ internal static class Converter
                     box = numbers.Select(n => double.Parse(n, CultureInfo.InvariantCulture)).ToArray();
             }
         }
+        catch (XmlException) { }
         if (width > 0 && height > 0)
             return new Rect(0, 0, width.Value, height.Value);
         if (box is { } b && b[2] > 0 && b[3] > 0)

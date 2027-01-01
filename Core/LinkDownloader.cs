@@ -83,6 +83,9 @@ internal static class LinkDownloader
                 status?.Report("Checking for a newer downloader…");
                 if (await DownloaderUpdate.TryNowAsync(cancellationToken).ConfigureAwait(false))
                 {
+                    // Clear any leftover partial files from the failed first attempt before retrying.
+                    foreach (string leftover in Directory.EnumerateFiles(staging))
+                        ExternalTools.Delete(leftover);
                     status?.Report("Trying again…");
                     (code, errors) = await RunAsync().ConfigureAwait(false);
                 }

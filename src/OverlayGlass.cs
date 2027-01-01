@@ -37,14 +37,27 @@ internal sealed class OverlayGlass : FrameworkElement
 
     private static void Track(FrameworkElement control)
     {
-        if (GetIsButton(control) && LiveButtons.Add(control))
-            (Window.GetWindow(control) as Overlay)?.RequestGlass();
+        // Only track buttons inside an Overlay window; modal dialogs like ResultPreview borrow the Chip style
+        // and would otherwise leak the whole dialog + full-size bitmaps into static LiveButtons when closed.
+        if (GetIsButton(control) && Window.GetWindow(control) is Overlay overlay && LiveButtons.Add(control))
+            overlay.RequestGlass();
     }
 
     public static bool GetIsButton(DependencyObject element) => (bool)element.GetValue(IsButtonProperty);
     public static void SetIsButton(DependencyObject element, bool value) => element.SetValue(IsButtonProperty, value);
 
     private const int MaxSceneSide = 4096;
+    // Pool only small/medium buffers (<= 1 MB: palette/panel/status refractions and small patches).
+    // Full-screen captures and large Settings windows allocate directly so ArrayPool.Shared never pins 30-192 MB permanently.
+    private const int MaxPooledBytes = 1024 * 1024;
+    private static byte[] RentBytes(int length) =>
+        length <= MaxPooledBytes ? System.Buffers.ArrayPool<byte>.Shared.Rent(length) : new byte[length];
+    private static void ReturnBytes(byte[] buffer)
+    {
+        if (buffer.Length <= MaxPooledBytes)
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+    }
+
     private Surface picker;
     private Surface panel;
     private Surface status;
@@ -52,9 +65,28 @@ internal sealed class OverlayGlass : FrameworkElement
     private Surface bubble; // the updates bubble above the palette
     private int sceneWidth;
     private int sceneHeight;
+    private int sceneOriginX;
+    private int sceneOriginY;
+    private int fullSceneWidth;
+    private int fullSceneHeight;
+    private int desktopWidth;
+    private int desktopHeight;
+    private bool hasScene;
     private double scale;
     private BitmapSource? desktop;
-    private byte[]? pixels;
+    private RawCapture? pendingRaw;
+    private int pendingOriginX;
+    private int pendingOriginY;
+    private byte[]? pixels; // 3-byte BGR (Bgr24): 25% smaller than BGRA because alpha is never read.
+
+    internal bool HasScene
+    {
+        get
+        {
+            lock (sync)
+                return hasScene && pixels is not null && frost is not null && soft is not null;
+        }
+    }
     // The glass of each surface (picker, panel, status). The math runs off the UI thread and leaves its result
     // in a pooled buffer; the UI thread copies it into one WriteableBitmap per surface that's reused frame
     // after frame. A new frozen bitmap per frame (as before) meant ~100 MB/s of garbage while dragging and
@@ -64,13 +96,35 @@ internal sealed class OverlayGlass : FrameworkElement
     private readonly GlassImage?[] frames = new GlassImage?[5];
     private readonly bool[] framesDirty = new bool[5];
     private readonly WriteableBitmap?[] bitmaps = new WriteableBitmap?[5];
+    private readonly byte[]?[] largeBuffers = new byte[]?[5]; // Reused buffer per slot for >1 MB surfaces (e.g. SettingsWindow) to eliminate LOH churn on slider moves.
+    private readonly bool[] slotVisible = new bool[5];
     private readonly double[] lights = new double[5];
+
+    private byte[] AcquireGlassBuffer(int slot, int length)
+    {
+        if (length <= MaxPooledBytes)
+            return RentBytes(length);
+        var buf = largeBuffers[slot];
+        if (buf is not null && buf.Length == length)
+        {
+            // Reuse in place only if the UI thread is not holding this exact buffer in frames[slot].
+            bool inUse;
+            lock (frameSync)
+                inUse = ReferenceEquals(frames[slot]?.Pixels, buf);
+            if (!inUse)
+                return buf;
+        }
+        largeBuffers[slot] = buf = new byte[length];
+        return buf;
+    }
+
+    private void ClearLargeBuffers() => Array.Clear(largeBuffers);
 
     private GlassImage? pickerGlass { set => Store(0, value); }
     private GlassImage? panelGlass { set => Store(1, value); }
     private GlassImage? statusGlass { set => Store(2, value); }
     private GlassImage? coachGlass { set => Store(4, value); }
-    internal double? CoachLight => bitmaps[4] is null ? null : lights[4];
+    internal double? CoachLight => !slotVisible[4] || bitmaps[4] is null ? null : lights[4];
     private GlassImage? bubbleGlass { set => Store(3, value); }
 
     private void Store(int slot, GlassImage? image)
@@ -83,7 +137,7 @@ internal sealed class OverlayGlass : FrameworkElement
             framesDirty[slot] = true;
         }
         if (replaced is not null)
-            System.Buffers.ArrayPool<byte>.Shared.Return(replaced.Pixels);
+            ReturnBytes(replaced.Pixels);
     }
 
     // UI thread: the newest glass of each surface goes into its bitmap.
@@ -102,7 +156,11 @@ internal sealed class OverlayGlass : FrameworkElement
             }
             if (image is null)
             {
-                bitmaps[slot] = null;
+                slotVisible[slot] = false;
+                // Keep small reusable WriteableBitmaps (<= 1 MB, e.g. palette) across hide/show to avoid native MIL/WIC churn;
+                // release large bitmaps (e.g. full Settings window) immediately.
+                if (bitmaps[slot] is { } old && (long)old.PixelWidth * old.PixelHeight * 4 > MaxPooledBytes)
+                    bitmaps[slot] = null;
                 lights[slot] = 0;
                 continue;
             }
@@ -110,8 +168,9 @@ internal sealed class OverlayGlass : FrameworkElement
             if (bitmap is null || bitmap.PixelWidth != image.Width || bitmap.PixelHeight != image.Height)
                 bitmaps[slot] = bitmap = new WriteableBitmap(image.Width, image.Height, 96, 96, PixelFormats.Bgra32, null);
             bitmap.WritePixels(new Int32Rect(0, 0, image.Width, image.Height), image.Pixels, image.Width * 4, 0);
+            slotVisible[slot] = true;
             lights[slot] = image.Luminance;
-            System.Buffers.ArrayPool<byte>.Shared.Return(image.Pixels);
+            ReturnBytes(image.Pixels);
         }
     }
 
@@ -147,11 +206,11 @@ internal sealed class OverlayGlass : FrameworkElement
         {
             if (pixels is null || frost is null || soft is null)
                 return;
-            pickerGlass = Refract(picker);
-            panelGlass = Refract(panel);
-            statusGlass = Refract(status);
-            bubbleGlass = Refract(bubble);
-            coachGlass = Refract(coach);
+            pickerGlass = Refract(picker, slot: 0);
+            panelGlass = Refract(panel, slot: 1);
+            statusGlass = Refract(status, slot: 2);
+            bubbleGlass = Refract(bubble, slot: 3);
+            coachGlass = Refract(coach, slot: 4);
             Redraw();
         }
     }
@@ -164,10 +223,10 @@ internal sealed class OverlayGlass : FrameworkElement
 
     // Brightness (0–1) of what shows through the center of each surface: the overlay uses it
     // to darken or lighten the tint just enough to keep text readable, like Apple's glass does.
-    internal double? PickerLight => bitmaps[0] is null ? null : lights[0];
-    internal double? PanelLight => bitmaps[1] is null ? null : lights[1];
-    internal double? StatusLight => bitmaps[2] is null ? null : lights[2];
-    internal double? BubbleLight => bitmaps[3] is null ? null : lights[3];
+    internal double? PickerLight => !slotVisible[0] || bitmaps[0] is null ? null : lights[0];
+    internal double? PanelLight => !slotVisible[1] || bitmaps[1] is null ? null : lights[1];
+    internal double? StatusLight => !slotVisible[2] || bitmaps[2] is null ? null : lights[2];
+    internal double? BubbleLight => !slotVisible[3] || bitmaps[3] is null ? null : lights[3];
     internal event Action? Refracted;
 
     // Glass strength chosen in Settings (0 = subtle, 1 = strong): lens, blur, light and colors.
@@ -189,16 +248,42 @@ internal sealed class OverlayGlass : FrameworkElement
             if (strength == Strength)
                 return;
             Strength = strength;
-            if (desktop is not null && pixels is not null && frost is not null && soft is not null)
+            if (hasScene && pixels is not null && frost is not null && soft is not null)
             {
-                pickerGlass = Refract(picker);
-                panelGlass = Refract(panel);
-                statusGlass = Refract(status);
-                bubbleGlass = Refract(bubble);
-                coachGlass = Refract(coach);
+                pickerGlass = Refract(picker, slot: 0);
+                panelGlass = Refract(panel, slot: 1);
+                statusGlass = Refract(status, slot: 2);
+                bubbleGlass = Refract(bubble, slot: 3);
+                coachGlass = Refract(coach, slot: 4);
                 Redraw();
             }
-            else if (desktop is not null)
+            else if (hasScene)
+                Update(picker, panel, status);
+        }
+    }
+
+    // Updates Strength and Edge together in a single refraction pass when the scene is already present
+    // (used by Settings sliders so dragging Glass/Edge/Shadow never re-captures the desktop).
+    internal void SetLook(double strength, double edge)
+    {
+        lock (sync)
+        {
+            strength = Math.Clamp(strength, 0, 1);
+            edge = Math.Clamp(edge, 0, 1);
+            if (strength == Strength && edge == Edge)
+                return;
+            Strength = strength;
+            Edge = edge;
+            if (hasScene && pixels is not null && frost is not null && soft is not null)
+            {
+                pickerGlass = Refract(picker, slot: 0);
+                panelGlass = Refract(panel, slot: 1);
+                statusGlass = Refract(status, slot: 2);
+                bubbleGlass = Refract(bubble, slot: 3);
+                coachGlass = Refract(coach, slot: 4);
+                Redraw();
+            }
+            else if (hasScene)
                 Update(picker, panel, status);
         }
     }
@@ -267,8 +352,8 @@ internal sealed class OverlayGlass : FrameworkElement
 
     internal static void IncludeInCapture(IntPtr window) => SetWindowDisplayAffinity(window, 0);
 
-    // A capture of part of the screen as raw BGRA rows in a pooled buffer (stride = width × 4), for patches:
-    // no bitmap objects per capture, and the GDI bitmap it's copied through is reused while the size stays.
+    // A capture of part of the screen as raw 3-byte BGR rows in a pooled buffer (stride = width × 3), for patches:
+    // no bitmap objects per capture, 25% smaller than BGRA, and the GDI bitmap it's copied through is reused while the size stays.
     internal sealed record RawCapture(byte[] Pixels, int Width, int Height, long Fingerprint);
 
     internal static async System.Threading.Tasks.Task<RawCapture?> CaptureBehindRawAsync(
@@ -380,10 +465,19 @@ internal sealed class OverlayGlass : FrameworkElement
     private static extern bool StretchBlt(IntPtr target, int x, int y, int width, int height,
         IntPtr source, int fromX, int fromY, int fromWidth, int fromHeight, uint operation);
 
-    internal static void Release(RawCapture capture) => System.Buffers.ArrayPool<byte>.Shared.Return(capture.Pixels);
+    internal static void Release(RawCapture capture) => ReturnBytes(capture.Pixels);
 
     private static readonly object captureSync = new();
     private static System.Drawing.Bitmap? captureBitmap;
+
+    internal static void ReleaseCaptureResources()
+    {
+        lock (captureSync)
+        {
+            captureBitmap?.Dispose();
+            captureBitmap = null;
+        }
+    }
 
     private static RawCapture? CaptureRaw(System.Drawing.Rectangle bounds)
     {
@@ -421,27 +515,66 @@ internal sealed class OverlayGlass : FrameworkElement
 
     private static RawCapture ReadRaw(IntPtr scan0, int stride, int width, int height)
     {
-        int rowBytes = width * 4;
-        byte[]? buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(rowBytes * height);
+        int dstRowBytes = width * 3;
+        int srcRowBytes = width * 4;
+        byte[]? buffer = RentBytes(dstRowBytes * height);
+        byte[] row = RentBytes(srcRowBytes);
         try
         {
-            if (stride == rowBytes)
-                System.Runtime.InteropServices.Marshal.Copy(scan0, buffer, 0, rowBytes * height);
-            else
-                for (int y = 0; y < height; y++)
-                    System.Runtime.InteropServices.Marshal.Copy(scan0 + y * stride, buffer, y * rowBytes, rowBytes);
             long hash = 17;
-            for (int y = 0; y < height; y += 6)
-                for (int x = y % 12; x < width; x += 12)
-                    hash = hash * 31 + (BitConverter.ToInt32(buffer, y * rowBytes + x * 4) & 0xFFFFFF);
+            for (int y = 0; y < height; y++)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(scan0 + y * (nint)stride, row, 0, srcRowBytes);
+                int dst = y * dstRowBytes;
+                for (int x = 0, s = 0; x < width; x++, s += 4, dst += 3)
+                {
+                    buffer[dst] = row[s];
+                    buffer[dst + 1] = row[s + 1];
+                    buffer[dst + 2] = row[s + 2];
+                }
+                if (y % 6 == 0)
+                    for (int x = y % 12; x < width; x += 12)
+                    {
+                        int s = x * 4;
+                        hash = hash * 31 + (row[s] | (row[s + 1] << 8) | (row[s + 2] << 16));
+                    }
+            }
             var result = new RawCapture(buffer, width, height, hash);
             buffer = null;
             return result;
         }
         finally
         {
+            ReturnBytes(row);
             if (buffer is not null)
-                System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+                ReturnBytes(buffer);
+        }
+    }
+
+    // One-off full capture directly to raw BGRA bytes without retaining a static GDI bitmap or creating a BitmapSource copy.
+    internal static RawCapture? CaptureDesktopRaw(System.Drawing.Rectangle bounds)
+    {
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            return null;
+        try
+        {
+            using var bitmap = new System.Drawing.Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+            using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
+                CopyScreen(graphics, bounds);
+            var data = bitmap.LockBits(new System.Drawing.Rectangle(System.Drawing.Point.Empty, bounds.Size),
+                System.Drawing.Imaging.ImageLockMode.ReadOnly, bitmap.PixelFormat);
+            try
+            {
+                return ReadRaw(data.Scan0, data.Stride, bounds.Width, bounds.Height);
+            }
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or ArgumentException)
+        {
+            return null;
         }
     }
 
@@ -492,6 +625,11 @@ internal sealed class OverlayGlass : FrameworkElement
     {
         lock (sync)
         {
+            if (pendingRaw is not null)
+            {
+                Release(pendingRaw);
+                pendingRaw = null;
+            }
             desktop = snapshot;
             pixels = null;
             frost = null;
@@ -501,7 +639,91 @@ internal sealed class OverlayGlass : FrameworkElement
             statusGlass = null;
             bubbleGlass = null;
             coachGlass = null;
+            if (snapshot is null)
+            {
+                hasScene = false;
+                sceneWidth = sceneHeight = sceneOriginX = sceneOriginY = fullSceneWidth = fullSceneHeight = desktopWidth = desktopHeight = 0;
+                pendingOriginX = pendingOriginY = 0;
+                shapes.Clear();
+                shadows.Clear();
+                ClearLargeBuffers();
+                ReleaseCaptureResources();
+            }
+            else
+            {
+                hasScene = true;
+                pendingOriginX = pendingOriginY = 0;
+                desktopWidth = snapshot.PixelWidth;
+                desktopHeight = snapshot.PixelHeight;
+            }
             Redraw();
+        }
+    }
+
+    // Same as SetDesktop, but consumes a RawCapture directly without allocating a full-screen BitmapSource copy.
+    // originX/originY (in capture pixels relative to the element) allow storing only a tight local crop around
+    // the palette (8-14x smaller than full screen) while keeping refraction math bit-identical.
+    internal void SetRawScene(RawCapture? capture, int originX = 0, int originY = 0)
+    {
+        lock (sync)
+        {
+            if (pendingRaw is not null)
+            {
+                Release(pendingRaw);
+                pendingRaw = null;
+            }
+            desktop = null;
+            pixels = null;
+            frost = null;
+            soft = null;
+            pickerGlass = null;
+            panelGlass = null;
+            statusGlass = null;
+            bubbleGlass = null;
+            coachGlass = null;
+            if (capture is null)
+            {
+                hasScene = false;
+                sceneWidth = sceneHeight = sceneOriginX = sceneOriginY = fullSceneWidth = fullSceneHeight = desktopWidth = desktopHeight = 0;
+                pendingOriginX = pendingOriginY = 0;
+                shapes.Clear();
+                shadows.Clear();
+                ClearLargeBuffers();
+                ReleaseCaptureResources();
+            }
+            else
+            {
+                hasScene = true;
+                pendingRaw = capture;
+                pendingOriginX = originX;
+                pendingOriginY = originY;
+                desktopWidth = capture.Width;
+                desktopHeight = capture.Height;
+            }
+            Redraw();
+        }
+    }
+
+    // Replaces the scene (and optionally Strength) in place without dropping the existing WriteableBitmap,
+    // so dragging sliders in Settings or expanding a local crop reuses one GPU texture instead of churning it.
+    internal void RefreshRaw(RawCapture capture, double? strength = null, int originX = 0, int originY = 0)
+    {
+        lock (sync)
+        {
+            if (pendingRaw is not null)
+                Release(pendingRaw);
+            desktop = null;
+            pendingRaw = capture;
+            pendingOriginX = originX;
+            pendingOriginY = originY;
+            desktopWidth = capture.Width;
+            desktopHeight = capture.Height;
+            hasScene = true;
+            pixels = null;
+            frost = null;
+            soft = null;
+            if (strength is double s)
+                Strength = Math.Clamp(s, 0, 1);
         }
     }
 
@@ -510,7 +732,16 @@ internal sealed class OverlayGlass : FrameworkElement
     {
         lock (sync)
         {
+            if (pendingRaw is not null)
+            {
+                Release(pendingRaw);
+                pendingRaw = null;
+            }
             desktop = snapshot;
+            pendingOriginX = pendingOriginY = 0;
+            desktopWidth = snapshot.PixelWidth;
+            desktopHeight = snapshot.PixelHeight;
+            hasScene = true;
             pixels = null;
             frost = null;
             soft = null;
@@ -518,23 +749,94 @@ internal sealed class OverlayGlass : FrameworkElement
         }
     }
 
-    // Area of the scene (in captured pixels) covered by the glass surfaces plus a margin, or null when
-    // only a full capture can refresh the scene (no scene yet, or the scene is resampled from the capture).
-    internal Int32Rect? PatchArea(int margin)
+    // Tight pixel rectangle (in full-element coordinates) covering all visible glass surfaces plus a halo.
+    internal Int32Rect? VisibleArea(int margin)
     {
-        if (pixels is null || desktop is null || desktop.PixelWidth != sceneWidth || desktop.PixelHeight != sceneHeight)
+        if (ActualWidth <= 0 || ActualHeight <= 0)
             return null;
+        double s = scale > 0 ? scale : Math.Min(VisualTreeHelper.GetDpi(this).DpiScaleX, MaxSceneSide / Math.Max(ActualWidth, ActualHeight));
+        int fullW = fullSceneWidth > 0 ? fullSceneWidth : Math.Max(1, (int)Math.Ceiling(ActualWidth * s));
+        int fullH = fullSceneHeight > 0 ? fullSceneHeight : Math.Max(1, (int)Math.Ceiling(ActualHeight * s));
+        Surface p, q, r, u, c;
+        lock (surfaceSync)
+            (p, q, r, u, c) = (picker, panel, status, bubble, coach);
         var area = Rect.Empty;
-        foreach (var surface in new[] { picker, panel, status, bubble, coach })
-            if (surface.IsVisible)
-                area.Union(surface.Bounds);
+        if (p.IsVisible) area.Union(p.Bounds);
+        if (q.IsVisible) area.Union(q.Bounds);
+        if (r.IsVisible) area.Union(r.Bounds);
+        if (u.IsVisible) area.Union(u.Bounds);
+        if (c.IsVisible) area.Union(c.Bounds);
         if (area.IsEmpty)
             return null;
-        int left = Math.Max(0, (int)Math.Floor(area.Left * scale) - margin);
-        int top = Math.Max(0, (int)Math.Floor(area.Top * scale) - margin);
-        int right = Math.Min(sceneWidth, (int)Math.Ceiling(area.Right * scale) + margin);
-        int bottom = Math.Min(sceneHeight, (int)Math.Ceiling(area.Bottom * scale) + margin);
+        int left = Math.Max(0, (int)Math.Floor(area.Left * s) - margin) & ~3;
+        int top = Math.Max(0, (int)Math.Floor(area.Top * s) - margin) & ~3;
+        int right = Math.Min(fullW, (int)Math.Ceiling(area.Right * s) + margin);
+        int bottom = Math.Min(fullH, (int)Math.Ceiling(area.Bottom * s) + margin);
         return right > left && bottom > top ? new Int32Rect(left, top, right - left, bottom - top) : null;
+    }
+
+    // True when the current scene (full or local crop) already covers all visible surfaces plus margin.
+    internal bool CoversVisible(int margin)
+    {
+        lock (sync)
+        {
+            if (pixels is null || !hasScene)
+                return false;
+            var need = VisibleArea(margin);
+            if (need is not Int32Rect area)
+                return true;
+            return area.X >= sceneOriginX && area.Y >= sceneOriginY
+                && area.X + area.Width <= sceneOriginX + sceneWidth
+                && area.Y + area.Height <= sceneOriginY + sceneHeight;
+        }
+    }
+
+    // Trims a full-screen drag scene back to a tight local crop around the resting surfaces to free RAM.
+    internal void CropToSurfaces(int margin)
+    {
+        lock (sync)
+        {
+            if (pixels is null || !hasScene || fullSceneWidth <= 0 || fullSceneHeight <= 0)
+                return;
+            var want = VisibleArea(margin);
+            if (want is not Int32Rect area)
+                return;
+            if ((long)area.Width * area.Height >= (long)sceneWidth * sceneHeight / 2)
+                return;
+            if (area.X < sceneOriginX || area.Y < sceneOriginY
+                || area.X + area.Width > sceneOriginX + sceneWidth
+                || area.Y + area.Height > sceneOriginY + sceneHeight)
+                return;
+            int lx = area.X - sceneOriginX, ly = area.Y - sceneOriginY;
+            var cropped = new byte[area.Width * area.Height * 3];
+            int srcStride = sceneWidth * 3, dstStride = area.Width * 3;
+            for (int y = 0; y < area.Height; y++)
+                Buffer.BlockCopy(pixels, (ly + y) * srcStride + lx * 3, cropped, y * dstStride, dstStride);
+            pixels = cropped;
+            sceneOriginX = area.X;
+            sceneOriginY = area.Y;
+            sceneWidth = desktopWidth = area.Width;
+            sceneHeight = desktopHeight = area.Height;
+            BuildFrost();
+        }
+    }
+
+    // Area of the scene (in captured pixels) covered by the glass surfaces plus a margin, or null when
+    // only a fresh capture can refresh the scene (no scene yet, resampled, or a surface grew outside the local crop).
+    internal Int32Rect? PatchArea(int margin)
+    {
+        if (pixels is null || !hasScene || desktopWidth != sceneWidth || desktopHeight != sceneHeight)
+            return null;
+        if (fullSceneWidth > MaxSceneSide || fullSceneHeight > MaxSceneSide)
+            return null;
+        var need = VisibleArea(margin);
+        if (need is not Int32Rect area)
+            return null;
+        if (area.X < sceneOriginX || area.Y < sceneOriginY
+            || area.X + area.Width > sceneOriginX + sceneWidth
+            || area.Y + area.Height > sceneOriginY + sceneHeight)
+            return null;
+        return area;
     }
 
     // Fresh capture of only the area behind the glass: copied into the scene, then only that part of the
@@ -564,26 +866,33 @@ internal sealed class OverlayGlass : FrameworkElement
         {
             try
             {
-                if (pixels is null || frost is null || soft is null || area.X + area.Width > sceneWidth || area.Y + area.Height > sceneHeight
+                if (pixels is null || frost is null || soft is null
+                    || area.X < sceneOriginX || area.Y < sceneOriginY
+                    || area.X + area.Width > sceneOriginX + sceneWidth
+                    || area.Y + area.Height > sceneOriginY + sceneHeight
                     || capture.Width < area.Width || capture.Height < area.Height)
                     return false;
+                int lx = area.X - sceneOriginX, ly = area.Y - sceneOriginY;
                 // Keep the blur halo, but only copy and filter rows that actually changed.
                 int first = area.Height, last = -1;
+                int copyBytes = area.Width * 3;
                 for (int y = 0; y < area.Height; y++)
                 {
-                    var src = capture.Pixels.AsSpan(y * capture.Width * 4, area.Width * 4);
-                    var dst = pixels.AsSpan(((area.Y + y) * sceneWidth + area.X) * 4, area.Width * 4);
+                    var src = capture.Pixels.AsSpan(y * capture.Width * 3, copyBytes);
+                    var dst = pixels.AsSpan(((ly + y) * sceneWidth + lx) * 3, copyBytes);
                     if (src.SequenceEqual(dst)) continue;
                     first = Math.Min(first, y);
                     last = y;
                     src.CopyTo(dst);
                 }
                 if (last < first) return false;
-                area = new Int32Rect(area.X, area.Y + first, area.Width, last - first + 1);
+                var localChanged = new Int32Rect(lx, ly + first, area.Width, last - first + 1);
                 // A whole-screen refresh still being applied is older than this: give it the newer pixels.
-                if (sweep is { } pending)
-                    for (int y = area.Y; y < area.Y + area.Height; y++)
-                        pixels.AsSpan((y * sceneWidth + area.X) * 4, area.Width * 4).CopyTo(pending.Pixels.AsSpan((y * sceneWidth + area.X) * 4));
+                if (sweep is { } pending && pending.Width == fullSceneWidth && pending.Height == fullSceneHeight)
+                    for (int y = 0; y < localChanged.Height; y++)
+                        pixels.AsSpan(((localChanged.Y + y) * sceneWidth + lx) * 3, copyBytes)
+                            .CopyTo(pending.Pixels.AsSpan(((area.Y + first + y) * fullSceneWidth + area.X) * 3));
+                area = localChanged;
             }
             finally
             {
@@ -595,11 +904,11 @@ internal sealed class OverlayGlass : FrameworkElement
             lock (surfaceSync)
                 (p, q, r, u, c) = (picker, panel, status, bubble, coach);
             int step = fast ? DragStep(p, q, r) : 1;
-            pickerGlass = Refract(p, fast, step);
-            panelGlass = Refract(q, fast, step);
-            statusGlass = Refract(r, fast, step);
-            bubbleGlass = Refract(u, fast);
-            coachGlass = Refract(c, fast);
+            pickerGlass = Refract(p, fast, step, 0);
+            panelGlass = Refract(q, fast, step, 1);
+            statusGlass = Refract(r, fast, step, 2);
+            bubbleGlass = Refract(u, fast, slot: 3);
+            coachGlass = Refract(c, fast, slot: 4);
             return true;
         }
     }
@@ -621,7 +930,30 @@ internal sealed class OverlayGlass : FrameworkElement
             lock (sync)
             {
                 (scene, width, height, near) = (pixels, sceneWidth, sceneHeight, picker.Bounds);
-                if (scene is null || shot.Width != width || shot.Height != height)
+                if (scene is null || !hasScene)
+                {
+                    Release(shot);
+                    return false;
+                }
+                // If we were holding only a tight local crop and drag started, promote cleanly to the full monitor scene.
+                if (shot.Width == fullSceneWidth && shot.Height == fullSceneHeight && (width != fullSceneWidth || height != fullSceneHeight || sceneOriginX != 0 || sceneOriginY != 0))
+                {
+                    int needed = shot.Width * shot.Height * 3;
+                    if (shot.Pixels.Length == needed && shot.Pixels.Length > MaxPooledBytes)
+                        pixels = shot.Pixels;
+                    else
+                    {
+                        pixels = new byte[needed];
+                        Buffer.BlockCopy(shot.Pixels, 0, pixels, 0, needed);
+                        Release(shot);
+                    }
+                    sceneOriginX = sceneOriginY = 0;
+                    sceneWidth = desktopWidth = shot.Width;
+                    sceneHeight = desktopHeight = shot.Height;
+                    BuildFrost();
+                    return true;
+                }
+                if (shot.Width != width || shot.Height != height || sceneOriginX != 0 || sceneOriginY != 0)
                 {
                     Release(shot);
                     return false;
@@ -644,11 +976,12 @@ internal sealed class OverlayGlass : FrameworkElement
                         if (pixels != scene || frost is null || soft is null)
                             return false; // closed, or a newer scene took over
                         int first = -1, last = -1;
+                        int tileBytes = tile.Width * 3;
                         for (int y = tile.Y; y < tile.Y + tile.Height; y++)
                         {
-                            int at = (y * width + tile.X) * 4;
-                            var src = shot.Pixels.AsSpan(at, tile.Width * 4);
-                            var dst = scene.AsSpan(at, tile.Width * 4);
+                            int at = (y * width + tile.X) * 3;
+                            var src = shot.Pixels.AsSpan(at, tileBytes);
+                            var dst = scene.AsSpan(at, tileBytes);
                             if (src.SequenceEqual(dst))
                                 continue;
                             if (first < 0)
@@ -680,7 +1013,7 @@ internal sealed class OverlayGlass : FrameworkElement
 
     // Same result as Blurred for the cells touched by the area: the box blur of n passes with radius r
     // reaches n·r cells, so a window that much wider on each side, blurred on its own, is exact inside.
-    private void BlurArea(float[] target, int width, int height, int step, int radius, int passes, Int32Rect area)
+    private void BlurArea(byte[] target, int width, int height, int step, int radius, int passes, Int32Rect area)
     {
         int pad = radius * passes;
         int changedLeft = area.X / step, changedTop = area.Y / step;
@@ -691,85 +1024,88 @@ internal sealed class OverlayGlass : FrameworkElement
         int w = x1 - x0, h = y1 - y0;
         if (w <= 0 || h <= 0)
             return;
-        var pool = System.Buffers.ArrayPool<float>.Shared;
-        var a = pool.Rent(w * h * 3);
-        var t = pool.Rent(w * h * 3);
+        var a = RentBytes(w * h * 3);
         try
         {
             System.Threading.Tasks.Parallel.For(0, h, Workers, [MethodImpl(MethodImplOptions.AggressiveOptimization)] (y) =>
             {
                 for (int x = 0; x < w; x++)
                 {
-                    float r = 0, g = 0, b = 0; int n = 0;
+                    int r = 0, g = 0, b = 0, n = 0;
                     int cy = y + y0, cx = x + x0;
-                    for (int sy = cy * step; sy < Math.Min(sceneHeight, (cy + 1) * step); sy++)
-                        for (int sx = cx * step; sx < Math.Min(sceneWidth, (cx + 1) * step); sx++)
+                    int syEnd = Math.Min(sceneHeight, (cy + 1) * step);
+                    int sxEnd = Math.Min(sceneWidth, (cx + 1) * step);
+                    for (int sy = cy * step; sy < syEnd; sy++)
+                        for (int sx = cx * step; sx < sxEnd; sx++)
                         {
-                            int i = (sy * sceneWidth + sx) * 4;
+                            int i = (sy * sceneWidth + sx) * 3;
                             b += pixels![i]; g += pixels[i + 1]; r += pixels[i + 2]; n++;
                         }
                     int o = (y * w + x) * 3;
-                    a[o] = b / n; a[o + 1] = g / n; a[o + 2] = r / n;
+                    int half = n >> 1;
+                    a[o] = (byte)((b + half) / n);
+                    a[o + 1] = (byte)((g + half) / n);
+                    a[o + 2] = (byte)((r + half) / n);
                 }
             });
             for (int pass = 0; pass < passes; pass++)
             {
-                BoxBlur(a, t, w, h, radius, true);
-                BoxBlur(t, a, w, h, radius, false);
+                BoxBlurInPlace(a, w, h, radius, horizontal: true);
+                BoxBlurInPlace(a, w, h, radius, horizontal: false);
             }
             int wx0 = Math.Max(0, changedLeft - pad), wx1 = Math.Min(width, changedRight + pad);
             int wy0 = Math.Max(0, changedTop - pad), wy1 = Math.Min(height, changedBottom + pad);
             for (int y = wy0; y < wy1; y++)
-                Array.Copy(a, ((y - y0) * w + (wx0 - x0)) * 3, target, (y * width + wx0) * 3, (wx1 - wx0) * 3);
+                Buffer.BlockCopy(a, ((y - y0) * w + (wx0 - x0)) * 3, target, (y * width + wx0) * 3, (wx1 - wx0) * 3);
         }
         finally
         {
-            pool.Return(a);
-            pool.Return(t);
+            ReturnBytes(a);
         }
     }
 
     internal void Update(Surface picker, Surface panel, Surface status = default)
     {
-        if (desktop is null || ActualWidth <= 0 || ActualHeight <= 0)
+        if (!hasScene || ActualWidth <= 0 || ActualHeight <= 0)
             return;
 
         // Fast path: avoid contending on lock (sync) during background Patch/Follow when geometry is unchanged.
         double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
         double newScale = Math.Min(dpi, MaxSceneSide / Math.Max(ActualWidth, ActualHeight));
-        int width = Math.Max(1, (int)Math.Ceiling(ActualWidth * newScale));
-        int height = Math.Max(1, (int)Math.Ceiling(ActualHeight * newScale));
+        int fullW = Math.Max(1, (int)Math.Ceiling(ActualWidth * newScale));
+        int fullH = Math.Max(1, (int)Math.Ceiling(ActualHeight * newScale));
         lock (surfaceSync)
         {
-            if (pixels is not null && width == sceneWidth && height == sceneHeight && newScale == scale
+            if (pixels is not null && fullW == fullSceneWidth && fullH == fullSceneHeight && newScale == scale
                 && picker == this.picker && panel == this.panel && status == this.status)
                 return;
         }
 
         lock (sync)
         {
-            if (desktop is null || ActualWidth <= 0 || ActualHeight <= 0)
+            if (!hasScene || ActualWidth <= 0 || ActualHeight <= 0)
                 return;
 
-            bool rebuild = pixels is null || width != sceneWidth || height != sceneHeight || newScale != scale;
+            bool rebuild = pixels is null || fullW != fullSceneWidth || fullH != fullSceneHeight || newScale != scale;
             if (rebuild)
             {
-                sceneWidth = width;
-                sceneHeight = height;
+                int prevWidth = sceneWidth, prevHeight = sceneHeight;
+                fullSceneWidth = fullW;
+                fullSceneHeight = fullH;
                 scale = newScale;
-                SampleDesktop();
+                SampleDesktop(prevWidth, prevHeight);
             }
 
             if (rebuild || picker != this.picker)
-                pickerGlass = Refract(picker);
+                pickerGlass = Refract(picker, slot: 0);
             if (rebuild || panel != this.panel)
-                panelGlass = Refract(panel);
+                panelGlass = Refract(panel, slot: 1);
             if (rebuild || status != this.status)
-                statusGlass = Refract(status);
+                statusGlass = Refract(status, slot: 2);
             if (rebuild)
             {
-                bubbleGlass = Refract(bubble);
-                coachGlass = Refract(coach);
+                bubbleGlass = Refract(bubble, slot: 3);
+                coachGlass = Refract(coach, slot: 4);
             }
             if (!rebuild && picker == this.picker && panel == this.panel && status == this.status)
                 return;
@@ -799,9 +1135,9 @@ internal sealed class OverlayGlass : FrameworkElement
                 return;
             lock (surfaceSync)
                 bubble = surface;
-            if (desktop is null || pixels is null)
+            if (!hasScene || pixels is null)
                 return;
-            Store(slot, Refract(surface));
+            Store(slot, Refract(surface, slot: slot));
             Redraw();
         }
     }
@@ -828,9 +1164,9 @@ internal sealed class OverlayGlass : FrameworkElement
                 // Bound the work even at high DPI. Only the blurred background is
                 // sampled at lower density, never the WPF controls or the released lens.
                 int step = DragStep(picker, panel, status);
-                pickerGlass = Refract(picker, true, step);
-                panelGlass = Refract(panel, true, step);
-                statusGlass = Refract(status, true, step);
+                pickerGlass = Refract(picker, true, step, 0);
+                panelGlass = Refract(panel, true, step, 1);
+                statusGlass = Refract(status, true, step, 2);
                 Present();
             }
             finally
@@ -873,11 +1209,11 @@ internal sealed class OverlayGlass : FrameworkElement
                         lock (surfaceSync)
                             (p, q, r, u, c) = (picker, panel, status, bubble, coach);
                         int step = light ? DragStep(p, q, r) : 1;
-                        pickerGlass = Refract(p, light, step);
-                        panelGlass = Refract(q, light, step);
-                        statusGlass = Refract(r, light, step);
-                        bubbleGlass = Refract(u, light);
-                        coachGlass = Refract(c, light);
+                        pickerGlass = Refract(p, light, step, 0);
+                        panelGlass = Refract(q, light, step, 1);
+                        statusGlass = Refract(r, light, step, 2);
+                        bubbleGlass = Refract(u, light, slot: 3);
+                        coachGlass = Refract(c, light, slot: 4);
                         return true;
                     }
                 });
@@ -903,22 +1239,32 @@ internal sealed class OverlayGlass : FrameworkElement
         {
             var surfaces = new[] { picker, panel, status, bubble, coach };
             for (int slot = 0; slot < surfaces.Length; slot++)
-                if (surfaces[slot].IsVisible && bitmaps[slot] is not null)
+                if (surfaces[slot].IsVisible && slotVisible[slot] && bitmaps[slot] is not null)
                 {
                     dc.PushOpacity(Shadow * (1 - .45 * lights[slot])); // lighter over bright pages
                     DrawShadow(dc, surfaces[slot]);
                     dc.Pop();
                 }
         }
-        Draw(dc, picker, bitmaps[0]);
-        Draw(dc, panel, bitmaps[1]);
-        Draw(dc, status, bitmaps[2]);
-        Draw(dc, bubble, bitmaps[3]);
-        Draw(dc, coach, bitmaps[4]);
+        if (slotVisible[0]) Draw(dc, picker, bitmaps[0]);
+        if (slotVisible[1]) Draw(dc, panel, bitmaps[1]);
+        if (slotVisible[2]) Draw(dc, status, bitmaps[2]);
+        if (slotVisible[3]) Draw(dc, bubble, bitmaps[3]);
+        if (slotVisible[4]) Draw(dc, coach, bitmaps[4]);
     }
 
     private const int ShadowReach = 26, ShadowDrop = 6;
+    // Shadows only vary in alpha (R=G=B=0): Indexed8 with a shared 256-entry alpha palette is 4x smaller than Pbgra32.
+    private static readonly BitmapPalette ShadowPalette = BuildShadowPalette();
     private readonly System.Collections.Generic.Dictionary<(int, int, double), BitmapSource> shadows = new();
+
+    private static BitmapPalette BuildShadowPalette()
+    {
+        var entries = new Color[256];
+        for (int i = 0; i < 256; i++)
+            entries[i] = Color.FromArgb((byte)i, 0, 0, 0);
+        return new BitmapPalette(entries);
+    }
 
     private void DrawShadow(DrawingContext dc, Surface surface)
     {
@@ -931,7 +1277,7 @@ internal sealed class OverlayGlass : FrameworkElement
             if (shadows.Count > 12)
                 shadows.Clear();
             int fullWidth = width + 2 * ShadowReach, fullHeight = height + 2 * ShadowReach;
-            var alpha = new byte[fullWidth * fullHeight * 4];
+            var alpha = new byte[fullWidth * fullHeight];
             double radius = Math.Min(surface.Radius, Math.Min(width, height) / 2.0);
             double Outside(double x, double y, double grow)
             {
@@ -946,9 +1292,9 @@ internal sealed class OverlayGlass : FrameworkElement
                     if (Outside(x + .5, y + .5, 0) < -1)
                         continue;
                     double fade = Math.Clamp(1 - Outside(x + .5, y + .5 - ShadowDrop, 0) / (ShadowReach - ShadowDrop), 0, 1);
-                    alpha[(y * fullWidth + x) * 4 + 3] = (byte)Math.Round(255 * .52 * fade * fade * Math.Min(1, fade * 1.4));
+                    alpha[y * fullWidth + x] = (byte)Math.Round(255 * .52 * fade * fade * Math.Min(1, fade * 1.4));
                 }
-            image = BitmapSource.Create(fullWidth, fullHeight, 96, 96, PixelFormats.Pbgra32, null, alpha, fullWidth * 4);
+            image = BitmapSource.Create(fullWidth, fullHeight, 96, 96, PixelFormats.Indexed8, ShadowPalette, alpha, fullWidth);
             image.Freeze();
             shadows[key] = image;
         }
@@ -957,34 +1303,109 @@ internal sealed class OverlayGlass : FrameworkElement
         dc.DrawImage(image, area);
     }
 
-    private void SampleDesktop()
+    private static byte[] CopyBgr24FromBgraSource(BitmapSource source, int width, int height)
     {
-        // the capture already has the scene size: pixels are copied without redrawing
-        if (desktop!.PixelWidth == sceneWidth && desktop.PixelHeight == sceneHeight &&
-            (desktop.Format == PixelFormats.Bgr32 || desktop.Format == PixelFormats.Bgra32 || desktop.Format == PixelFormats.Pbgra32))
+        // Copy in small horizontal strips (<= 1 MB, pooled) so converting BGRA->BGR never allocates a second full-screen LOH buffer.
+        var bgr = new byte[width * height * 3];
+        int stripRows = Math.Max(1, Math.Min(height, MaxPooledBytes / Math.Max(1, width * 4)));
+        int srcStride = width * 4, dstStride = width * 3;
+        var strip = RentBytes(stripRows * srcStride);
+        try
         {
-            pixels = new byte[sceneWidth * sceneHeight * 4];
-            desktop.CopyPixels(pixels, sceneWidth * 4, 0);
-            BuildFrost();
+            for (int y = 0; y < height; y += stripRows)
+            {
+                int rows = Math.Min(stripRows, height - y);
+                source.CopyPixels(new Int32Rect(0, y, width, rows), strip, srcStride, 0);
+                for (int r = 0; r < rows; r++)
+                {
+                    int s = r * srcStride, d = (y + r) * dstStride;
+                    for (int x = 0; x < width; x++, s += 4, d += 3)
+                    {
+                        bgr[d] = strip[s];
+                        bgr[d + 1] = strip[s + 1];
+                        bgr[d + 2] = strip[s + 2];
+                    }
+                }
+            }
+        }
+        finally { ReturnBytes(strip); }
+        return bgr;
+    }
+
+    private void SampleDesktop(int prevWidth, int prevHeight)
+    {
+        BitmapSource? source = desktop;
+        desktop = null; // Drop full-screen BitmapSource as soon as pixels are copied into `pixels`.
+        if (pendingRaw is { } raw)
+        {
+            pendingRaw = null;
+            int ox = pendingOriginX, oy = pendingOriginY;
+            pendingOriginX = pendingOriginY = 0;
+            bool fitsDirect = raw.Width <= fullSceneWidth && raw.Height <= fullSceneHeight
+                && (ox != 0 || oy != 0 || (raw.Width == fullSceneWidth && raw.Height == fullSceneHeight));
+            if (fitsDirect)
+            {
+                sceneOriginX = ox;
+                sceneOriginY = oy;
+                sceneWidth = raw.Width;
+                sceneHeight = raw.Height;
+                int needed = sceneWidth * sceneHeight * 3;
+                if (raw.Pixels.Length == needed && raw.Pixels.Length > MaxPooledBytes)
+                    pixels = raw.Pixels; // Take ownership directly: zero extra copy.
+                else
+                {
+                    pixels = new byte[needed];
+                    Buffer.BlockCopy(raw.Pixels, 0, pixels, 0, needed);
+                    Release(raw);
+                }
+                BuildFrost();
+                return;
+            }
+            source = BitmapSource.Create(raw.Width, raw.Height, 96, 96, PixelFormats.Bgr24, null, raw.Pixels, raw.Width * 3);
+            Release(raw);
+        }
+        if (source is null && pixels is { } existing && prevWidth > 0 && prevHeight > 0)
+            source = BitmapSource.Create(prevWidth, prevHeight, 96, 96, PixelFormats.Bgr24, null, existing, prevWidth * 3);
+        if (source is null)
             return;
+
+        sceneOriginX = sceneOriginY = 0;
+        sceneWidth = fullSceneWidth;
+        sceneHeight = fullSceneHeight;
+        // the capture already has the scene size: pixels are copied without redrawing
+        if (source.PixelWidth == sceneWidth && source.PixelHeight == sceneHeight)
+        {
+            if (source.Format == PixelFormats.Bgr24)
+            {
+                pixels = new byte[sceneWidth * sceneHeight * 3];
+                source.CopyPixels(pixels, sceneWidth * 3, 0);
+                BuildFrost();
+                return;
+            }
+            if (source.Format == PixelFormats.Bgr32 || source.Format == PixelFormats.Bgra32 || source.Format == PixelFormats.Pbgra32)
+            {
+                pixels = CopyBgr24FromBgraSource(source, sceneWidth, sceneHeight);
+                BuildFrost();
+                return;
+            }
         }
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
-            dc.DrawImage(desktop!, new Rect(0, 0, sceneWidth, sceneHeight));
+            dc.DrawImage(source, new Rect(0, 0, sceneWidth, sceneHeight));
 
         var bitmap = new RenderTargetBitmap(sceneWidth, sceneHeight, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(visual);
-        pixels = new byte[sceneWidth * sceneHeight * 4];
-        bitmap.CopyPixels(pixels, sceneWidth * 4, 0);
+        pixels = CopyBgr24FromBgraSource(bitmap, sceneWidth, sceneHeight);
         BuildFrost();
     }
 
-    // Two blur levels of the scene: "frost" (1/4, strong, for frosted glass when the Glass slider is low)
+    // Two blur levels of the scene stored as 8-bit BGR (4x smaller than float[]):
+    // "frost" (1/4, strong, for frosted glass when the Glass slider is low)
     // and "soft" (1/2, light, the almost clear transparency of Apple's glass). The center blends between them with the slider.
     private const int FrostStep = 4, SoftStep = 2;
     private int frostWidth, frostHeight, softWidth, softHeight;
-    private float[]? frost;
-    private float[]? soft;
+    private byte[]? frost;
+    private byte[]? soft;
 
     private void BuildFrost()
     {
@@ -992,78 +1413,90 @@ internal sealed class OverlayGlass : FrameworkElement
         soft = Blurred(SoftStep, Math.Max(1, (int)Math.Round(1.5 * scale)), 2, out softWidth, out softHeight);
     }
 
-    private float[] Blurred(int step, int radius, int passes, out int width, out int height)
+    private byte[] Blurred(int step, int radius, int passes, out int width, out int height)
     {
         int w = width = Math.Max(1, sceneWidth / step);
         height = Math.Max(1, sceneHeight / step);
-        var a = new float[width * height * 3];
+        var a = new byte[width * height * 3];
         System.Threading.Tasks.Parallel.For(0, height, Workers, [MethodImpl(MethodImplOptions.AggressiveOptimization)] (y) =>
         {
             for (int x = 0; x < w; x++)
             {
-                float r = 0, g = 0, b = 0; int n = 0;
-                for (int sy = y * step; sy < Math.Min(sceneHeight, (y + 1) * step); sy++)
-                    for (int sx = x * step; sx < Math.Min(sceneWidth, (x + 1) * step); sx++)
+                int r = 0, g = 0, b = 0, n = 0;
+                int syEnd = Math.Min(sceneHeight, (y + 1) * step);
+                int sxEnd = Math.Min(sceneWidth, (x + 1) * step);
+                for (int sy = y * step; sy < syEnd; sy++)
+                    for (int sx = x * step; sx < sxEnd; sx++)
                     {
-                        int i = (sy * sceneWidth + sx) * 4;
+                        int i = (sy * sceneWidth + sx) * 3;
                         b += pixels![i]; g += pixels[i + 1]; r += pixels[i + 2]; n++;
                     }
                 int o = (y * w + x) * 3;
-                a[o] = b / n; a[o + 1] = g / n; a[o + 2] = r / n;
+                int half = n >> 1;
+                a[o] = (byte)((b + half) / n);
+                a[o + 1] = (byte)((g + half) / n);
+                a[o + 2] = (byte)((r + half) / n);
             }
         });
-        var pool = System.Buffers.ArrayPool<float>.Shared;
-        var t = pool.Rent(a.Length);
-        try
+        for (int pass = 0; pass < passes; pass++)
         {
-            for (int pass = 0; pass < passes; pass++)
-            {
-                BoxBlur(a, t, width, height, radius, true);
-                BoxBlur(t, a, width, height, radius, false);
-            }
-        }
-        finally
-        {
-            pool.Return(t);
+            BoxBlurInPlace(a, width, height, radius, horizontal: true);
+            BoxBlurInPlace(a, width, height, radius, horizontal: false);
         }
         return a;
     }
 
-    private static void BoxBlur(float[] source, float[] target, int width, int height, int radius, bool horizontal)
+    private static void BoxBlurInPlace(byte[] buffer, int width, int height, int radius, bool horizontal)
     {
-        // Fused 3-channel running sum along each line: single memory pass instead of 3 separate passes.
+        // Fused 3-channel integer running sum along each line with a tiny per-worker 1D scratch buffer
+        // (~6 KB on 4K instead of renting a 32 MB full-frame float[] from ArrayPool).
         int lines = horizontal ? height : width, length = horizontal ? width : height;
         int stride = horizontal ? 3 : width * 3, last = length - 1;
-        float norm = 1f / (2 * radius + 1);
-        System.Threading.Tasks.Parallel.For(0, lines, Workers, [MethodImpl(MethodImplOptions.AggressiveOptimization)] (line) =>
-        {
-            int start = horizontal ? line * width * 3 : line * 3;
-            float sumB = 0, sumG = 0, sumR = 0;
-            for (int k = -radius; k <= radius; k++)
+        int span = 2 * radius + 1;
+        int half = span >> 1;
+        System.Threading.Tasks.Parallel.For(0, lines, Workers,
+            () => new byte[length * 3],
+            [MethodImpl(MethodImplOptions.AggressiveOptimization)] (line, _, scratch) =>
             {
-                int index = start + Math.Clamp(k, 0, last) * stride;
-                sumB += source[index];
-                sumG += source[index + 1];
-                sumR += source[index + 2];
-            }
-            for (int k = 0; k < length; k++)
-            {
-                int dst = start + k * stride;
-                target[dst] = sumB * norm;
-                target[dst + 1] = sumG * norm;
-                target[dst + 2] = sumR * norm;
-                int add = start + Math.Min(k + radius + 1, last) * stride;
-                int remove = start + Math.Max(k - radius, 0) * stride;
-                sumB += source[add] - source[remove];
-                sumG += source[add + 1] - source[remove + 1];
-                sumR += source[add + 2] - source[remove + 2];
-            }
-        });
+                int start = horizontal ? line * width * 3 : line * 3;
+                int sumB = 0, sumG = 0, sumR = 0;
+                for (int k = -radius; k <= radius; k++)
+                {
+                    int index = start + Math.Clamp(k, 0, last) * stride;
+                    sumB += buffer[index];
+                    sumG += buffer[index + 1];
+                    sumR += buffer[index + 2];
+                }
+                for (int k = 0; k < length; k++)
+                {
+                    int dst = k * 3;
+                    scratch[dst] = (byte)((sumB + half) / span);
+                    scratch[dst + 1] = (byte)((sumG + half) / span);
+                    scratch[dst + 2] = (byte)((sumR + half) / span);
+                    int add = start + Math.Min(k + radius + 1, last) * stride;
+                    int remove = start + Math.Max(k - radius, 0) * stride;
+                    sumB += buffer[add] - buffer[remove];
+                    sumG += buffer[add + 1] - buffer[remove + 1];
+                    sumR += buffer[add + 2] - buffer[remove + 2];
+                }
+                if (horizontal)
+                    Buffer.BlockCopy(scratch, 0, buffer, start, length * 3);
+                else
+                    for (int k = 0; k < length; k++)
+                    {
+                        int dst = start + k * stride, src = k * 3;
+                        buffer[dst] = scratch[src];
+                        buffer[dst + 1] = scratch[src + 1];
+                        buffer[dst + 2] = scratch[src + 2];
+                    }
+                return scratch;
+            },
+            static _ => { });
     }
 
     // Bilinear interpolation of the three channels at a point of the blurred scene.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Bilinear3(float[] buffer, int width, int height, int step, float x, float y,
+    private static void Bilinear3(byte[] buffer, int width, int height, int step, float x, float y,
         out float blue, out float green, out float red)
     {
         x = Math.Clamp(x / step - .5f, 0f, width - 1);
@@ -1089,13 +1522,13 @@ internal sealed class OverlayGlass : FrameworkElement
         int left = (int)x, top = (int)y;
         float h = x - left, v = y - top;
         var scene = pixels!;
-        int i00 = (top * sceneWidth + left) * 4;
+        int i00 = (top * sceneWidth + left) * 3;
         if (h == 0 && v == 0)
         {
             blue = scene[i00]; green = scene[i00 + 1]; red = scene[i00 + 2];
             return;
         }
-        int right = left + 1 < sceneWidth ? 4 : 0, below = top + 1 < sceneHeight ? sceneWidth * 4 : 0;
+        int right = left + 1 < sceneWidth ? 3 : 0, below = top + 1 < sceneHeight ? sceneWidth * 3 : 0;
         int i10 = i00 + right, i01 = i00 + below, i11 = i01 + right;
         float w00 = (1 - h) * (1 - v), w10 = h * (1 - v), w01 = (1 - h) * v, w11 = h * v;
         blue = scene[i00] * w00 + scene[i10] * w10 + scene[i01] * w01 + scene[i11] * w11;
@@ -1109,15 +1542,16 @@ internal sealed class OverlayGlass : FrameworkElement
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void Look(float x, float y, float clarity, out float blue, out float green, out float red)
     {
+        float lx = x - sceneOriginX, ly = y - sceneOriginY;
         if (clarity >= 2f)
         {
-            Sharp(x, y, out blue, out green, out red);
+            Sharp(lx, ly, out blue, out green, out red);
             return;
         }
         if (clarity > 1f)
         {
-            Bilinear3(soft!, softWidth, softHeight, SoftStep, x, y, out float lb, out float lg, out float lr);
-            Sharp(x, y, out float pb, out float pg, out float pr);
+            Bilinear3(soft!, softWidth, softHeight, SoftStep, lx, ly, out float lb, out float lg, out float lr);
+            Sharp(lx, ly, out float pb, out float pg, out float pr);
             float mix = clarity - 1f;
             blue = lb + (pb - lb) * mix;
             green = lg + (pg - lg) * mix;
@@ -1126,16 +1560,16 @@ internal sealed class OverlayGlass : FrameworkElement
         }
         if (clarity >= 1f)
         {
-            Bilinear3(soft!, softWidth, softHeight, SoftStep, x, y, out blue, out green, out red);
+            Bilinear3(soft!, softWidth, softHeight, SoftStep, lx, ly, out blue, out green, out red);
             return;
         }
         if (clarity <= 0f)
         {
-            Bilinear3(frost!, frostWidth, frostHeight, FrostStep, x, y, out blue, out green, out red);
+            Bilinear3(frost!, frostWidth, frostHeight, FrostStep, lx, ly, out blue, out green, out red);
             return;
         }
-        Bilinear3(frost!, frostWidth, frostHeight, FrostStep, x, y, out float fb, out float fg, out float fr);
-        Bilinear3(soft!, softWidth, softHeight, SoftStep, x, y, out float sb, out float sg, out float sr);
+        Bilinear3(frost!, frostWidth, frostHeight, FrostStep, lx, ly, out float fb, out float fg, out float fr);
+        Bilinear3(soft!, softWidth, softHeight, SoftStep, lx, ly, out float sb, out float sg, out float sr);
         blue = fb + (sb - fb) * clarity;
         green = fg + (sg - fg) * clarity;
         red = fr + (sr - fr) * clarity;
@@ -1188,12 +1622,57 @@ internal sealed class OverlayGlass : FrameworkElement
     }
 
     // Everything about a surface that depends only on its size and the Glass setting, not on where it
-    // is or what's behind it: lens profile, normals, light and the antialiased edge. Computed
-    // once per size, so moving the palette (every frame while dragging) only samples the scene.
+    // is or what's behind it: lens profile, normals, light and the antialiased edge.
+    // Exploits exact 4-way symmetry of the rounded rectangle: stores only ONE corner quadrant and two 1D
+    // straight-edge profiles, with zero memory allocated for the flat center (100-700x smaller on large windows).
     private sealed class Shape
     {
-        internal required float[] NormalX, NormalY, Drop, Light;
-        internal required byte[] Alpha;
+        internal int Width, Height, CornerSpanX, CornerSpanY, EdgeSpan;
+        internal required float[] CornerNx, CornerNy, CornerDrop, CornerLightSame, CornerLightOpp;
+        internal required byte[] CornerAlpha;
+        internal required float[] HorizNormal, HorizDrop, HorizLight;
+        internal required byte[] HorizAlpha;
+        internal required float[] VertNormal, VertDrop, VertLight;
+        internal required byte[] VertAlpha;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void Sample(int column, int row, out byte alpha, out float normalX, out float normalY, out float drop, out float light)
+        {
+            int mx = column < Width - 1 - column ? column : Width - 1 - column;
+            int my = row < Height - 1 - row ? row : Height - 1 - row;
+            if (mx >= EdgeSpan && my >= EdgeSpan && (mx >= CornerSpanX || my >= CornerSpanY))
+            {
+                alpha = 255;
+                normalX = normalY = drop = light = 0f;
+                return;
+            }
+            bool negX = (column << 1) + 1 < Width;
+            bool negY = (row << 1) + 1 < Height;
+            if (mx < CornerSpanX && my < CornerSpanY)
+            {
+                int i = my * CornerSpanX + mx;
+                alpha = CornerAlpha[i];
+                normalX = negX ? -CornerNx[i] : CornerNx[i];
+                normalY = negY ? -CornerNy[i] : CornerNy[i];
+                drop = CornerDrop[i];
+                light = negX == negY ? CornerLightSame[i] : CornerLightOpp[i];
+                return;
+            }
+            if (my < EdgeSpan)
+            {
+                alpha = HorizAlpha[my];
+                normalX = 0f;
+                normalY = negY ? -HorizNormal[my] : HorizNormal[my];
+                drop = HorizDrop[my];
+                light = HorizLight[my];
+                return;
+            }
+            alpha = VertAlpha[mx];
+            normalX = negX ? -VertNormal[mx] : VertNormal[mx];
+            normalY = 0f;
+            drop = VertDrop[mx];
+            light = VertLight[mx];
+        }
     }
 
     private readonly System.Collections.Generic.Dictionary<(int Width, int Height, double Radius, double Strength, double Edge, double Scale), Shape> shapes = new();
@@ -1203,15 +1682,9 @@ internal sealed class OverlayGlass : FrameworkElement
         var key = (width, height, radius, Strength, Edge, scale);
         if (shapes.TryGetValue(key, out var cached))
             return cached;
-        if (shapes.Count > 60)
+        if (shapes.Count >= 16)
             shapes.Clear();
         ShapeBuilds++;
-        int count = width * height;
-        var shape = new Shape
-        {
-            NormalX = new float[count], NormalY = new float[count], Drop = new float[count],
-            Light = new float[count], Alpha = new byte[count]
-        };
         double halfWidth = width / 2.0, halfHeight = height / 2.0;
         // Continuous corners: a 2.5 superellipse over a slightly larger radius touches the same point on the
         // diagonal as the circle, but eases into the straight sides.
@@ -1223,57 +1696,86 @@ internal sealed class OverlayGlass : FrameworkElement
         // the normals around an inset arc instead of snapping to the nearest side.
         double innerRadius = Math.Min(radius * .65, Math.Min(halfWidth, halfHeight) - bevel);
         double extension = Math.Max(0, bevel + innerRadius - radius);
-        const double lightX = -.7071, lightY = -.7071;
-        System.Threading.Tasks.Parallel.For(0, height, Workers, row =>
+        const double lightScale = .7071;
+        double lightFactor = (.7 + .3 * Body) * 2 * Edge;
+        double reach = Math.Max(bevel, radius + extension);
+        int cornerSpanX = Math.Min((width + 1) / 2, (int)Math.Ceiling(reach) + 2);
+        int cornerSpanY = Math.Min((height + 1) / 2, (int)Math.Ceiling(reach) + 2);
+        int edgeSpan = Math.Min((Math.Min(width, height) + 1) / 2, (int)Math.Ceiling(bevel) + 2);
+        int cornerCount = cornerSpanX * cornerSpanY;
+        var shape = new Shape
+        {
+            Width = width, Height = height, CornerSpanX = cornerSpanX, CornerSpanY = cornerSpanY, EdgeSpan = edgeSpan,
+            CornerNx = new float[cornerCount], CornerNy = new float[cornerCount], CornerDrop = new float[cornerCount],
+            CornerLightSame = new float[cornerCount], CornerLightOpp = new float[cornerCount], CornerAlpha = new byte[cornerCount],
+            HorizNormal = new float[edgeSpan], HorizDrop = new float[edgeSpan], HorizLight = new float[edgeSpan], HorizAlpha = new byte[edgeSpan],
+            VertNormal = new float[edgeSpan], VertDrop = new float[edgeSpan], VertLight = new float[edgeSpan], VertAlpha = new byte[edgeSpan],
+        };
+
+        void Eval(double x, double y, out byte alpha, out float ax, out float ay, out float dropOut, out float lightSame, out float lightOpp)
+        {
+            double dx = Math.Abs(x) - halfWidth + radius;
+            double dy = Math.Abs(y) - halfHeight + radius;
+            double cornerX = Math.Max(0, dx), cornerY = Math.Max(0, dy);
+            double cornerLength = Math.Sqrt(cornerX * cornerX + cornerY * cornerY), slope = 1;
+            if (power > 2 && cornerX > 0 && cornerY > 0)
+            {
+                double norm = Math.Pow(Math.Pow(cornerX, power) + Math.Pow(cornerY, power), 1 / power);
+                double gx = Math.Pow(cornerX / norm, power - 1), gy = Math.Pow(cornerY / norm, power - 1);
+                slope = Math.Sqrt(gx * gx + gy * gy); // back to true distance near the outline
+                cornerLength = norm;
+            }
+            double edge = (radius - cornerLength) / slope - Math.Min(Math.Max(dx, dy), 0);
+            alpha = (byte)(255 * Math.Clamp(edge + .5, 0, 1));
+            if (alpha == 0 || edge >= bevel)
+            {
+                ax = ay = dropOut = lightSame = lightOpp = 0f;
+                return;
+            }
+            double d = Math.Max(0, edge) / bevel;
+            double nx = Math.Max(0, dx + extension * d);
+            double ny = Math.Max(0, dy + extension * d);
+            double length = Math.Sqrt(nx * nx + ny * ny);
+            double magX = length > 0 ? nx / length : 0;
+            double magY = length > 0 ? ny / length : 0;
+
+            double drop = 1 - Math.Sqrt(d * (2 - d));
+            drop += ((1 - d) * (1 - d) - drop) * Unfolded;
+            double rim = Math.Clamp(rimWidth - edge + .5, 0, 1);
+            double glow = Math.Max(0, 1 - Math.Max(0, edge) / (8 * scale));
+            double glow2 = glow * glow;
+            double incSame = (magX + magY) * lightScale;
+            double incOpp = (magY - magX) * lightScale;
+            double facingSame = incSame * incSame;
+            double facingOpp = incOpp * incOpp;
+            ax = (float)magX;
+            ay = (float)magY;
+            dropOut = (float)drop;
+            lightSame = (float)((rim * (.13 + .17 * facingSame) + glow2 * (.05 + .07 * facingSame)) * lightFactor);
+            lightOpp = (float)((rim * (.13 + .17 * facingOpp) + glow2 * (.05 + .07 * facingOpp)) * lightFactor);
+        }
+
+        System.Threading.Tasks.Parallel.For(0, cornerSpanY, Workers, row =>
         {
             double y = row + .5 - halfHeight;
-            double dy = Math.Abs(y) - halfHeight + radius;
-            for (int column = 0; column < width; column++)
+            for (int column = 0; column < cornerSpanX; column++)
             {
                 double x = column + .5 - halfWidth;
-                double dx = Math.Abs(x) - halfWidth + radius;
-                double cornerX = Math.Max(0, dx), cornerY = Math.Max(0, dy);
-                double cornerLength = Math.Sqrt(cornerX * cornerX + cornerY * cornerY), slope = 1;
-                if (power > 2 && cornerX > 0 && cornerY > 0)
-                {
-                    double norm = Math.Pow(Math.Pow(cornerX, power) + Math.Pow(cornerY, power), 1 / power);
-                    double gx = Math.Pow(cornerX / norm, power - 1), gy = Math.Pow(cornerY / norm, power - 1);
-                    slope = Math.Sqrt(gx * gx + gy * gy); // back to true distance near the outline
-                    cornerLength = norm;
-                }
-                double edge = (radius - cornerLength) / slope - Math.Min(Math.Max(dx, dy), 0);
-                int i = row * width + column;
-                // non-premultiplied Bgra32, antialiased edge; zero = outside, skipped when sampling
-                shape.Alpha[i] = (byte)(255 * Math.Clamp(edge + .5, 0, 1));
-                if (shape.Alpha[i] == 0)
-                    continue;
-
-                // Flat center needs no normal, bend or spectral sampling.
-                if (edge >= bevel)
-                    continue;
-
-                double d = Math.Max(0, edge) / bevel;
-                double nx = Math.Max(0, dx + extension * d);
-                double ny = Math.Max(0, dy + extension * d);
-                double length = Math.Sqrt(nx * nx + ny * ny);
-                double normalX = length > 0 ? Math.CopySign(nx / length, x) : 0;
-                double normalY = length > 0 ? Math.CopySign(ny / length, y) : 0;
-
-                double drop = 1 - Math.Sqrt(d * (2 - d));
-                drop += ((1 - d) * (1 - d) - drop) * Unfolded;
-                double incidence = normalX * lightX + normalY * lightY;
-                // Measured on Apple's own Control Center: a thread of light one point wide on every side,
-                // stronger where the outline faces the light or its opposite, and a faint glow inside it.
-                double facing = incidence * incidence;
-                double rim = Math.Clamp(rimWidth - edge + .5, 0, 1);
-                double glow = Math.Max(0, 1 - Math.Max(0, edge) / (8 * scale));
-                double light = rim * (.13 + .17 * facing) + glow * glow * (.05 + .07 * facing);
-                shape.NormalX[i] = (float)normalX;
-                shape.NormalY[i] = (float)normalY;
-                shape.Drop[i] = (float)drop;
-                shape.Light[i] = (float)(light * (.7 + .3 * Body) * 2 * Edge);
+                int i = row * cornerSpanX + column;
+                Eval(x, y, out shape.CornerAlpha[i], out shape.CornerNx[i], out shape.CornerNy[i],
+                    out shape.CornerDrop[i], out shape.CornerLightSame[i], out shape.CornerLightOpp[i]);
             }
         });
+        for (int row = 0; row < edgeSpan; row++)
+        {
+            Eval(0, row + .5 - halfHeight, out shape.HorizAlpha[row], out _, out shape.HorizNormal[row],
+                out shape.HorizDrop[row], out shape.HorizLight[row], out _);
+        }
+        for (int column = 0; column < edgeSpan; column++)
+        {
+            Eval(column + .5 - halfWidth, 0, out shape.VertAlpha[column], out shape.VertNormal[column], out _,
+                out shape.VertDrop[column], out shape.VertLight[column], out _);
+        }
         shapes[key] = shape;
         return shape;
     }
@@ -1305,7 +1807,7 @@ internal sealed class OverlayGlass : FrameworkElement
         return (bevel, bend + (.45 * bevel - bend) * Unfolded);
     }
 
-    private GlassImage? Refract(Surface surface, bool fast = false, int step = 1)
+    private GlassImage? Refract(Surface surface, bool fast = false, int step = 1, int slot = 0)
     {
         if (!surface.IsVisible || pixels is null || frost is null || soft is null)
             return null;
@@ -1324,13 +1826,13 @@ internal sealed class OverlayGlass : FrameworkElement
         double clarity = .1 + .4 * Body + 1.5 * Clearing;
         float saturationBoost = (float)(1.3 - .3 * Clearing);
         // A broad light source fixed in the scene. The reflection travels along the lip as the palette moves.
-        float tilt = (float)Math.Clamp((bounds.X + bounds.Width * .5) * scale / sceneWidth - .5, -.5, .5);
+        float tilt = (float)Math.Clamp((bounds.X + bounds.Width * .5) * scale / Math.Max(1, fullSceneWidth) - .5, -.5, .5);
         float dispersion = .14f;
         // Below half a pixel the blur already covers the full spread.
         float spectralThreshold = dispersion > 0 ? .5f / (dispersion * maxBend) : float.PositiveInfinity;
         System.Threading.Interlocked.Increment(ref Refractions);
         var shape = ShapeFor(width, height, radius, bevel, density);
-        var glass = System.Buffers.ArrayPool<byte>.Shared.Rent(width * height * 4);
+        var glass = AcquireGlassBuffer(slot, width * height * 4);
         var samples = fast ? FastSpectrumT : SpectrumT;
         var weight = fast ? FastSpectrumWeight : SpectrumWeight;
         // Brightness of the backdrop before tinting, from a sparse grid: tinting it first would feed back into the tint.
@@ -1361,15 +1863,14 @@ internal sealed class OverlayGlass : FrameworkElement
                 for (int column = 0; column < width; column++)
                 {
                     int i = row * width + column;
-                    byte alpha = shape.Alpha[i];
+                    shape.Sample(column, row, out byte alpha, out float normalX, out float normalY, out float drop, out float light);
                     if (alpha == 0)
                     {
                         // pooled buffer: whatever was there before must not show through the corners
                         System.Runtime.CompilerServices.Unsafe.As<byte, int>(ref glass[i * 4]) = 0;
                         continue;
                     }
-                    float normalX = shape.NormalX[i], normalY = shape.NormalY[i], drop = shape.Drop[i];
-                    float localClarity = (float)clarity, light = shape.Light[i];
+                    float localClarity = (float)clarity;
                     float bend = -maxBend * drop;
                     float px = left + column * step + (step - 1) * .5f;
                     float blue = 0f, green = 0f, red = 0f;
@@ -1428,14 +1929,14 @@ internal sealed class OverlayGlass : FrameworkElement
                 float py = top + row * step + (step - 1) * .5f;
                 for (int column = fromX; column < toX; column++)
                 {
-                    int i = (row - y0) * w + column - x0;
-                    float mix = form.Alpha[i] / 255f;
+                    form.Sample(column - x0, row - y0, out byte bAlpha, out float bNx, out float bNy, out float bDrop, out float bLight);
+                    float mix = bAlpha / 255f;
                     if (mix == 0)
                         continue;
-                    float bend = -reach * form.Drop[i];
-                    Look(left + column * step + (step - 1) * .5f + form.NormalX[i] * bend, py + form.NormalY[i] * bend, look,
+                    float bend = -reach * bDrop;
+                    Look(left + column * step + (step - 1) * .5f + bNx * bend, py + bNy * bend, look,
                         out float blue, out float green, out float red);
-                    float gray = (blue + green + red) * (1f / 3f), highlight = form.Light[i] * 255 * button.Strength;
+                    float gray = (blue + green + red) * (1f / 3f), highlight = bLight * 255 * button.Strength;
                     float at = row * alongRow + column * alongColumn;
                     float tintB = topB + runB * at, tintG = topG + runG * at, tintR = topR + runR * at;
                     int index = (row * width + column) * 4;

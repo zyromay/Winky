@@ -53,6 +53,8 @@ internal interface IUpscaleCandidate
     UpscaleBackendKind Kind { get; }
     string Id { get; }
     bool IsAvailable();
+    // Lightweight check used at startup to accept a verified cache entry without creating a D3D12 device.
+    bool IsCacheAvailable() => IsAvailable();
     CandidateBenchmark RunProbe(float[] tileNchw, int tileSide, int warmup, int runs, CancellationToken cancellationToken);
 }
 
@@ -107,6 +109,10 @@ internal static class UpscaleBackend
     public static bool UseD3D12For(UpscaleModel model) => ActiveFor(model) == UpscaleBackendKind.D3D12Fp16;
     public static string ActiveId => IdOf(Active);
     public static string ActiveIdFor(UpscaleModel model) => IdOf(ActiveFor(model));
+    internal static bool HasCachedDecision
+    {
+        get { lock (stateLock) return probedKey is not null; }
+    }
 
     private static string IdOf(UpscaleBackendKind kind) => kind switch
     {
@@ -182,12 +188,12 @@ internal static class UpscaleBackend
             if (!string.IsNullOrEmpty(entry.DetailedBackend))
                 matchedDet = candidates.FirstOrDefault(c => string.Equals(c.Id, entry.DetailedBackend, StringComparison.OrdinalIgnoreCase));
         }
-        if (matchedFast is null || !matchedFast.IsAvailable())
+        if (matchedFast is null || !matchedFast.IsCacheAvailable())
             return false;
         // If Fast chose D3D12, Detailed must have its own verified cached outcome; otherwise re-probe.
-        if (matchedFast.Kind == UpscaleBackendKind.D3D12Fp16 && (matchedDet is null || !matchedDet.IsAvailable()))
+        if (matchedFast.Kind == UpscaleBackendKind.D3D12Fp16 && (matchedDet is null || !matchedDet.IsCacheAvailable()))
             return false;
-        var detKind = matchedDet is not null && matchedDet.IsAvailable()
+        var detKind = matchedDet is not null && matchedDet.IsCacheAvailable()
             ? matchedDet.Kind
             : (matchedFast.Kind == UpscaleBackendKind.D3D12Fp16 ? UpscaleBackendKind.DirectMlFp32 : matchedFast.Kind);
         lock (stateLock)
@@ -627,6 +633,9 @@ internal static class UpscaleBackend
 
         public bool IsAvailable() =>
             D3D12Upscaler.IsSupported() && File.Exists(AiSession.ModelPath(modelFile));
+
+        public bool IsCacheAvailable() =>
+            OperatingSystem.IsWindows() && File.Exists(D3D12Upscaler.DllPath) && File.Exists(AiSession.ModelPath(modelFile));
 
         public CandidateBenchmark RunProbe(float[] tileNchw, int tileSide, int warmup, int runs, CancellationToken cancellationToken)
         {

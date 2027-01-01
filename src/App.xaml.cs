@@ -13,6 +13,8 @@ public partial class App : Application
     private System.Drawing.Icon? trayIcon;
     private Forms.ContextMenuStrip? menu;
     private Overlay? overlay;
+    private Overlay.IdleState? overlayIdleState;
+    private readonly System.Windows.Threading.DispatcherTimer overlayIdleTimer = new() { Interval = TimeSpan.FromSeconds(30) };
     private int? registeredId;
     private WheelTheme theme = WheelTheme.Load();
     private readonly LivePresence presence = new();
@@ -32,6 +34,11 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args is ["--probe-backend"])
+        {
+            RunBackendProbeAndExit();
+            return;
+        }
         var video = YouTubeLink.Parse(e.Args);
         if (e.Args is ["--youtube", ..] && video is null)
         {
@@ -80,7 +87,7 @@ public partial class App : Application
         BackgroundRemover.PreferCpu = theme.EffectiveCutoutOnCpu;
         if (!theme.UpscaleOnCpu)
             // Long after the start: whoever has just opened Winky is about to use it.
-            _ = UpscaleBackend.ProbeAsync(probeCancel.Token, TimeSpan.FromSeconds(90));
+            _ = ProbeBackendOutOfProcessAsync(probeCancel.Token, TimeSpan.FromSeconds(90));
         messages = new HwndSource(new HwndSourceParameters(MessageWindow) { ParentWindow = new IntPtr(-3) });
         messages.AddHook(OnMessage);
         // Only the full setup passes a shortcut (updates start with --updated): it is saved as from Settings, so existing
@@ -109,7 +116,7 @@ public partial class App : Application
             OpenOverlay();
             overlay?.ShowRecentResult();
         });
-        menu.Opening += (_, _) => lastResult.Enabled = overlay?.HasRecentResult == true;
+        menu.Opening += (_, _) => lastResult.Enabled = overlay?.HasRecentResult == true || overlayIdleState?.HasRecentResult == true;
         menu.Items.Add("Winky community", null, (_, _) => OpenSettings("community"));
         menu.Items.Add("Settings", null, (_, _) => OpenSettings());
         updateItem = menu.Items.Add("Check for updates", null, (_, _) => UpdateClicked());
@@ -142,6 +149,11 @@ public partial class App : Application
             balloonAction = null;
         };
         // Updates: first check a minute after startup (not to slow it down), then as UpdateSchedule says.
+        overlayIdleTimer.Tick += (_, _) =>
+        {
+            overlayIdleTimer.Stop();
+            DisposeIdleOverlay();
+        };
         updateTimer.Tick += (_, _) =>
         {
             updateTimer.Stop();
@@ -168,6 +180,67 @@ public partial class App : Application
             StartTutorial();
         else if (!options.Background)
             OpenOverlay();
+    }
+
+    private async void RunBackendProbeAndExit()
+    {
+        try
+        {
+            WpfImageCodec.Install();
+            await UpscaleBackend.ProbeAsync(System.Threading.CancellationToken.None, TimeSpan.Zero);
+        }
+        catch (Exception error)
+        {
+            LogError(error);
+        }
+        finally
+        {
+            Shutdown();
+        }
+    }
+
+    // Runs the one-time DirectML/D3D12 benchmark in a short-lived helper process so its native DLLs,
+    // shader compiler caches and driver heaps are reclaimed by Windows instead of staying in the tray process.
+    private static async System.Threading.Tasks.Task ProbeBackendOutOfProcessAsync(System.Threading.CancellationToken cancellationToken, TimeSpan delay)
+    {
+        if (!AiSession.Upscaling.UseGpu || UpscaleBackend.HasCachedDecision || UpscaleBackend.LoadCached())
+            return;
+        if (Environment.ProcessPath is not string program || !System.IO.File.Exists(program))
+        {
+            await UpscaleBackend.ProbeAsync(cancellationToken, delay);
+            return;
+        }
+        try
+        {
+            if (delay > TimeSpan.Zero)
+                await System.Threading.Tasks.Task.Delay(delay, cancellationToken);
+            while (!AiSession.Idle)
+                await System.Threading.Tasks.Task.Delay(1000, cancellationToken);
+            if (!AiSession.Upscaling.UseGpu || UpscaleBackend.HasCachedDecision || UpscaleBackend.LoadCached())
+                return;
+            var info = new System.Diagnostics.ProcessStartInfo(program, "--probe-backend")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var child = System.Diagnostics.Process.Start(info);
+            if (child is null)
+                return;
+            try { child.PriorityClass = System.Diagnostics.ProcessPriorityClass.BelowNormal; }
+            catch (Exception) { }
+            using var cancelKill = cancellationToken.Register(() =>
+            {
+                try { if (!child.HasExited) child.Kill(); }
+                catch (Exception) { }
+            });
+            await child.WaitForExitAsync(cancellationToken);
+            UpscaleBackend.LoadCached();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            System.Diagnostics.Debug.WriteLine($"Out-of-process backend probe failed: {error.Message}");
+        }
     }
 
     // The graphics driver restarted or ran out of memory and took WPF's drawing with it. WPF never recovers: every window
@@ -577,6 +650,15 @@ public partial class App : Application
         return true;
     }
 
+    private void DisposeIdleOverlay()
+    {
+        if (overlay is null || settings is not null || tutorial is not null || !overlay.CanDisposeWhenIdle)
+            return;
+        overlayIdleState = overlay.CaptureIdleState();
+        overlay.Close();
+        overlay = null;
+    }
+
     private void OpenOverlay()
     {
         if (!ReadyForInteraction()) return;
@@ -585,12 +667,26 @@ public partial class App : Application
             settings.Activate();
             return;
         }
+        overlayIdleTimer.Stop();
         if (overlay is null)
         {
             overlay = new Overlay();
+            overlay.RestoreIdleState(overlayIdleState);
+            overlayIdleState = null;
             overlay.SettingsRequested += OpenSettings;
             overlay.UpdateClicked += UpdateClicked;
             overlay.UpdateInstallRequested += InstallUpdate;
+            overlay.IsVisibleChanged += (_, _) =>
+            {
+                if (overlay is null) return;
+                if (overlay.IsVisible)
+                    overlayIdleTimer.Stop();
+                else if (overlay.CanDisposeWhenIdle)
+                {
+                    overlayIdleTimer.Stop();
+                    overlayIdleTimer.Start();
+                }
+            };
             ShowUpdateState();
         }
         overlay.ApplyTheme(theme);
@@ -631,6 +727,11 @@ public partial class App : Application
             OpenVideo(pendingVideo);
         else if (returnToOverlay)
             OpenOverlay();
+        else if (overlay?.CanDisposeWhenIdle == true)
+        {
+            overlayIdleTimer.Stop();
+            overlayIdleTimer.Start();
+        }
     }
 
     // While Settings record a new shortcut the current one is let go, otherwise Windows hands its keys to the
@@ -681,7 +782,7 @@ public partial class App : Application
         Upscaler.PreferCpu = candidate.UpscaleOnCpu;
         BackgroundRemover.PreferCpu = candidate.EffectiveCutoutOnCpu;
         if (!candidate.UpscaleOnCpu)
-            _ = UpscaleBackend.ProbeAsync(probeCancel.Token, TimeSpan.FromSeconds(90));
+            _ = ProbeBackendOutOfProcessAsync(probeCancel.Token, TimeSpan.FromSeconds(90));
         RefreshTrayIcon();
         return null;
     }
@@ -746,6 +847,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        overlayIdleTimer.Stop();
         updateTimer.Stop();
         StopWork();
         probeCancel.Cancel();

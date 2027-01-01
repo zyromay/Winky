@@ -22,13 +22,15 @@ internal static class ScreenBehind
     private static readonly object starting = new();
     private static Dispatcher? thread;
     private static volatile bool unavailable;
+    private static readonly Timer idleRelease = new(_ => Release());
 
     // Only used by the capture thread.
     private static readonly ScalingCallback received = Receive; // kept here: Windows holds on to it
-    private static Lens? patch, whole;
+    private static Lens? patch, large;
     private static Rectangle monitor;
     private static Action<IntPtr, Header>? reading;
     private static int failures; // in a row: one is normal (lock screen, a Windows prompt), many mean it doesn't work here
+    private static bool initialized;
 
     private sealed record Lens(IntPtr Host, IntPtr Window, int Width, int Height)
     {
@@ -42,6 +44,7 @@ internal static class ScreenBehind
         result = default;
         if (unavailable || bounds.Width <= 0 || bounds.Height <= 0 || Forms.SystemInformation.MonitorCount != 1)
             return false;
+        idleRelease.Change(Timeout.Infinite, Timeout.Infinite);
         try
         {
             T? value = default;
@@ -84,12 +87,29 @@ internal static class ScreenBehind
         if (screen != monitor)
         {
             Discard(ref patch);
-            Discard(ref whole);
+            Discard(ref large);
             monitor = screen;
         }
-        bool small = bounds.Width <= PatchSide && bounds.Height <= PatchSide;
-        var lens = small ? patch ??= Create(Math.Min(PatchSide, screen.Width), Math.Min(PatchSide, screen.Height))
-            : whole ??= Create(screen.Width, screen.Height);
+        // High-DPI 4K monitors need a larger patch lens so palette refreshes never fall back to a larger lens.
+        int patchSide = Math.Max(screen.Width, screen.Height) >= 2560 ? 1152 : PatchSide;
+        bool small = bounds.Width <= patchSide && bounds.Height <= patchSide;
+        Lens? lens;
+        if (small)
+            lens = patch ??= Create(Math.Min(patchSide, screen.Width), Math.Min(patchSide, screen.Height));
+        else
+        {
+            // Size the larger lens to the actual window/capture bounds (e.g. 900x720 for Settings instead of
+            // 1920x1080 or 3840x2400) so we never allocate a full-screen Magnifier unless truly needed.
+            int needW = Math.Min(bounds.Width, screen.Width), needH = Math.Min(bounds.Height, screen.Height);
+            if (large is null || large.Width < needW || large.Height < needH)
+            {
+                int w = large is null ? needW : Math.Max(large.Width, needW);
+                int h = large is null ? needH : Math.Max(large.Height, needH);
+                Discard(ref large);
+                large = Create(w, h);
+            }
+            lens = large;
+        }
         if (lens is null || lens.Excluded != window && !MagSetWindowFilterList(lens.Window, 0, 1, new[] { window }))
             return Failed();
         lens.Excluded = window;
@@ -136,10 +156,39 @@ internal static class ScreenBehind
         return true;
     }
 
+    // Schedules release after a short delay so rapid open/close cycles reuse the lens without Magnifier churn,
+    // while hiding to the tray releases its DWM/VRAM surfaces once idle.
+    internal static void ReleaseSoon(int delayMs = 1000) => idleRelease.Change(delayMs, Timeout.Infinite);
+
+    // Releases the hidden Magnifier windows (and their DWM/VRAM surfaces) immediately while no glass window is open.
+    internal static void Release()
+    {
+        idleRelease.Change(Timeout.Infinite, Timeout.Infinite);
+        Dispatcher? dispatcher;
+        lock (starting)
+            dispatcher = thread;
+        if (dispatcher is null)
+            return;
+        try
+        {
+            dispatcher.BeginInvoke(() =>
+            {
+                Discard(ref patch);
+                Discard(ref large);
+                monitor = Rectangle.Empty;
+            });
+        }
+        catch (Exception) { }
+    }
+
     private static Lens? Create(int width, int height)
     {
-        if (!MagInitialize())
-            return null;
+        if (!initialized)
+        {
+            if (!MagInitialize())
+                return null;
+            initialized = true;
+        }
         // Never shown: layered, no taskbar button, no focus.
         var host = CreateWindowExW(0x80000 | 0x80 | 0x08000000, "Static", null, 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         if (host == IntPtr.Zero)

@@ -84,13 +84,17 @@ internal static class ClipboardExports
         }
     }
 
-    private static ClipboardImage ReadBitmap(string file)
+    private static ClipboardImage? ReadBitmap(string file)
     {
         using var stream = File.OpenRead(file);
         var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-        var frame = decoder.Frames[0];
-        BitmapSource pixels = frame.Format == PixelFormats.Bgra32 ? frame :
-            new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
+        var frame = Converter.MainFrame(decoder);
+        if ((long)frame.PixelWidth * frame.PixelHeight > MaxPixels)
+            return null;
+        int orientation = Converter.Orientation(frame);
+        BitmapSource upright = Converter.Upright(frame, orientation);
+        BitmapSource pixels = upright.Format == PixelFormats.Bgra32 ? upright :
+            new FormatConvertedBitmap(upright, PixelFormats.Bgra32, null, 0);
         int stride = checked(pixels.PixelWidth * 4);
         var bytes = new byte[checked(stride * pixels.PixelHeight)];
         pixels.CopyPixels(bytes, stride, 0);
@@ -101,7 +105,7 @@ internal static class ClipboardExports
 
         // When the file is already a single upright PNG, reuse its bytes directly instead of re-encoding PNG.
         MemoryStream png;
-        if (decoder is PngBitmapDecoder && decoder.Frames.Count == 1 && Converter.Orientation(frame) == 1 && stream.CanSeek)
+        if (decoder is PngBitmapDecoder && decoder.Frames.Count == 1 && orientation == 1 && stream.CanSeek)
         {
             png = new MemoryStream((int)Math.Min(stream.Length, int.MaxValue));
             stream.Position = 0;

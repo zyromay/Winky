@@ -143,7 +143,7 @@ internal sealed class ResultPreview : Window
         {
             PlacePhoto();
             // With the whole photo in view both sides are shrunk and look alike: an upscaled one opens closer, never past its real pixels.
-            if (upscaled)
+            if (upscaled && double.IsFinite(stage.Width) && stage.Width > 0)
                 ZoomTo(Math.Min(2, after.PixelWidth / (stage.Width * VisualTreeHelper.GetDpi(this).DpiScaleX)), Middle);
             slider.Focus();
         };
@@ -174,6 +174,8 @@ internal sealed class ResultPreview : Window
     // Zoom 1 fits the window; the point under the pointer stays where it is.
     private void ZoomTo(double value, Point around)
     {
+        if (!double.IsFinite(value))
+            return;
         value = Math.Clamp(value, 1, MaxZoom);
         double change = value / zoom;
         zoom = value;

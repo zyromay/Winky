@@ -161,7 +161,11 @@ internal abstract class SoftWindow : Window
     protected FrameworkElement Header(string title, string detail)
     {
         var head = new DockPanel { Margin = new Thickness(0, 0, 0, 16), Background = Brushes.Transparent };
-        head.MouseLeftButtonDown += (_, args) => { if (args.ButtonState == MouseButtonState.Pressed) DragMove(); };
+        head.MouseLeftButtonDown += (_, args) =>
+        {
+            if (args.ButtonState == MouseButtonState.Pressed)
+                try { DragMove(); } catch (InvalidOperationException) { }
+        };
         head.Children.Add(new Image { Source = gloss, Width = 46 * Zoom, Height = 46 * Zoom, Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center });
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(new TextBlock { Text = title, FontSize = 21 * Zoom, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });

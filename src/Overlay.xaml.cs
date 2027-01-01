@@ -394,6 +394,9 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             return;
         }
         GlassScene.Update(picker, panel, status);
+        // If a panel, status card, or update bubble expanded outside our local scene crop, refresh immediately.
+        if (!paletteDragging && !glassCapturing && GlassScene.HasScene && !GlassScene.CoversVisible(GlassPatchMargin))
+            RefreshGlass();
 
         OverlayGlass.Surface GlassSurface(FrameworkElement element, double radius, int slot)
         {
@@ -495,9 +498,14 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
     // Follow re-refracts it at the new spot from the scene already there), and captures keep refreshing the
     // scene around the palette as fast as they can (~60 a second), so a video underneath keeps playing in it.
     // The wider margin while dragging covers where the palette is going before the next capture lands.
-    private const int GlassPatchMargin = 64, GlassDragMargin = 96;
-    private static readonly TimeSpan GlassIdleInterval = TimeSpan.FromMilliseconds(32),
-        GlassQuietInterval = TimeSpan.FromMilliseconds(125), GlassDragInterval = TimeSpan.FromMilliseconds(15);
+    private const int GlassPatchMargin = 64, GlassDragMargin = 96, GlassCropMargin = 112;
+    // Adaptive cadence: full 60+ FPS (15 ms) whenever video/scrolling/dragging moves behind the glass,
+    // stepping smoothly down to 48 ms -> 200 ms -> 1000 ms (1 Hz) once the background is completely still.
+    private static readonly TimeSpan GlassActiveInterval = TimeSpan.FromMilliseconds(15),
+        GlassIdleInterval = TimeSpan.FromMilliseconds(48),
+        GlassQuietInterval = TimeSpan.FromMilliseconds(200),
+        GlassStillInterval = TimeSpan.FromMilliseconds(1000),
+        GlassDragInterval = TimeSpan.FromMilliseconds(15);
     private int glassQuietCount;
     private long glassCaptured;
     private bool glassMotion, refineGlass;
@@ -596,10 +604,12 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             {
                 while (glassCapturing) // one capture at a time: the end of one shows the window to captures again
                     await System.Threading.Tasks.Task.Delay(3);
-                if (!IsVisible || !glassEnabled || GlassScene.PatchArea(0) is null)
+                if (!IsVisible || !glassEnabled || !GlassScene.HasScene)
                     return;
                 var handle = new WindowInteropHelper(this).Handle;
                 var screen = Forms.Screen.FromHandle(handle).Bounds;
+                if (screen.Width > 4096 || screen.Height > 4096)
+                    return;
                 OverlayGlass.RawCapture? shot;
                 glassCapturing = true;
                 try
@@ -628,9 +638,39 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         }
     }
 
-    // No scene to patch yet (or a resampled one): the whole monitor again.
+    // No scene to patch yet (or a surface grew outside our local crop): capture only the fitted local region
+    // unless the monitor exceeds MaxSceneSide (4096 px) and needs full-screen resampling.
     private async System.Threading.Tasks.Task RefreshWholeGlass(IntPtr handle, System.Drawing.Rectangle screen)
     {
+        if (screen.Width <= 4096 && screen.Height <= 4096 && GlassScene.VisibleArea(GlassCropMargin) is Int32Rect local)
+        {
+            var cropBounds = new System.Drawing.Rectangle(screen.X + local.X, screen.Y + local.Y, local.Width, local.Height);
+            OverlayGlass.RawCapture? shot;
+            glassCapturing = true;
+            try
+            {
+                shot = await OverlayGlass.CaptureBehindRawAsync(handle, cropBounds, () => paletteDragging);
+            }
+            finally
+            {
+                glassCapturing = false;
+            }
+            if (!IsVisible || screen != currentScreenBounds)
+            {
+                if (shot is not null) OverlayGlass.Release(shot);
+                return;
+            }
+            if (shot is null)
+            {
+                glassRefresh.Stop();
+                return;
+            }
+            glassFingerprint = shot.Fingerprint;
+            glassQuietCount = 0;
+            GlassScene.RefreshRaw(shot, originX: local.X, originY: local.Y);
+            UpdateGlass();
+            return;
+        }
         BitmapSource? snapshot;
         long fingerprint;
         glassCapturing = true;
@@ -653,15 +693,16 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             GlassScene.Refresh(snapshot);
     }
 
-    // False when the screen behind is the same as last time; after a few of those in a row the
-    // refresh slows down, and it speeds up again as soon as something changes.
+    // False when the screen behind is the same as last time; ramps down smoothly to 1 Hz while still,
+    // and snaps immediately back to 60+ FPS (15 ms) the moment anything moves behind the glass (video, scroll, drag).
     private bool NoteGlassChange(long fingerprint, bool smallPatch = false)
     {
         if (fingerprint == glassFingerprint)
         {
             if (paletteDragging) return false;
-            if (glassQuietCount >= 5) return false;
-            if (++glassQuietCount == 3)
+            if (glassQuietCount >= 12) return false;
+            glassQuietCount++;
+            if (glassQuietCount == 3)
             {
                 glassMotion = false;
                 glassRefresh.Interval = GlassIdleInterval;
@@ -672,15 +713,16 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 }
             }
             else if (glassQuietCount == 5)
-                glassRefresh.Interval = smallPatch ? GlassQuietInterval : TimeSpan.FromMilliseconds(120);
+                glassRefresh.Interval = GlassQuietInterval;
+            else if (glassQuietCount == 12)
+                glassRefresh.Interval = GlassStillInterval;
             return false;
         }
-        // Use the existing three-sample drag renderer for sustained motion only.
-        // An isolated change gets full quality immediately.
+        // Use the fast 3-sample drag renderer for sustained motion (video playback, scrolling, dragging).
         glassMotion = smallPatch && glassQuietCount < 3 && glassFingerprint != 0;
         glassFingerprint = fingerprint;
         glassQuietCount = 0;
-        var interval = paletteDragging || glassMotion ? GlassDragInterval : GlassIdleInterval;
+        var interval = paletteDragging || smallPatch ? GlassActiveInterval : GlassIdleInterval;
         if (glassRefresh.Interval != interval)
             glassRefresh.Interval = interval;
         return true;
@@ -862,6 +904,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         if (!glassCapturing)
             OverlayGlass.IncludeInCapture(new WindowInteropHelper(this).Handle); // a capture in flight puts it back itself
         GlassScene.Follow(fast: false); // the full glass again at the spot where it was dropped
+        GlassScene.CropToSurfaces(GlassCropMargin); // release the full-screen drag scene now that the palette landed
         RequestGlass();
         // a press on the logo that didn't move the palette is a click: Winky winks back
         if (!paletteMoved && !e.Canceled)
@@ -1307,21 +1350,23 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 Hide();
         };
         SpeechFeedback.Attach(this, () => appliedTheme?.Speak == true);
+        var textDescriptor = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+        var liveHandlers = new List<(TextBlock Label, EventHandler Handler)>(4);
         foreach (var label in new[] { Hint, JobTitle, ResultDetail })
         {
             AutomationProperties.SetLiveSetting(label, System.Windows.Automation.AutomationLiveSetting.Polite);
-            System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock))
-                .AddValueChanged(label, (_, _) =>
-                {
-                    if (!IsVisible || string.IsNullOrWhiteSpace(label.Text) || label.Text == DefaultHint) return;
-                    if (appliedTheme?.Speak == true) SpeechFeedback.Say(label.Text);
-                    System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(label)?.RaiseAutomationEvent(
-                        System.Windows.Automation.Peers.AutomationEvents.LiveRegionChanged);
-                });
+            EventHandler handler = (_, _) =>
+            {
+                if (!IsVisible || string.IsNullOrWhiteSpace(label.Text) || label.Text == DefaultHint) return;
+                if (appliedTheme?.Speak == true) SpeechFeedback.Say(label.Text);
+                System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(label)?.RaiseAutomationEvent(
+                    System.Windows.Automation.Peers.AutomationEvents.LiveRegionChanged);
+            };
+            textDescriptor.AddValueChanged(label, handler);
+            liveHandlers.Add((label, handler));
         }
         ToolPicker.SizeChanged += (_, _) => SyncPanelHeight();
         GlassScene.Refracted += AdaptTint;
-        PaletteFace.MouseEnter += (_, _) => SweepGlass();
         LayoutUpdated += (_, _) =>
         {
             if (paletteDragging && glassQueued) return;
@@ -1353,6 +1398,7 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 UpdateArcSpin.BeginAnimation(RotateTransform.AngleProperty, null);
                 ProgressSpin.BeginAnimation(RotateTransform.AngleProperty, null);
                 GlassScene.SetDesktop(null);
+                ScreenBehind.ReleaseSoon();
                 openingPointer = null;
                 draggedPalettePosition = null;
                 paletteDragging = false;
@@ -1425,16 +1471,53 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             CopyButton.Content = "Copy";
         };
         // Each new message under the palette fades in briefly, so you notice it changed.
-        System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock))
-            .AddValueChanged(Hint, (_, _) =>
-            {
-                UpdateHintVisibility();
-                hintTimeout.Stop();
-                if (compact && Hint.Text != DefaultHint)
-                    hintTimeout.Start();
-                if (Animated && IsVisible)
-                    Hint.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(180)));
-            });
+        EventHandler hintHandler = (_, _) =>
+        {
+            UpdateHintVisibility();
+            hintTimeout.Stop();
+            if (compact && Hint.Text != DefaultHint)
+                hintTimeout.Start();
+            if (Animated && IsVisible)
+                Hint.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1, TimeSpan.FromMilliseconds(180)));
+        };
+        textDescriptor.AddValueChanged(Hint, hintHandler);
+        liveHandlers.Add((Hint, hintHandler));
+        // Unsubscribe static DependencyPropertyDescriptor listeners and release resources so a closed idle Overlay can be GC'd.
+        Closed += (_, _) =>
+        {
+            foreach (var (label, handler) in liveHandlers)
+                textDescriptor.RemoveValueChanged(label, handler);
+            liveHandlers.Clear();
+            CompositionTarget.Rendering -= GlassFrame;
+            glassQueued = false;
+            glassRefresh.Stop();
+            hintTimeout.Stop();
+            copyReset.Stop();
+            updateNoteTimer?.Stop();
+            GlassScene.Refracted -= AdaptTint;
+            GlassScene.SetDesktop(null);
+            OverlayGlass.LiveButtons.RemoveWhere(control => Window.GetWindow(control) == this);
+            previewThumbs.Clear();
+        };
+    }
+
+    // Lightweight state preserved across idle Overlay disposal so "Last result" in the tray stays intact.
+    internal sealed record IdleState(string? RecentFile, bool RecentTemporary, string? RecentSource, PhotoshopTransfer? RecentPhotoshop, bool RecentUpscaled)
+    {
+        internal bool HasRecentResult => RecentFile is not null && (File.Exists(RecentFile) || Directory.Exists(RecentFile));
+    }
+
+    internal bool CanDisposeWhenIdle => !IsVisible && !Working && mediaFiles.Count == 0
+        && string.IsNullOrWhiteSpace(DownloadAddress.Text) && statusSeen;
+
+    internal IdleState? CaptureIdleState() => recentResult is { } r
+        ? new IdleState(r.File, r.Temporary, r.Source, r.Photoshop, r.Upscaled) : null;
+
+    internal void RestoreIdleState(IdleState? state)
+    {
+        if (state is null || state.RecentFile is null)
+            return;
+        recentResult = new RecentResult(state.RecentFile, state.RecentTemporary, state.RecentSource, state.RecentPhotoshop, state.RecentUpscaled);
     }
 
     // Palette size: chosen in Settings, or Auto (0) from the monitor. On a small screen with many pixels
@@ -1515,9 +1598,18 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             UpdateLayoutForPanel();
             if (monitorChanged)
                 SetWindowPos(handle, new IntPtr(-1), bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x0010);
-            BitmapSource? snapshot = !glassEnabled ? null
-                : IsVisible ? OverlayGlass.CaptureBehind(handle, bounds, out _) : OverlayGlass.CaptureDesktop(bounds);
-            GlassScene.SetDesktop(snapshot);
+            if (!glassEnabled)
+                GlassScene.SetDesktop(null);
+            else if (IsVisible)
+                GlassScene.SetDesktop(OverlayGlass.CaptureBehind(handle, bounds, out _));
+            else if (bounds.Width <= 4096 && bounds.Height <= 4096)
+            {
+                // Capture only the local screen area around where the palette will appear (6-14x smaller than full monitor).
+                var crop = InitialGlassCrop(screen, cursor);
+                GlassScene.SetRawScene(OverlayGlass.CaptureDesktopRaw(crop), crop.X - bounds.X, crop.Y - bounds.Y);
+            }
+            else
+                GlassScene.SetRawScene(OverlayGlass.CaptureDesktopRaw(bounds));
             glassMotion = refineGlass = false;
             glassFingerprint = 0;
             glassQuietCount = 0;
@@ -1539,6 +1631,27 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
             previous.Focus();
         else
             (compact ? CompactSource : Hub).Focus();
+    }
+
+    private System.Drawing.Rectangle InitialGlassCrop(Forms.Screen screen, System.Drawing.Point cursor)
+    {
+        var bounds = screen.Bounds;
+        double dpi = DpiScaleOf(screen);
+        double pScale = AppliedPaletteScale * dpi;
+        int halo = (int)Math.Ceiling(GlassCropMargin * dpi);
+        int palW = (int)Math.Ceiling(PaletteWidth * pScale);
+        int palH = (int)Math.Ceiling(420 * pScale);
+        bool above = (cursor.Y - bounds.Y) + (int)Math.Ceiling(12 * dpi) + palH > bounds.Height - (int)Math.Ceiling(8 * dpi);
+        int x0 = bounds.X + ((Math.Clamp(cursor.X - halo, bounds.X, Math.Max(bounds.X, bounds.Right - palW - 2 * halo)) - bounds.X) & ~3);
+        int x1 = Math.Min(bounds.Right, Math.Max(cursor.X + palW + halo + (int)Math.Ceiling(40 * pScale), x0 + palW + 2 * halo));
+        int y0Raw = above
+            ? Math.Max(bounds.Y, cursor.Y - palH - halo - (int)Math.Ceiling(100 * pScale))
+            : Math.Max(bounds.Y, cursor.Y - halo - (int)Math.Ceiling(40 * pScale));
+        int y0 = bounds.Y + ((y0Raw - bounds.Y) & ~3);
+        int y1 = above
+            ? Math.Min(bounds.Bottom, cursor.Y + halo + (int)Math.Ceiling(140 * pScale))
+            : Math.Min(bounds.Bottom, cursor.Y + palH + halo + (int)Math.Ceiling(140 * pScale));
+        return System.Drawing.Rectangle.FromLTRB(Math.Max(bounds.X, x0), y0, Math.Max(bounds.X + 1, x1), Math.Max(y0 + 1, y1));
     }
 
     private void AnimateOpening()

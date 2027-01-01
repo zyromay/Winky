@@ -36,6 +36,7 @@ public partial class SettingsWindow : Window
     private BitmapSource? darkBackdrop;
     private BitmapSource? lightBackdrop;
     private bool lightPreview;
+    private bool appearanceBuilt;
 
     internal SettingsWindow(WheelTheme theme, Func<WheelTheme, string?> saveSettings, LivePresence? presence = null)
     {
@@ -59,6 +60,10 @@ public partial class SettingsWindow : Window
             counting.Clear();
             WindowGlass.SetDesktop(null);
             GlassPreviewScene.SetDesktop(null);
+            GlassSample.Source = null;
+            darkBackdrop = null;
+            lightBackdrop = null;
+            ScreenBehind.Release();
         };
         Deactivated += (_, _) =>
         {
@@ -152,32 +157,41 @@ public partial class SettingsWindow : Window
         VersionText.Text = AboutVersion.Text = $"Version {version?.ToString(3) ?? "1.0.0"}";
         AboutVersion.Text += " · Photo and video tools for Windows";
         RenderCredits();
-        RenderQuickColors();
         GradientSlider.Value = Math.Round(Math.Clamp(theme.Gradient, 0, 1) * 100); // before the window takes its colors
         LoadColor();
-        RenderStyles();
         RenderShortcut();
         upscaleOnCpu = theme.UpscaleOnCpu;
         cutoutOnCpu = theme.EffectiveCutoutOnCpu;
         RenderDevices();
-        darkBackdrop = GlassSampleScene(light: false);
-        GlassSample.Source = darkBackdrop;
-        GlassPreviewScene.SetDesktop(darkBackdrop);
         GlassSlider.Value = Math.Round(Math.Clamp(theme.GlassStrength, 0, 1) * 100);
         TintSlider.Value = Math.Round(Math.Clamp(theme.Tint, 0, 1) * 100);
         EdgeSlider.Value = Math.Round(Math.Clamp(theme.EdgeLight, 0, 1) * 100);
         ShadowSlider.Value = Math.Round(Math.Clamp(theme.Shadow, 0, 1) * 100);
         CornersSlider.Value = Math.Round(Math.Clamp(theme.Corners, 0, 1) * 100);
-        BuildPreviewTools();
         lookReady = true;
         ReadLook();
-        UpdateStyleSelection();
         Loaded += (_, _) => WatchChanges();
         StyleEditor.IsVisibleChanged += (_, _) => ShowSaveLabel();
         GlassPreview.SizeChanged += (_, _) => UpdateGlassPreviewGeometry();
         GlassPreviewTint.SizeChanged += (_, _) => UpdateGlassPreviewGeometry();
         GlassPreviewTint.IsVisibleChanged += (_, _) => UpdateGlassPreviewGeometry();
-        UpdateGlassPreviewTint();
+    }
+
+    // Defer building the Appearance preview bitmap, style cards and quick colors until the user opens that tab.
+    private void EnsureAppearanceBuilt()
+    {
+        if (appearanceBuilt)
+            return;
+        appearanceBuilt = true;
+        RenderQuickColors();
+        RenderStyles();
+        darkBackdrop = GlassSampleScene(light: false);
+        GlassSample.Source = darkBackdrop;
+        GlassPreviewScene.SetDesktop(darkBackdrop);
+        BuildPreviewTools();
+        UpdateGlassPreviewColors();
+        UpdateStyleSelection();
+        UpdateGlassPreviewGeometry();
     }
 
     private double glassStrength;
@@ -299,7 +313,7 @@ public partial class SettingsWindow : Window
     // Glass preview: a fake colorful scene behind a box with the same tint and the same engine as the palette.
     private void UpdateGlassPreviewTint()
     {
-        if (!lookReady)
+        if (!lookReady || !appearanceBuilt)
             return;
         // The palette's glass mixes the tint in itself, under its highlights.
         var color = background;
@@ -421,6 +435,8 @@ public partial class SettingsWindow : Window
     {
         if (AppearancePage is null)
             return;
+        if (sender == NavAppearance)
+            EnsureAppearanceBuilt();
         AppearancePage.Visibility = sender == NavAppearance ? Visibility.Visible : Visibility.Collapsed;
         GeneralPage.Visibility = sender == NavGeneral ? Visibility.Visible : Visibility.Collapsed;
         CommunityPage.Visibility = sender == NavCommunity ? Visibility.Visible : Visibility.Collapsed;
@@ -969,7 +985,9 @@ public partial class SettingsWindow : Window
     private DateTime movedAt;
     private readonly System.Windows.Threading.DispatcherTimer glassTimer = new() { Interval = GlassBusyInterval };
     private readonly System.Windows.Threading.DispatcherTimer glassTune = new() { Interval = TimeSpan.FromMilliseconds(110) };
-    private static readonly TimeSpan GlassBusyInterval = TimeSpan.FromMilliseconds(100), GlassQuietInterval = TimeSpan.FromMilliseconds(400);
+    private static readonly TimeSpan GlassBusyInterval = TimeSpan.FromMilliseconds(100),
+        GlassQuietInterval = TimeSpan.FromMilliseconds(400),
+        GlassStillInterval = TimeSpan.FromMilliseconds(1000);
     internal TimeSpan LastGlassTime { get; private set; } // test bench: cost of a full refraction of the window
     internal TimeSpan LastTuneTime { get; private set; } // test bench: cost of a slider change
 
@@ -984,13 +1002,19 @@ public partial class SettingsWindow : Window
         WindowGlass.SizeChanged += (_, _) => sceneStale = true;
         WindowGlass.Refracted += UpdateWindowTint;
         glassTimer.Tick += (_, _) => RefreshWindowGlass();
-        // the sliders move the window's glass too, but at most ~9 times a second: a whole window costs
-        // far more to refract than the palette
-        // A slider change rebuilds the glass from a fresh capture, the same path as opening the window:
-        // changing strength on a glass that already holds a scene left the window blank on screen.
+        // Sliders re-refract the already-captured backdrop in place (zero screen capture / zero buffer churn)
+        // when the window glass is already active; only re-capture when turning glass back on from 0%.
         glassTune.Tick += (_, _) =>
         {
             glassTune.Stop();
+            if (glassOn && glassStrength > 0 && !sceneStale && WindowGlass.HasScene)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                WindowGlass.SetLook(WindowStrength, EdgeSlider.Value / 100);
+                UpdateWindowTint();
+                LastTuneTime = clock.Elapsed;
+                return;
+            }
             sceneStale = true;
             RefreshWindowGlass();
         };
@@ -1038,20 +1062,27 @@ public partial class SettingsWindow : Window
             if (sceneStale || WindowGlass.PatchArea(0) is not Int32Rect area)
             {
                 sceneStale = false;
-                var (snapshot, print) = await OverlayGlass.CaptureBehindAsync(handle, GlassBounds());
-                if (snapshot is null)
+                var captureBounds = GlassBounds();
+                // While cloaked (initial open), DWM already excludes the window from composition, so GDI capture
+                // gets a clean backdrop with zero Magnifier allocation and zero blink.
+                OverlayGlass.RawCapture? wholeShot = cloaked
+                    ? await System.Threading.Tasks.Task.Run(() => OverlayGlass.CaptureDesktopRaw(captureBounds))
+                    : await OverlayGlass.CaptureBehindRawAsync(handle, captureBounds);
+                if (wholeShot is null)
                 {
                     glassTimer.Stop(); // this Windows can't leave the window out of a capture: solid colors
                     Reveal();
                     return;
                 }
                 if (!IsVisible)
+                {
+                    OverlayGlass.Release(wholeShot);
                     return;
-                glassPrint = print;
+                }
+                glassPrint = wholeShot.Fingerprint;
                 var clock = System.Diagnostics.Stopwatch.StartNew();
-                WindowGlass.SetDesktop(null); // empty first, so strength doesn't recompute the old scene
-                WindowGlass.SetStrength(WindowStrength);
-                WindowGlass.SetDesktop(snapshot);
+                WindowGlass.Edge = EdgeSlider.Value / 100;
+                WindowGlass.RefreshRaw(wholeShot, WindowStrength);
                 WindowGlass.Update(WholeWindow(), new OverlayGlass.Surface(Rect.Empty, 0));
                 LastGlassTime = clock.Elapsed;
                 if (!glassOn)
@@ -1071,8 +1102,11 @@ public partial class SettingsWindow : Window
             if (shot.Fingerprint == glassPrint || sceneStale || !IsVisible)
             {
                 OverlayGlass.Release(shot);
-                if (++glassQuiet == 6)
+                glassQuiet++;
+                if (glassQuiet == 6)
                     glassTimer.Interval = GlassQuietInterval;
+                else if (glassQuiet == 12)
+                    glassTimer.Interval = GlassStillInterval;
                 return;
             }
             glassPrint = shot.Fingerprint;
