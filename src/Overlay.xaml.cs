@@ -276,9 +276,14 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
         Resources["HubBackground"] = glassEnabled ? Resources["DropGlass"] : FrozenBrush(Tone(background, ink, 0.07));
         Resources["WheelEdge"] = FrozenBrush(glassEnabled ? WithAlpha(ink, 40) : Tone(background, Colors.Black, 0.30));
         double chip = light ? 70 : 20;
-        Resources["ChipBackground"] = glassEnabled
-            ? new LinearGradientBrush(WithAlpha(Colors.White, (byte)(chip * (1 + .6 * gradient))), WithAlpha(Colors.White, (byte)(chip * (1 - .45 * gradient))), 70)
-            : WheelTheme.Sweep(WheelTheme.Shades(Tone(background, ink, 0.05), gradient));
+        if (glassEnabled)
+        {
+            var chipBrush = new LinearGradientBrush(WithAlpha(Colors.White, (byte)(chip * (1 + .6 * gradient))), WithAlpha(Colors.White, (byte)(chip * (1 - .45 * gradient))), 70);
+            chipBrush.Freeze();
+            Resources["ChipBackground"] = chipBrush;
+        }
+        else
+            Resources["ChipBackground"] = WheelTheme.Sweep(WheelTheme.Shades(Tone(background, ink, 0.05), gradient));
         sectorTintOpacity = WheelTheme.Ink(Tone(background, accent, 0.22)) == ink ? 0.22
             : WheelTheme.Ink(Tone(background, accent, 0.08)) == ink ? 0.08 : 0;
 

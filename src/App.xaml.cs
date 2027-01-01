@@ -15,6 +15,8 @@ public partial class App : Application
     private Forms.ContextMenuStrip? menu;
     private Overlay? overlay;
     private System.Diagnostics.Process? newsProcess;
+    private System.Diagnostics.Process? settingsProcess;
+    private bool settingsReturnToOverlay;
     private readonly System.Windows.Threading.DispatcherTimer idleTrimTimer = new() { Interval = TimeSpan.FromMilliseconds(2500) };
     private int? registeredId;
     private WheelTheme theme = WheelTheme.Load();
@@ -29,6 +31,9 @@ public partial class App : Application
     // Message a second Winky instance sends to the first one before closing (wParam: 0 open, 1 tour).
     private const int ActivateMessage = 0x8000 + 0x57;
     private const int YouTubeMessage = 0x8000 + 0x58;
+    private const int PauseShortcutMessage = 0x8000 + 0x59;
+    private const int TryHotkeyMessage = 0x8000 + 0x5A;
+    private const int ReloadThemeMessage = 0x8000 + 0x5B;
     private string? pendingVideo;
     private const string MessageWindow = "Winky";
 
@@ -44,6 +49,11 @@ public partial class App : Application
         if (args is ["--whats-new"] or ["--whats-new-tour"])
         {
             RunWhatsNewAndExit(args[0].Equals("--whats-new-tour", StringComparison.OrdinalIgnoreCase));
+            return;
+        }
+        if (args.Length > 0 && args[0].Equals("--settings", StringComparison.OrdinalIgnoreCase))
+        {
+            RunSettingsAndExit(args);
             return;
         }
         var video = YouTubeLink.Parse(args);
@@ -118,7 +128,7 @@ public partial class App : Application
         menu.Items.Add("What's new", null, (_, _) => ShowNews(false));
         var lastResult = menu.Items.Add("Last result", null, (_, _) =>
         {
-            if (settings is not null)
+            if (SettingsOpen)
                 return;
             OpenOverlay();
             overlay?.ShowRecentResult();
@@ -191,6 +201,69 @@ public partial class App : Application
             StartTutorial();
         else if (!options.Background)
             OpenOverlay();
+    }
+
+    private void RunSettingsAndExit(string[] args)
+    {
+        IntPtr ownerHwnd = IntPtr.Zero;
+        string? page = null;
+        foreach (string arg in args)
+        {
+            if (arg.StartsWith("--owner-hwnd=", StringComparison.OrdinalIgnoreCase)
+                && long.TryParse(arg["--owner-hwnd=".Length..], System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out long h))
+                ownerHwnd = new IntPtr(h);
+            else if (arg.StartsWith("--settings-page=", StringComparison.OrdinalIgnoreCase))
+                page = arg["--settings-page=".Length..];
+        }
+
+        WpfImageCodec.Install();
+        var localPresence = new LivePresence();
+        localPresence.SetEnabled(theme.MayShare);
+
+        string? SaveOutOfProcess(WheelTheme candidate)
+        {
+            candidate = candidate.PreserveChoice(theme);
+            if (!candidate.EffectiveShortcut.SameBinding(theme.EffectiveShortcut) && ownerHwnd != IntPtr.Zero)
+            {
+                SendMessageTimeoutW(ownerHwnd, TryHotkeyMessage,
+                    new IntPtr(candidate.EffectiveShortcut.Modifiers), new IntPtr(candidate.EffectiveShortcut.VirtualKey),
+                    0x0002, 2000, out IntPtr ok);
+                if (ok == IntPtr.Zero)
+                    return "This shortcut is unavailable. Try a different key combination.";
+            }
+            try
+            {
+                candidate.Save();
+            }
+            catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
+            {
+                return "Could not save settings.";
+            }
+            theme = candidate;
+            localPresence.SetEnabled(theme.MayShare);
+            if (ownerHwnd != IntPtr.Zero)
+                PostMessage(ownerHwnd, ReloadThemeMessage, IntPtr.Zero, IntPtr.Zero);
+            return null;
+        }
+
+        var win = new SettingsWindow(theme, SaveOutOfProcess, localPresence)
+        {
+            PauseShortcut = paused =>
+            {
+                if (ownerHwnd != IntPtr.Zero)
+                    PostMessage(ownerHwnd, PauseShortcutMessage, paused ? new IntPtr(1) : IntPtr.Zero, IntPtr.Zero);
+            }
+        };
+        if (!string.IsNullOrEmpty(page))
+            win.ShowPage(page);
+        win.Closed += (_, _) =>
+        {
+            localPresence.Dispose();
+            Shutdown();
+        };
+        win.Show();
+        win.Activate();
     }
 
     private void RunWhatsNewAndExit(bool tour)
@@ -653,7 +726,7 @@ public partial class App : Application
         openingFromShortcut = true;
         try
         {
-            var image = theme.PointerImage && settings == null ? await PointerImage.CaptureAsync() : null;
+            var image = theme.PointerImage && !SettingsOpen ? await PointerImage.CaptureAsync() : null;
             if (OverlayShown) return;
             OpenOverlay();
             if (OverlayShown && theme.PointerImage)
@@ -701,12 +774,47 @@ public partial class App : Application
         idleTrimTimer.Start();
     }
 
+    private bool SettingsOpen => settings is not null || IsSettingsProcessRunning();
+
+    private bool IsSettingsProcessRunning()
+    {
+        if (settingsProcess is null)
+            return false;
+        try
+        {
+            if (!settingsProcess.HasExited)
+                return true;
+        }
+        catch (Exception) { }
+        settingsProcess.Dispose();
+        settingsProcess = null;
+        return false;
+    }
+
+    private void FocusSettingsProcess()
+    {
+        if (settingsProcess is null)
+            return;
+        try
+        {
+            settingsProcess.Refresh();
+            if (settingsProcess.MainWindowHandle != IntPtr.Zero)
+                SetForegroundWindow(settingsProcess.MainWindowHandle);
+        }
+        catch (Exception) { }
+    }
+
     private void OpenOverlay()
     {
         if (!ReadyForInteraction()) return;
         if (settings != null)
         {
             settings.Activate();
+            return;
+        }
+        if (IsSettingsProcessRunning())
+        {
+            FocusSettingsProcess();
             return;
         }
         idleTrimTimer.Stop();
@@ -742,6 +850,49 @@ public partial class App : Application
                 settings.ShowPage(page);
             settings.Activate();
             return;
+        }
+        if (IsSettingsProcessRunning())
+        {
+            FocusSettingsProcess();
+            return;
+        }
+
+        // Run SettingsWindow in a short-lived helper process so its Magnifier, preview bitmaps, style cards
+        // and native WPF/D3D9 surfaces are 100% reclaimed by Windows when closed, keeping main Winky flat and instant.
+        if (Environment.ProcessPath is string program && System.IO.File.Exists(program) && messages is not null)
+        {
+            settingsReturnToOverlay = overlay?.IsVisible == true;
+            overlay?.Hide();
+            try
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo(program) { UseShellExecute = false };
+                psi.ArgumentList.Add("--settings");
+                psi.ArgumentList.Add($"--owner-hwnd={messages.Handle.ToInt64()}");
+                if (!string.IsNullOrEmpty(page))
+                    psi.ArgumentList.Add($"--settings-page={page}");
+                var proc = new System.Diagnostics.Process { StartInfo = psi, EnableRaisingEvents = true };
+                proc.Exited += (_, _) => Dispatcher.BeginInvoke(() =>
+                {
+                    if (ReferenceEquals(settingsProcess, proc))
+                        settingsProcess = null;
+                    proc.Dispose();
+                    // Make sure the shortcut is restored if Settings exited while recording one.
+                    PauseShortcut(false);
+                    if (pendingVideo != null)
+                        OpenVideo(pendingVideo);
+                    else if (settingsReturnToOverlay)
+                        OpenOverlay();
+                    else
+                        ScheduleIdleTrim();
+                });
+                if (proc.Start())
+                {
+                    settingsProcess = proc;
+                    return;
+                }
+                proc.Dispose();
+            }
+            catch (Exception) { settingsProcess = null; }
         }
 
         bool returnToOverlay = overlay?.IsVisible == true;
@@ -853,8 +1004,60 @@ public partial class App : Application
         previous?.Dispose();
     }
 
+    private void ReloadSavedTheme()
+    {
+        var updated = WheelTheme.Load();
+        if (registeredId is null || !updated.EffectiveShortcut.SameBinding(theme.EffectiveShortcut))
+        {
+            int nextId = registeredId == 1 ? 2 : 1;
+            if (Register(nextId, updated.EffectiveShortcut))
+            {
+                if (registeredId is int prev) UnregisterHotKey(messages!.Handle, prev);
+                registeredId = nextId;
+            }
+        }
+        theme = updated;
+        presence.SetEnabled(theme.MayShare);
+        Upscaler.PreferCpu = updated.UpscaleOnCpu;
+        BackgroundRemover.PreferCpu = updated.EffectiveCutoutOnCpu;
+        if (!updated.UpscaleOnCpu)
+            _ = ProbeBackendOutOfProcessAsync(probeCancel.Token, TimeSpan.FromSeconds(90));
+        RefreshTrayIcon();
+        overlay?.ApplyTheme(theme);
+        if (overlay?.IsVisible != true)
+            ScheduleIdleTrim();
+    }
+
+    private bool TryHotkeyAvailable(uint modifiers, uint vk)
+    {
+        if (registeredId is not null && theme.EffectiveShortcut.Modifiers == modifiers && theme.EffectiveShortcut.VirtualKey == vk)
+            return true;
+        int probeId = registeredId == 1 ? 2 : 1;
+        if (messages is null || !RegisterHotKey(messages.Handle, probeId, modifiers | 0x4000, vk))
+            return false;
+        UnregisterHotKey(messages.Handle, probeId);
+        return true;
+    }
+
     private IntPtr OnMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (message == PauseShortcutMessage)
+        {
+            handled = true;
+            PauseShortcut(wParam != IntPtr.Zero);
+            return IntPtr.Zero;
+        }
+        if (message == TryHotkeyMessage)
+        {
+            handled = true;
+            return TryHotkeyAvailable((uint)wParam.ToInt64(), (uint)lParam.ToInt64()) ? new IntPtr(1) : IntPtr.Zero;
+        }
+        if (message == ReloadThemeMessage)
+        {
+            handled = true;
+            ReloadSavedTheme();
+            return IntPtr.Zero;
+        }
         if (message == YouTubeMessage)
         {
             handled = true;
@@ -889,6 +1092,9 @@ public partial class App : Application
         try { if (newsProcess is not null && !newsProcess.HasExited) newsProcess.Kill(); } catch (Exception) { }
         newsProcess?.Dispose();
         newsProcess = null;
+        try { if (settingsProcess is not null && !settingsProcess.HasExited) settingsProcess.Kill(); } catch (Exception) { }
+        settingsProcess?.Dispose();
+        settingsProcess = null;
         StopWork();
         probeCancel.Cancel();
         probeCancel.Dispose();
@@ -920,6 +1126,13 @@ public partial class App : Application
 
     [DllImport("user32.dll")]
     private static extern bool UnregisterHotKey(IntPtr window, int id);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageTimeoutW(IntPtr window, int message, IntPtr wParam, IntPtr lParam,
+        uint flags, uint timeoutMs, out IntPtr result);
 }
 
 

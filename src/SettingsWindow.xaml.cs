@@ -957,7 +957,7 @@ public partial class SettingsWindow : Window
         PreviewIcon.Source = icon;
         HeaderIcon.Source = icon;
         AboutIcon.Source = icon;
-        if (!pickingColor)
+        if (!pickingColor && Icon is null)
             Icon = GlossIcon.Render(icon, 32);
         UpdateStyleSelection();
         UpdateResetLook();
@@ -1294,30 +1294,28 @@ public partial class SettingsWindow : Window
         edge.GradientStops.Add(new GradientStop(Color.FromArgb(20, ink.R, ink.G, ink.B), .5));
         edge.Freeze();
         byte A(double opacity) => glassOn ? (byte)Math.Round(255 * opacity) : (byte)255;
-        Resources.MergedDictionaries[0] = new ResourceDictionary
-        {
-            ["Base"] = WheelTheme.Sweep(WheelTheme.Shades(canvas, Gradient)),
-            ["Canvas"] = glassOn ? Brushes.Transparent : WheelTheme.Sweep(WheelTheme.Shades(canvas, Gradient)),
-            ["Sidebar"] = FrozenBrush(Color.FromArgb(A(.22), sidebar.R, sidebar.G, sidebar.B)),
-            ["Panel"] = FrozenBrush(Color.FromArgb(A(.28), panel.R, panel.G, panel.B)),
-            ["Raised"] = FrozenBrush(raised),
-            // Buttons are clearer than the cards they sit on, with the light on their edge.
-            ["ButtonGlass"] = glassOn ? FrozenBrush(Color.FromArgb(light ? (byte)90 : (byte)20, 255, 255, 255)) : FrozenBrush(raised),
-            ["ButtonEdge"] = glassOn ? edge : Brushes.Transparent,
-            ["ActionGlass"] = WheelTheme.Sweep(WheelTheme.AccentShades(action, Gradient), A(.84)),
-            ["Hover"] = FrozenBrush(hover),
-            ["Selection"] = FrozenBrush(selection),
-            ["Line"] = FrozenBrush(Mix(canvas, ink, .22)),
-            ["Ink"] = FrozenBrush(ink),
-            ["Muted"] = FrozenBrush(TowardInk(Mix(ink, canvas, .30), 4.5, canvas, sidebar, panel, selection)),
-            ["AccentMark"] = FrozenBrush(mark),
-            ["Action"] = FrozenBrush(action),
-            ["ActionInk"] = FrozenBrush(WheelTheme.Ink(action)),
-            ["ErrorInk"] = FrozenBrush(TowardInk(
-                light ? Color.FromRgb(157, 36, 61) : Color.FromRgb(255, 190, 208), 4.5, canvas, panel))
-        };
+        var dict = Resources.MergedDictionaries[0];
+        dict["Base"] = WheelTheme.Sweep(WheelTheme.Shades(canvas, Gradient));
+        dict["Canvas"] = glassOn ? Brushes.Transparent : WheelTheme.Sweep(WheelTheme.Shades(canvas, Gradient));
+        dict["Sidebar"] = FrozenBrush(Color.FromArgb(A(.22), sidebar.R, sidebar.G, sidebar.B));
+        dict["Panel"] = FrozenBrush(Color.FromArgb(A(.28), panel.R, panel.G, panel.B));
+        dict["Raised"] = FrozenBrush(raised);
+        // Buttons are clearer than the cards they sit on, with the light on their edge.
+        dict["ButtonGlass"] = glassOn ? FrozenBrush(Color.FromArgb(light ? (byte)90 : (byte)20, 255, 255, 255)) : FrozenBrush(raised);
+        dict["ButtonEdge"] = glassOn ? edge : Brushes.Transparent;
+        dict["ActionGlass"] = WheelTheme.Sweep(WheelTheme.AccentShades(action, Gradient), A(.84));
+        dict["Hover"] = FrozenBrush(hover);
+        dict["Selection"] = FrozenBrush(selection);
+        dict["Line"] = FrozenBrush(Mix(canvas, ink, .22));
+        dict["Ink"] = FrozenBrush(ink);
+        dict["Muted"] = FrozenBrush(TowardInk(Mix(ink, canvas, .30), 4.5, canvas, sidebar, panel, selection));
+        dict["AccentMark"] = FrozenBrush(mark);
+        dict["Action"] = FrozenBrush(action);
+        dict["ActionInk"] = FrozenBrush(WheelTheme.Ink(action));
+        dict["ErrorInk"] = FrozenBrush(TowardInk(
+            light ? Color.FromRgb(157, 36, 61) : Color.FromRgb(255, 190, 208), 4.5, canvas, panel));
         if (!SystemParameters.HighContrast)
-            Resources.MergedDictionaries[0][typeof(ToolTip)] = Tips.Create(raised, ink, glassOn);
+            dict[typeof(ToolTip)] = Tips.Create(raised, ink, glassOn);
         chromeColors = (background, accent, Gradient);
         UpdateWindowTint();
 
@@ -1397,7 +1395,6 @@ public partial class SettingsWindow : Window
         if (pickingColor)
         {
             pickingColor = false;
-            Icon = GlossIcon.Render(GlossIcon.Create(accent, background), 32);
         }
     }
 
