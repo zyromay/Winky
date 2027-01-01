@@ -19,16 +19,14 @@ internal sealed class WhatsNew : SoftWindow
 {
     private static readonly (string Icon, string Title, string Text)[] Items =
     {
-        ("M 1,15 V 3 H 6.5 L 8.5,5.5 H 17 V 15 Z",
-            "Whole folders", "Drop a folder, or pick one with the folder icon in the drop area. Subfolders are included and your originals stay as they are."),
-        ("M 2,3 H 16 V 13 H 2 Z M 6,16 H 12",
-            "From one monitor to another", "Drag the palette to any of your monitors. The glass and area screenshots are also right when they use different scales."),
-        ("M 3,5 H 15 M 3,9.5 H 9 M 3,14 H 7 M 10,12.5 L 12.5,15 L 16.5,10",
-            "A list that clears itself", "Turn on Clear the list after saving in Settings and finished files leave on their own. The ones that failed stay."),
-        ("M 9,2 V 11 M 5,7.5 L 9,11.5 L 13,7.5 M 3,16 H 15",
-            "Downloads that keep up", "Sites change often, so the downloader is updated together with Winky, and again when a download fails."),
+        ("M 5,5 H 13 V 13 H 5 Z M 7.5,2 V 5 M 10.5,2 V 5 M 7.5,13 V 16 M 10.5,13 V 16 M 2,7.5 H 5 M 2,10.5 H 5 M 13,7.5 H 16 M 13,10.5 H 16",
+            "Much lighter on memory", "Uses up to 85% less RAM on 4K displays and far less video memory in the background, when opening the menu, and while tweaking Glass in Settings."),
+        ("M 2,10 H 5 L 7.5,4 L 10.5,14 L 13,8 L 14.5,10 H 16",
+            "Glass that rests when you do", "Stays smooth at 60+ fps over videos and scrolling pages, then slows to one check a second when the screen behind is still."),
+        ("M 10,2 L 4,10 H 9 L 8,16 L 14,8 H 9 Z",
+            "Faster start", "Opens in half the time and checks your GPU in a separate quick step on first launch, so the AI engines stay out of memory until you use them."),
         ("M 3,9.5 L 7,13.5 L 15,4.5",
-            "Small fixes", "Your styles now keep glass, corners and tint too, and saving one takes a click. The logo winks back even with Windows animations turned off."),
+            "Small fixes", "Before & after now frees its images when closed, copied phone photos stay upright, area screenshots handle screen edges cleanly, and link retries start fresh."),
     };
 
     // One quiet line after the news: where to talk about them.
