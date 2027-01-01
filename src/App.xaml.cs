@@ -9,15 +9,13 @@ namespace Winky;
 public partial class App : Application
 {
     internal static string[] LaunchArgs = Array.Empty<string>();
-    private IntPtr trayHostHwnd;
-    private bool ManagedByTray => trayHostHwnd != IntPtr.Zero;
     private HwndSource? messages;
     private Forms.NotifyIcon? tray;
     private System.Drawing.Icon? trayIcon;
     private Forms.ContextMenuStrip? menu;
     private Overlay? overlay;
-    private Overlay.IdleState? overlayIdleState;
-    private readonly System.Windows.Threading.DispatcherTimer overlayIdleTimer = new() { Interval = TimeSpan.FromSeconds(15) };
+    private System.Diagnostics.Process? newsProcess;
+    private readonly System.Windows.Threading.DispatcherTimer idleTrimTimer = new() { Interval = TimeSpan.FromMilliseconds(2500) };
     private int? registeredId;
     private WheelTheme theme = WheelTheme.Load();
     private readonly LivePresence presence = new();
@@ -43,7 +41,11 @@ public partial class App : Application
             RunBackendProbeAndExit();
             return;
         }
-        ParseUiWorkerArgs(args);
+        if (args is ["--whats-new"] or ["--whats-new-tour"])
+        {
+            RunWhatsNewAndExit(args[0].Equals("--whats-new-tour", StringComparison.OrdinalIgnoreCase));
+            return;
+        }
         var video = YouTubeLink.Parse(args);
         if (args is ["--youtube", ..] && video is null)
         {
@@ -51,30 +53,27 @@ public partial class App : Application
             return;
         }
         var options = StartupOptions.Parse(video is null ? args : Array.Empty<string>());
-        if (!ManagedByTray)
+        // Single instance: with the Start menu shortcut and autostart, a second copy
+        // couldn't register the shortcut and would add a second tray icon.
+        instance = new System.Threading.Mutex(true, @"Local\Winky.Instance", out bool first);
+        if (!first)
         {
-            // Single instance: with the Start menu shortcut and autostart, a second copy
-            // couldn't register the shortcut and would add a second tray icon.
-            instance = new System.Threading.Mutex(true, @"Local\Winky.Instance", out bool first);
-            if (!first)
+            // The first instance may still be starting between mutex creation and HwndSource.
+            IntPtr running = IntPtr.Zero;
+            for (int attempt = 0; attempt < 40; attempt++)
             {
-                // The first instance may still be starting between mutex creation and HwndSource.
-                IntPtr running = IntPtr.Zero;
-                for (int attempt = 0; attempt < 40; attempt++)
-                {
-                    running = FindWindowEx(new IntPtr(-3), IntPtr.Zero, null, MessageWindow);
-                    if (running != IntPtr.Zero) break;
-                    System.Threading.Thread.Sleep(50);
-                }
-                if (running != IntPtr.Zero && video != null)
-                    PostMessage(running, YouTubeMessage, YouTubeLink.Pack(video.AsSpan(0, 6)), YouTubeLink.Pack(video.AsSpan(6)));
-                else if (running != IntPtr.Zero)
-                    PostMessage(running, ActivateMessage, new IntPtr(options.Tutorial ? 1 : 0), IntPtr.Zero);
-                instance.Dispose();
-                instance = null;
-                Shutdown();
-                return;
+                running = FindWindowEx(new IntPtr(-3), IntPtr.Zero, null, MessageWindow);
+                if (running != IntPtr.Zero) break;
+                System.Threading.Thread.Sleep(50);
             }
+            if (running != IntPtr.Zero && video != null)
+                PostMessage(running, YouTubeMessage, YouTubeLink.Pack(video.AsSpan(0, 6)), YouTubeLink.Pack(video.AsSpan(6)));
+            else if (running != IntPtr.Zero)
+                PostMessage(running, ActivateMessage, new IntPtr(options.Tutorial ? 1 : 0), IntPtr.Zero);
+            instance.Dispose();
+            instance = null;
+            Shutdown();
+            return;
         }
         // Safety net: an unexpected error is logged and the app stays open in the tray.
         DispatcherUnhandledException += (_, args) =>
@@ -93,10 +92,10 @@ public partial class App : Application
         PhotoshopBridge = new PhotoshopBridge();
         Upscaler.PreferCpu = theme.UpscaleOnCpu;
         BackgroundRemover.PreferCpu = theme.EffectiveCutoutOnCpu;
-        if (!ManagedByTray && !theme.UpscaleOnCpu)
+        if (!theme.UpscaleOnCpu)
             // Long after the start: whoever has just opened Winky is about to use it.
             _ = ProbeBackendOutOfProcessAsync(probeCancel.Token, TimeSpan.FromSeconds(90));
-        messages = new HwndSource(new HwndSourceParameters(ManagedByTray ? TrayIpc.UiWindowTitle : MessageWindow) { ParentWindow = new IntPtr(-3) });
+        messages = new HwndSource(new HwndSourceParameters(MessageWindow) { ParentWindow = new IntPtr(-3) });
         messages.AddHook(OnMessage);
         // Only the full setup passes a shortcut (updates start with --updated): it is saved as from Settings, so existing
         // styles and the accepted terms are kept.
@@ -104,34 +103,13 @@ public partial class App : Application
         {
             // Persist the setup choice even if the old instance hasn't released it yet.
             theme = theme with { Shortcut = chosen };
-            try
-            {
-                theme.Save();
-                if (ManagedByTray)
-                    TrayIpc.PostMessageW(trayHostHwnd, TrayIpc.MsgReloadTheme, IntPtr.Zero, IntPtr.Zero);
-            }
+            try { theme.Save(); }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
             {
                 LogError(error);
                 MessageBox.Show("Winky could not save your shortcut. Please save it again in Settings.", "Winky");
             }
         }
-
-        overlayIdleTimer.Tick += (_, _) =>
-        {
-            overlayIdleTimer.Stop();
-            DisposeIdleOverlay();
-        };
-        presence.SetEnabled(theme.MayShare);
-
-        if (ManagedByTray)
-        {
-            TrayIpc.PostMessageW(trayHostHwnd, TrayIpc.MsgUiReady, messages.Handle, new IntPtr(Environment.ProcessId));
-            SyncTrayState();
-            ScheduleIdleCheck(TimeSpan.FromSeconds(20));
-            return;
-        }
-
         if (registeredId is null && Register(1, theme.EffectiveShortcut)) registeredId = 1;
 
         menu = new Forms.ContextMenuStrip();
@@ -145,7 +123,7 @@ public partial class App : Application
             OpenOverlay();
             overlay?.ShowRecentResult();
         });
-        menu.Opening += (_, _) => lastResult.Enabled = overlay?.HasRecentResult == true || overlayIdleState?.HasRecentResult == true;
+        menu.Opening += (_, _) => lastResult.Enabled = overlay?.HasRecentResult == true;
         menu.Items.Add("Winky community", null, (_, _) => OpenSettings("community"));
         menu.Items.Add("Settings", null, (_, _) => OpenSettings());
         updateItem = menu.Items.Add("Check for updates", null, (_, _) => UpdateClicked());
@@ -178,6 +156,15 @@ public partial class App : Application
             balloonAction = null;
         };
         // Updates: first check a minute after startup (not to slow it down), then as UpdateSchedule says.
+        idleTrimTimer.Tick += (_, _) =>
+        {
+            idleTrimTimer.Stop();
+            if (overlay?.IsVisible != true && settings is null && news is null && gate is null && tutorial is null)
+            {
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false, compacting: true);
+            }
+        };
         updateTimer.Tick += (_, _) =>
         {
             updateTimer.Stop();
@@ -185,6 +172,7 @@ public partial class App : Application
         };
         updateTimer.Start();
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        presence.SetEnabled(theme.MayShare);
         if (registeredId is null)
             tray.ShowBalloonTip(4000, "Winky", "This shortcut is already in use. Open Winky from the system tray.", Forms.ToolTipIcon.Info);
 
@@ -205,61 +193,16 @@ public partial class App : Application
             OpenOverlay();
     }
 
-    private void ParseUiWorkerArgs(string[] args)
+    private void RunWhatsNewAndExit(bool tour)
     {
-        string? lastFile = null, lastSource = null;
-        bool lastTemp = false, lastUpscaled = false;
-        foreach (string arg in args)
+        var window = new WhatsNew(theme, tour ? "Start the quick tour" : "Open Winky", () =>
         {
-            if (arg.StartsWith("--tray-hwnd=", StringComparison.OrdinalIgnoreCase)
-                && long.TryParse(arg["--tray-hwnd=".Length..], System.Globalization.NumberStyles.Integer,
-                    System.Globalization.CultureInfo.InvariantCulture, out long h) && h != 0)
-                trayHostHwnd = new IntPtr(h);
-            else if (arg.StartsWith("--last-result=", StringComparison.OrdinalIgnoreCase))
-                lastFile = arg["--last-result=".Length..];
-            else if (arg.Equals("--last-temp", StringComparison.OrdinalIgnoreCase))
-                lastTemp = true;
-            else if (arg.StartsWith("--last-source=", StringComparison.OrdinalIgnoreCase))
-                lastSource = arg["--last-source=".Length..];
-            else if (arg.Equals("--last-upscaled", StringComparison.OrdinalIgnoreCase))
-                lastUpscaled = true;
-        }
-        if (!string.IsNullOrEmpty(lastFile))
-            overlayIdleState = new Overlay.IdleState(lastFile, lastTemp, lastSource, null, lastUpscaled);
-    }
-
-    private void ScheduleIdleCheck(TimeSpan delay)
-    {
-        overlayIdleTimer.Stop();
-        overlayIdleTimer.Interval = delay;
-        overlayIdleTimer.Start();
-    }
-
-    private void SyncTrayState()
-    {
-        if (!ManagedByTray || !TrayIpc.IsWindow(trayHostHwnd))
-            return;
-        var version = updateStage is UpdateStage.Available or UpdateStage.Downloading or UpdateStage.Ready
-            ? readyUpdate?.Version ?? availableRelease?.Version ?? Updater.Current
-            : Updater.Current;
-        bool enabled = updateStage is not (UpdateStage.Checking or UpdateStage.Downloading);
-        string text = updateStage switch
-        {
-            UpdateStage.Checking => "Checking for updates…",
-            UpdateStage.Available => $"Download update {version}",
-            UpdateStage.Downloading => $"Downloading update… {updateProgress:0%}",
-            UpdateStage.Ready => $"Install update {version}",
-            _ => "Check for updates",
-        };
-        var state = overlay?.CaptureIdleState() ?? overlayIdleState;
-        string payload = string.Join("\n",
-            enabled ? "1" : "0",
-            text,
-            state?.RecentFile ?? "",
-            state?.RecentTemporary == true ? "1" : "0",
-            state?.RecentSource ?? "",
-            state?.RecentUpscaled == true ? "1" : "0");
-        TrayIpc.SendCopyData(trayHostHwnd, TrayIpc.CopyUiState, payload);
+            IntPtr running = FindWindowEx(new IntPtr(-3), IntPtr.Zero, null, MessageWindow);
+            if (running != IntPtr.Zero)
+                PostMessage(running, ActivateMessage, new IntPtr(tour ? 1 : 0), IntPtr.Zero);
+        });
+        window.Closed += (_, _) => Shutdown();
+        window.ShowInFront();
     }
 
     private async void RunBackendProbeAndExit()
@@ -349,11 +292,6 @@ public partial class App : Application
             if (registeredId is int id && messages != null)
                 UnregisterHotKey(messages.Handle, id);
             instance?.Dispose(); // or the new one would find this one and close
-            if (ManagedByTray)
-            {
-                Environment.Exit(1);
-                return;
-            }
             // Lost again within a minute of starting: the graphics are not back, and trying forever would not help.
             if (Environment.TickCount64 - startedAt > 60_000 && Environment.ProcessPath is string program)
             {
@@ -398,7 +336,6 @@ public partial class App : Application
     }
 
     private WhatsNew? news;
-    private bool pendingNewsWait;
 
     private void ShowNews(bool tour)
     {
@@ -407,16 +344,33 @@ public partial class App : Application
             (settings ?? (Window)gate!).Activate();
             return;
         }
+        if (Environment.ProcessPath is string program && System.IO.File.Exists(program))
+        {
+            if (newsProcess is not null)
+            {
+                try
+                {
+                    if (!newsProcess.HasExited)
+                        return;
+                }
+                catch (Exception) { }
+                newsProcess.Dispose();
+                newsProcess = null;
+            }
+            overlay?.Hide();
+            try
+            {
+                newsProcess = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                    program, tour ? "--whats-new-tour" : "--whats-new") { UseShellExecute = false });
+                return;
+            }
+            catch (Exception) { newsProcess = null; }
+        }
         if (news is null)
         {
             overlay?.Hide();
             news = new WhatsNew(theme, tour ? "Start the quick tour" : "Open Winky", tour ? StartTutorial : OpenOverlay);
-            news.Closed += (_, _) =>
-            {
-                news = null;
-                if (ManagedByTray && !OverlayShown && settings is null && tutorial is null)
-                    ScheduleIdleCheck(TimeSpan.FromSeconds(15));
-            };
+            news.Closed += (_, _) => news = null;
             news.ShowInFront();
         }
         else
@@ -436,14 +390,12 @@ public partial class App : Application
             ShowNews(tour);
             return;
         }
-        pendingNewsWait = true;
         var wait = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         wait.Tick += (_, _) =>
         {
             if (news is null && !Free())
                 return;
             wait.Stop();
-            pendingNewsWait = false;
             if (news is null)
                 ShowNews(tour);
         };
@@ -466,8 +418,6 @@ public partial class App : Application
         {
             tutorial = null;
             AnnounceUpdate();
-            if (ManagedByTray && !OverlayShown)
-                ScheduleIdleCheck(TimeSpan.FromSeconds(15));
         };
         tutorial.Start();
     }
@@ -492,7 +442,6 @@ public partial class App : Application
             ? readyUpdate?.Version ?? availableRelease?.Version ?? Updater.Current
             : Updater.Current;
         overlay?.ShowUpdate(updateStage, version, updateProgress);
-        SyncTrayState();
         if (updateItem is null)
             return;
         updateItem.Enabled = updateStage is not (UpdateStage.Checking or UpdateStage.Downloading);
@@ -531,8 +480,6 @@ public partial class App : Application
 
     private void ScheduleCheck(TimeSpan delay)
     {
-        if (ManagedByTray)
-            return;
         updateTimer.Stop();
         updateTimer.Interval = delay;
         updateTimer.Start();
@@ -679,18 +626,6 @@ public partial class App : Application
 
     private void Notify(string message, string? file, Forms.ToolTipIcon icon, Action? onClick = null)
     {
-        if (ManagedByTray)
-        {
-            if (file is not null)
-                SyncTrayState();
-            if (TrayIpc.IsWindow(trayHostHwnd))
-            {
-                int code = icon switch { Forms.ToolTipIcon.Warning => 2, Forms.ToolTipIcon.Error => 3, _ => 1 };
-                string actionKind = onClick == DownloadUpdate ? "download" : onClick == InstallUpdate ? "install" : "";
-                TrayIpc.SendCopyData(trayHostHwnd, TrayIpc.CopyNotify, $"{code}\n{actionKind}\n{file ?? ""}\n{message}");
-            }
-            return;
-        }
         if (tray is null)
             return;
         balloonAction = onClick;
@@ -712,15 +647,13 @@ public partial class App : Application
 
     private bool openingFromShortcut;
 
-    private async void OpenFromShortcut(System.Drawing.Point? atCursor = null)
+    private async void OpenFromShortcut()
     {
         if (openingFromShortcut || !ReadyForInteraction()) return;
         openingFromShortcut = true;
         try
         {
-            var image = theme.PointerImage && settings == null
-                ? await (atCursor is { } pt ? PointerImage.CaptureAsync(pt, OverlayGlass.CaptureDesktop) : PointerImage.CaptureAsync())
-                : null;
+            var image = theme.PointerImage && settings == null ? await PointerImage.CaptureAsync() : null;
             if (OverlayShown) return;
             OpenOverlay();
             if (OverlayShown && theme.PointerImage)
@@ -742,8 +675,6 @@ public partial class App : Application
         {
             if (gate.ShowDialog() != true)
             {
-                if (ManagedByTray && TrayIpc.IsWindow(trayHostHwnd))
-                    TrayIpc.PostMessageW(trayHostHwnd, TrayIpc.MsgQuitAll, IntPtr.Zero, IntPtr.Zero);
                 Shutdown();
                 return false;
             }
@@ -752,8 +683,6 @@ public partial class App : Application
             {
                 updated.Save();
                 theme = updated;
-                if (ManagedByTray && TrayIpc.IsWindow(trayHostHwnd))
-                    TrayIpc.PostMessageW(trayHostHwnd, TrayIpc.MsgReloadTheme, IntPtr.Zero, IntPtr.Zero);
             }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
             {
@@ -766,30 +695,10 @@ public partial class App : Application
         return true;
     }
 
-    private void DisposeIdleOverlay()
+    private void ScheduleIdleTrim()
     {
-        if (overlay is not null && settings is null && tutorial is null && overlay.CanDisposeWhenIdle)
-        {
-            overlayIdleState = overlay.CaptureIdleState();
-            overlay.Close();
-            overlay = null;
-            SyncTrayState();
-        }
-        if (!ManagedByTray)
-            return;
-        bool noWindows = overlay is null && settings is null && news is null && gate is null && tutorial is null && !pendingNewsWait;
-        if (noWindows && !openingFromShortcut && AiSession.Idle
-            && PhotoshopBridge?.PanelOpen != true && photoshopShortcut?.IsActive != true
-            && !presence.HasPending
-            && updateStage is not (UpdateStage.Checking or UpdateStage.Downloading))
-        {
-            SyncTrayState();
-            Shutdown();
-            return;
-        }
-        // Still waiting on the 45s AI model cache, an active Photoshop panel, or an event flush: check again shortly.
-        if (overlay?.IsVisible != true && settings is null && news is null && gate is null && tutorial is null)
-            ScheduleIdleCheck(TimeSpan.FromSeconds(10));
+        idleTrimTimer.Stop();
+        idleTrimTimer.Start();
     }
 
     private void OpenOverlay()
@@ -800,12 +709,10 @@ public partial class App : Application
             settings.Activate();
             return;
         }
-        overlayIdleTimer.Stop();
+        idleTrimTimer.Stop();
         if (overlay is null)
         {
             overlay = new Overlay();
-            overlay.RestoreIdleState(overlayIdleState);
-            overlayIdleState = null;
             overlay.SettingsRequested += OpenSettings;
             overlay.UpdateClicked += UpdateClicked;
             overlay.UpdateInstallRequested += InstallUpdate;
@@ -813,13 +720,9 @@ public partial class App : Application
             {
                 if (overlay is null) return;
                 if (overlay.IsVisible)
-                    overlayIdleTimer.Stop();
+                    idleTrimTimer.Stop();
                 else
-                {
-                    SyncTrayState();
-                    if (overlay.CanDisposeWhenIdle || ManagedByTray)
-                        ScheduleIdleCheck(TimeSpan.FromSeconds(ManagedByTray ? 15 : 30));
-                }
+                    ScheduleIdleTrim();
             };
             ShowUpdateState();
         }
@@ -861,20 +764,14 @@ public partial class App : Application
             OpenVideo(pendingVideo);
         else if (returnToOverlay)
             OpenOverlay();
-        else if (overlay?.CanDisposeWhenIdle == true || ManagedByTray)
-            ScheduleIdleCheck(TimeSpan.FromSeconds(ManagedByTray ? 15 : 30));
+        else
+            ScheduleIdleTrim();
     }
 
     // While Settings record a new shortcut the current one is let go, otherwise Windows hands its keys to the
     // hotkey and Settings never see them (e.g. Shift + C can't be chosen again while it's the shortcut).
     private void PauseShortcut(bool paused)
     {
-        if (ManagedByTray)
-        {
-            if (TrayIpc.IsWindow(trayHostHwnd))
-                TrayIpc.PostMessageW(trayHostHwnd, TrayIpc.MsgPauseHotkey, paused ? new IntPtr(1) : IntPtr.Zero, IntPtr.Zero);
-            return;
-        }
         if (registeredId is not int id || messages is null)
             return;
         if (paused)
@@ -889,33 +786,6 @@ public partial class App : Application
     private string? SaveSettings(WheelTheme candidate)
     {
         candidate = candidate.PreserveChoice(theme);
-        if (ManagedByTray)
-        {
-            if (!candidate.EffectiveShortcut.SameBinding(theme.EffectiveShortcut) && TrayIpc.IsWindow(trayHostHwnd))
-            {
-                TrayIpc.SendMessageTimeoutSimple(trayHostHwnd, TrayIpc.MsgTryHotkey,
-                    new IntPtr(candidate.EffectiveShortcut.Modifiers), new IntPtr(candidate.EffectiveShortcut.VirtualKey),
-                    0x0002, 2000, out IntPtr ok);
-                if (ok == IntPtr.Zero)
-                    return "This shortcut is unavailable. Try a different key combination.";
-            }
-            try
-            {
-                candidate.Save();
-            }
-            catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
-            {
-                return "Could not save settings.";
-            }
-            theme = candidate;
-            presence.SetEnabled(theme.MayShare);
-            Upscaler.PreferCpu = candidate.UpscaleOnCpu;
-            BackgroundRemover.PreferCpu = candidate.EffectiveCutoutOnCpu;
-            if (TrayIpc.IsWindow(trayHostHwnd))
-                TrayIpc.PostMessageW(trayHostHwnd, TrayIpc.MsgReloadTheme, IntPtr.Zero, IntPtr.Zero);
-            return null;
-        }
-
         int? newId = null;
         if (registeredId is null || !candidate.EffectiveShortcut.SameBinding(theme.EffectiveShortcut))
         {
@@ -951,7 +821,8 @@ public partial class App : Application
         return null;
     }
 
-    // The tray icon follows the theme: same gradient as the icon in the palette.
+    // The tray icon follows the theme: same gradient as the icon in the palette, rasterized in pure software
+    // so starting in --background does not initialize WPF's D3D9/NVIDIA render pipeline.
     private System.Drawing.Icon ThemeTrayIcon()
     {
         WheelTheme.TryColor(theme.Background, out var background);
@@ -959,7 +830,9 @@ public partial class App : Application
         int size = Math.Max(16, Forms.SystemInformation.SmallIconSize.Width);
         try
         {
-            return GlossIcon.TrayIcon(GlossIcon.Create(accent, background), size);
+            uint accentRgb = ((uint)accent.R << 16) | ((uint)accent.G << 8) | accent.B;
+            uint bgRgb = ((uint)background.R << 16) | ((uint)background.G << 8) | background.B;
+            return SoftwareTrayIcon.Create(accentRgb, bgRgb, size);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -982,19 +855,6 @@ public partial class App : Application
 
     private IntPtr OnMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (message == TrayIpc.MsgUiCommand)
-        {
-            handled = true;
-            HandleTrayCommand((int)wParam.ToInt64(), lParam);
-            return IntPtr.Zero;
-        }
-        if (message == TrayIpc.WmCopyData && TrayIpc.TryReadCopyData(lParam, out int copyKind, out string copyText))
-        {
-            handled = true;
-            if (copyKind == TrayIpc.CopyUiCommandText)
-                HandleTrayTextCommand(copyText);
-            return new IntPtr(1);
-        }
         if (message == YouTubeMessage)
         {
             handled = true;
@@ -1022,81 +882,13 @@ public partial class App : Application
         return IntPtr.Zero;
     }
 
-    private void HandleTrayCommand(int cmd, IntPtr lParam)
-    {
-        switch (cmd)
-        {
-            case TrayIpc.CmdOpenOverlay:
-                OpenOverlay();
-                break;
-            case TrayIpc.CmdShortcut:
-                if (overlay?.IsVisible == true)
-                    overlay.Hide();
-                else
-                {
-                    var (x, y) = TrayIpc.UnpackPoint(lParam);
-                    OpenFromShortcut(new System.Drawing.Point(x, y));
-                }
-                break;
-            case TrayIpc.CmdTutorial:
-                StartTutorial();
-                break;
-            case TrayIpc.CmdNews:
-                ShowNews(false);
-                break;
-            case TrayIpc.CmdNewsWhenFree:
-                ShowNewsWhenFree(false);
-                break;
-            case TrayIpc.CmdNewsTour:
-                ShowNewsWhenFree(true);
-                break;
-            case TrayIpc.CmdLastResult:
-                if (settings is not null) return;
-                OpenOverlay();
-                overlay?.ShowRecentResult();
-                break;
-            case TrayIpc.CmdSettings:
-                OpenSettings();
-                break;
-            case TrayIpc.CmdSettingsCommunity:
-                OpenSettings("community");
-                break;
-            case TrayIpc.CmdUpdateClicked:
-                UpdateClicked();
-                break;
-            case TrayIpc.CmdPhotoshopWake:
-                // Keep UI worker alive while the Photoshop panel stays open; DisposeIdleOverlay checks PanelOpen.
-                ScheduleIdleCheck(TimeSpan.FromSeconds(15));
-                break;
-            case TrayIpc.CmdUpdateCheck:
-                CheckForUpdates(manual: false);
-                break;
-            case TrayIpc.CmdShutdown:
-                Shutdown();
-                break;
-        }
-    }
-
-    private void HandleTrayTextCommand(string text)
-    {
-        if (text.StartsWith("youtube:", StringComparison.Ordinal))
-            OpenVideo(text["youtube:".Length..]);
-        else if (text == "balloon:download")
-        {
-            if (availableRelease is not null) DownloadUpdate();
-            else UpdateClicked();
-        }
-        else if (text == "balloon:install")
-        {
-            if (readyUpdate is not null) InstallUpdate();
-            else UpdateClicked();
-        }
-    }
-
     protected override void OnExit(ExitEventArgs e)
     {
-        overlayIdleTimer.Stop();
+        idleTrimTimer.Stop();
         updateTimer.Stop();
+        try { if (newsProcess is not null && !newsProcess.HasExited) newsProcess.Kill(); } catch (Exception) { }
+        newsProcess?.Dispose();
+        newsProcess = null;
         StopWork();
         probeCancel.Cancel();
         probeCancel.Dispose();

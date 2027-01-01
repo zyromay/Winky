@@ -93,7 +93,7 @@ internal sealed record PointerImage(string? File, BitmapSource? Bitmap, string? 
                 pending = lookup;
                 try
                 {
-                    var hit = await lookup.WaitAsync(TimeSpan.FromMilliseconds(850));
+                    var hit = await lookup.WaitAsync(TimeSpan.FromMilliseconds(280));
                     if (hit.Link != null) return new(null, null, hit.Link);
                     target = hit.Target;
                 }

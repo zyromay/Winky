@@ -1401,6 +1401,11 @@ private PhotoshopTransfer? lastPhotoshopTransfer;
                 OverlayGlass.ReleaseCaptureResources();
                 OverlayGlass.ReleasePool();
                 ScreenBehind.ReleaseSoon();
+                // Shrink the hidden layered window to 1x1 so DWM/WPF releases its full-screen backbuffer (8 MB @ 1080p, 35 MB @ 4K)
+                // while keeping Overlay warm in memory for instant (~30 ms) reopening.
+                var hiddenHandle = new WindowInteropHelper(this).Handle;
+                if (hiddenHandle != IntPtr.Zero)
+                    SetWindowPos(hiddenHandle, IntPtr.Zero, 0, 0, 1, 1, 0x0002 | 0x0004 | 0x0010);
                 openingPointer = null;
                 draggedPalettePosition = null;
                 paletteDragging = false;
