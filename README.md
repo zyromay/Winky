@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.3.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.2.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center">
@@ -49,23 +49,24 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.3.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
+  <a href="https://github.com/zyromay/Winky/releases/latest/download/Winky-Setup-1.1.2.exe"><img src="docs/assets/winky/btn-download.png" alt="Download for Windows" width="340"></a>
 </p>
 
 <p align="center"><img src="docs/assets/winky/head-more.png" alt="More" width="100%"></p>
 
 <details>
-<summary><b>What's new in 1.1.3</b></summary>
+<summary><b>What's new in 1.1.2</b></summary>
 <br>
 
-- **Much lighter on memory.** Drops to ~6 MB in the background, uses up to 85% less RAM on 4K displays, and frees video memory when you close the menu or finish an AI job.
-- **Glass that rests when you do.** Stays smooth at 60+ fps over videos and scrolling pages, then slows to one check a second when the screen behind is still.
-- **Faster start.** Opens faster and checks your GPU in a separate quick step on first launch, so the AI engines stay out of memory until you use them.
-- **Small fixes.** Before & after now frees its images when closed, copied phone photos stay upright, area screenshots handle screen edges cleanly, and link retries start fresh.
+- **Folder icon in the drop area.** Click it to pick a whole folder, click anywhere else to pick files.
+- **From one monitor to another.** Drag the palette to any of your monitors. The glass and area screenshots are also right when monitors use different scales.
+- **A list that clears itself.** Turn on **Clear the list after saving** in Settings and finished files leave on their own. The ones that failed stay.
+- **Styles that keep everything.** Your own styles now save glass, tint, gradient, edge, shadow and corners, not only the colors.
+- **A Discord server** for bugs, ideas and help: [join here](https://discord.gg/vNf93RhwEU).
 
-New in 1.1.2: folder icon in the drop area, multi-monitor palette dragging, auto-clear list, and styles that save all glass sliders.
+New in 1.1.1: whole folders with their subfolders, and a downloader that stays up to date.
 
-Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v1.1.3).
+Full list in the [release notes](https://github.com/zyromay/Winky/releases/tag/v1.1.2).
 
 </details>
 
