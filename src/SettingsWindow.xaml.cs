@@ -58,12 +58,14 @@ public partial class SettingsWindow : Window
             foreach (var running in counting.Values)
                 System.Windows.Media.CompositionTarget.Rendering -= running;
             counting.Clear();
+            WindowGlass.Refracted -= UpdateWindowTint;
             WindowGlass.SetDesktop(null);
             GlassPreviewScene.SetDesktop(null);
             GlassSample.Source = null;
             darkBackdrop = null;
             lightBackdrop = null;
             OverlayGlass.ReleaseCaptureResources();
+            OverlayGlass.ReleasePool();
             ScreenBehind.Release();
         };
         Deactivated += (_, _) =>
