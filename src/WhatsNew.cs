@@ -20,7 +20,7 @@ internal sealed class WhatsNew : SoftWindow
     private static readonly (string Icon, string Title, string Text)[] Items =
     {
         ("M 5,5 H 13 V 13 H 5 Z M 7.5,2 V 5 M 10.5,2 V 5 M 7.5,13 V 16 M 10.5,13 V 16 M 2,7.5 H 5 M 2,10.5 H 5 M 13,7.5 H 16 M 13,10.5 H 16",
-            "Much lighter on memory", "Uses up to 85% less RAM on 4K displays and far less video memory in the background, when opening the menu, and while tweaking Glass in Settings."),
+            "Much lighter on memory", "Drops to ~6 MB in the background, uses up to 85% less RAM on 4K displays, and frees video memory when you close the menu or finish an AI job."),
         ("M 2,10 H 5 L 7.5,4 L 10.5,14 L 13,8 L 14.5,10 H 16",
             "Glass that rests when you do", "Stays smooth at 60+ fps over videos and scrolling pages, then slows to one check a second when the screen behind is still."),
         ("M 10,2 L 4,10 H 9 L 8,16 L 14,8 H 9 Z",

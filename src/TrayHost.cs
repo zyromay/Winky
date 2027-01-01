@@ -604,6 +604,8 @@ internal static class TrayHost
             alive = true;
         }
         Volatile.Write(ref uiAliveFlag, alive ? 1 : 0);
+        if (!alive && hotkeyPaused)
+            PauseHotkey(false);
         if (!alive && pendingUi.Count > 0 && Environment.TickCount64 >= uiLaunchingUntil)
             LaunchUiProcess(null);
     }
@@ -615,6 +617,13 @@ internal static class TrayHost
         {
             TrayIpc.PostMessageW(uiHwnd, TrayIpc.MsgUiCommand, new IntPtr(cmd), lParam);
             return;
+        }
+        // Ignore rapid double-taps of the shortcut while the UI process is still waking from sleep.
+        if (cmd == TrayIpc.CmdShortcut)
+        {
+            foreach (var queued in pendingUi)
+                if (queued.Cmd == TrayIpc.CmdShortcut)
+                    return;
         }
         pendingUi.Enqueue((cmd, lParam, null));
         if (uiProcess is null || Environment.TickCount64 >= uiLaunchingUntil)
